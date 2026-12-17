@@ -25,7 +25,50 @@ impl Default for Text {
         }
     }
 }
+pub struct LineGeometry {
+    pub caret: f32,
+    pub highlights: Vec<(f32, f32)>,
+    pub hit: Option<usize>,
+}
+
 impl Text {
+    /// UTF-8 byte indices, physical coordinates. Uses the label shaping settings.
+    pub fn line_geometry(
+        &mut self,
+        line: &str,
+        size: f32,
+        caret: usize,
+        selection: std::ops::Range<usize>,
+        x: Option<f32>,
+    ) -> Option<LineGeometry> {
+        use cosmic_text::Cursor;
+        if line.len() > 4096
+            || !(1.0..=512.).contains(&size)
+            || !line.is_char_boundary(caret)
+            || line.get(selection.clone()).is_none()
+            || line.contains(['\n', '\r'])
+        {
+            return None;
+        }
+        let height = (size * 1.4).ceil();
+        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
+        buf.set_wrap(Wrap::None);
+        buf.set_text(line, &Attrs::new(), Shaping::Advanced, None);
+        buf.shape_until_scroll(&mut self.fonts, false);
+        let run = buf.layout_runs().next()?;
+        let cursor = |i| Cursor::new(0, i);
+        Some(LineGeometry {
+            caret: run.cursor_position(&cursor(caret)).unwrap_or(0.),
+            highlights: run
+                .highlight(cursor(selection.start), cursor(selection.end))
+                .collect(),
+            hit: x
+                .filter(|x| x.is_finite())
+                .and_then(|x| buf.hit(x, height * 0.5))
+                .map(|c| c.index),
+        })
+    }
+
     /// Fit a single line by reshaping at a smaller size, preserving glyph detail.
     pub fn fitted_label(
         &mut self,

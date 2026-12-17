@@ -47,6 +47,14 @@ fn main() {
         }
     });
     let mut ui = nativyra::Ui::default();
+    let field = ui.text_input("Istanbul").unwrap();
+    ui.set_bounds(field, Rect::new(0., 0., 200., 40.));
+    ui.input(nativyra::Input::Focus(field));
+    measure("grapheme_roundtrip", |_| {
+        black_box(ui.edit(nativyra::Edit::Insert("👩‍💻"), false));
+        black_box(ui.edit(nativyra::Edit::Backspace, false));
+    });
+    ui.remove(field);
     let mut list = nativyra::VirtualList::new(&mut ui, 24., 3).unwrap();
     measure("scroll_one_row_of_million", |i| {
         use std::fmt::Write;

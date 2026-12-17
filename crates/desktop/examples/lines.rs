@@ -6,6 +6,7 @@ struct Lines<'a> {
     lines: Vec<&'a str>,
     list: VirtualList,
     status: Id,
+    query: Id,
     bounds: Rect,
 }
 impl Lines<'_> {
@@ -31,7 +32,8 @@ impl Lines<'_> {
 impl Application for Lines<'_> {
     fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
         let r = bounds.inset(12.);
-        ui.set_bounds(self.status, Rect::new(r.x, r.y, r.w, 36.));
+        ui.set_bounds(self.status, Rect::new(r.x, r.y, r.w * 0.48, 36.));
+        ui.set_bounds(self.query, Rect::new(r.x + r.w * 0.5, r.y, r.w * 0.5, 36.));
         self.bounds = Rect::new(r.x, r.y + 44., r.w, r.h - 44.);
         self.show(ui, self.list.offset());
     }
@@ -48,6 +50,21 @@ impl Application for Lines<'_> {
     }
     fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool {
         match key {
+            Key::Named(NamedKey::Enter) if ui.editing() == Some(self.query) => {
+                let needle = ui.text(self.query).unwrap();
+                if !needle.is_empty()
+                    && let Some(i) = self.lines.iter().position(|line| line.contains(needle))
+                {
+                    self.show(ui, i as f64 * 32.);
+                    ui.set_text(
+                        self.status,
+                        &format!("Line {} of {}", i + 1, self.lines.len()),
+                    );
+                } else {
+                    ui.set_text(self.status, "No match");
+                }
+                true
+            }
             Key::Named(NamedKey::Home) => self.show(ui, 0.),
             Key::Named(NamedKey::End) => self.show(ui, f64::MAX),
             Key::Named(NamedKey::PageUp) => self.scroll(ui, -f64::from(self.bounds.h)),
@@ -75,11 +92,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ui = Ui::default();
     let status = ui.label(format!("{} lines", lines.len()), 18., Align::Start);
     ui.set_live(status, true);
+    let query = ui.text_input("").unwrap();
+    ui.set_name(query, "Find in lines");
     let list = VirtualList::new(&mut ui, 32., 2).unwrap();
     let app = Lines {
         lines,
         list,
         status,
+        query,
         bounds: Rect::default(),
     };
     run(

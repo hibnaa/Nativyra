@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 nativyra-core.workspace = true
 nativyra-render.workspace = true
 nativyra-layout = { path = "../layout" }

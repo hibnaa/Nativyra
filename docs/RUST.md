@@ -43,7 +43,7 @@ Set ui.theme to a Theme value. Override public RGB fields or the logical corner 
 
 An embedding host can depend on nativyra-ui without winit. Use Viewport::logical for pointer coordinates, then Ui::input. Route Response::activated into application code. Invalidate after a change. Provide a persistent Text cache to Ui::scene. Submit to the native GPU backend or paint into a row-major 0x00RRGGBB buffer with Scene::paint. Use take_damage once per frame for incremental painting if the previous framebuffer is intact. Use Ui::semantics for the corresponding AccessKit tree. The desktop crate demonstrates the adapter lifecycle.
 
-For custom graphics use nativyra-render directly. Rectangles and clip bounds in Scene are in physical pixels. Supply straight-alpha RGBA pixels to Image::new and share images with Arc. Scene::blit clips without resampling. Custom semantic widget registration and text editing remain future work.
+For custom graphics use nativyra-render directly. Rectangles and clip bounds in Scene are in physical pixels. Supply straight-alpha RGBA pixels to Image::new and share images with Arc. Scene::blit clips without resampling. Custom semantic widget registration remains future work.
 
 See [the calculator](../crates/desktop/examples/calculator.rs) for a complete example. Generate the current type and method index with `cargo doc --workspace --all-features --no-deps`.
 
@@ -56,3 +56,9 @@ Create a value with ui.text_signal("Ready") and pass its key to ui.bind_text(id,
 Run `cargo run --release --example lines -- README.md` and use the wheel, arrows, Home, End or Page keys. The read-only navigator indexes up to one million lines of UTF-8 in memory (32 MiB file limit, 512-byte previews). The widget count tracks the viewport. Run `python tests/windows_lines.py` against a release build for interactive Windows coverage.
 
 VirtualList::show clips fixed-height buttons inside a group. It clamps the logical offset and calls the formatter for newly materialized indices. Use refresh after changing data at existing indices. The list owns row identities and bounds. Keep selection in your model. Remove its group to dispose of all rows. Row height must be at least one logical pixel. Overscan is capped at 1024 per side and the materialized range at 16384. The host routes vertical wheel events to Application::scroll.
+
+## Single-line input
+
+Use ui.text_input(initial) and give the field bounds and an accessible name. Bind it with bind_text to publish committed changes. Input is limited to 512 UTF-8 bytes with no control characters or line separators. Batches containing invalid field values are rejected. Selection and cursor movement use logical grapheme boundaries. The desktop host forwards preedit separately from committed text and handles pointer placement, drag selection, Shift, Home, End, Backspace, Delete and Ctrl+A/C/X/V (Command on macOS). Clipboard failures preserve the selection. The host uses arboard text support. Linux currently needs X11 or XWayland for clipboard access.
+
+In Lines, Tab to the search field, type a substring and press Enter for the first case-sensitive match. The search scans the in-memory index synchronously. Pinned-font bidi tests, full accessibility text ranges, undo, multiline input and real IME qualification remain pending.

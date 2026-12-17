@@ -30,6 +30,10 @@ impl Ui {
         {
             return false;
         }
+        if self.controls[&id].editor.is_some() && !super::edit::valid(&self.signals[&signal].value)
+        {
+            return false;
+        }
         self.unbind_text(id);
         let state = self.signals.get_mut(&signal).unwrap();
         state.subscribers.insert(id);
@@ -37,6 +41,9 @@ impl Ui {
         control.signal = Some(signal);
         if state.value != control.text {
             control.text.clone_from(&state.value);
+            if control.editor.is_some() {
+                control.editor = Some(super::edit::Editor::end(control.text.len()));
+            }
             self.mark(id);
         }
         true
@@ -64,7 +71,15 @@ impl Ui {
         writes: impl IntoIterator<Item = (TextSignal, &'a str)>,
     ) -> Option<bool> {
         let batch: HashMap<_, _> = writes.into_iter().collect();
-        if batch.keys().any(|key| !self.signals.contains_key(key)) {
+        if batch.iter().any(|(key, value)| {
+            self.signals.get(key).is_none_or(|state| {
+                !super::edit::valid(value)
+                    && state
+                        .subscribers
+                        .iter()
+                        .any(|id| self.controls[id].editor.is_some())
+            })
+        }) {
             return None;
         }
         let mut changed = false;
@@ -78,6 +93,9 @@ impl Ui {
             for &id in &state.subscribers {
                 let control = self.controls.get_mut(&id).unwrap();
                 value.clone_into(&mut control.text);
+                if control.editor.is_some() {
+                    control.editor = Some(super::edit::Editor::end(value.len()));
+                }
                 Self::include(&mut self.damage, control.rect);
             }
         }

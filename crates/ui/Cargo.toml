@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+unicode-segmentation = "1.14"
 nativyra-layout = { path = "../layout" }
 nativyra-core.workspace = true
 nativyra-render.workspace = true

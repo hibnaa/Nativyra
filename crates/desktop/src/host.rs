@@ -4,8 +4,8 @@ use nativyra_core::Frames;
 use std::{error::Error, num::NonZeroU32, sync::Arc};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    dpi::{LogicalPosition, LogicalSize},
+    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{CursorIcon, Window, WindowId},
 };
@@ -74,7 +74,9 @@ struct Host<A> {
     native: Option<Native>,
     proxy: EventLoopProxy<Event>,
     frames: Frames,
-    shift: bool,
+    modifiers: winit::keyboard::ModifiersState,
+    clipboard: Option<arboard::Clipboard>,
+    ime_target: Option<Id>,
     pointer: Option<(f32, f32)>,
     app: A,
     ui: Ui,
@@ -140,10 +142,79 @@ impl<A: Application> Host<A> {
         let response = self.ui.input(input);
         self.dispatch(response)
     }
+    fn edit(&mut self, edit: Edit<'_>) {
+        if self.ui.edit(edit, self.modifiers.shift_key()) {
+            self.dispatch(Response {
+                changed: true,
+                activated: None,
+            });
+        }
+    }
+    fn editing_key(&mut self, event: &KeyEvent) -> bool {
+        if self.ui.editing().is_none() {
+            return false;
+        }
+        let command = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key() && !self.modifiers.alt_key()
+        };
+        if command {
+            let Key::Character(key) = &event.logical_key else {
+                return false;
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "a" => self.edit(Edit::SelectAll),
+                action @ ("x" | "c" | "v") => {
+                    if self.clipboard.is_none() {
+                        self.clipboard = arboard::Clipboard::new().ok();
+                    }
+                    let Some(clipboard) = self.clipboard.as_mut() else {
+                        return true;
+                    };
+                    if clipboard_action(&mut self.ui, clipboard, action) {
+                        self.dispatch(Response {
+                            changed: true,
+                            activated: None,
+                        });
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left),
+            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right),
+            Key::Named(NamedKey::Home) => self.edit(Edit::Home),
+            Key::Named(NamedKey::End) => self.edit(Edit::End),
+            Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
+            Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
+            Key::Named(NamedKey::Escape) => self.edit(Edit::Cancel),
+            Key::Character(_) | Key::Named(NamedKey::Space) => {
+                if let Some(text) = &event.text
+                    && !text.is_empty()
+                {
+                    self.edit(Edit::Insert(text))
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
     fn draw(&mut self) -> Result<()> {
         let (Some(v), Some(n)) = (self.frames.begin(), self.native.as_mut()) else {
             return Ok(());
         };
+        let target = self.ui.editing();
+        if self.ime_target != target {
+            n.window.set_ime_allowed(target.is_some());
+            self.ime_target = target;
+        }
+        if let Some(r) = self.ui.input_bounds() {
+            n.window
+                .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+        }
         let scene = self.ui.scene(v, &mut self.text);
         n.backend
             .present(&n.window, &scene, self.ui.take_damage(v))?;
@@ -165,7 +236,9 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.frames.resize(None);
         self.native = None;
-        self.shift = false;
+        self.ui.input(Input::Cancel);
+        self.ime_target = None;
+        self.modifiers = Default::default();
     }
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
         let Some(n) = self.native.as_mut() else {
@@ -206,7 +279,7 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                 }
             }
             WindowEvent::Focused(false) => {
-                self.shift = false;
+                self.modifiers = Default::default();
                 self.pointer = None;
                 self.input(Input::Cancel)
             }
@@ -214,9 +287,15 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                 if let Some(v) = self.frames.viewport() {
                     let (x, y) = v.logical(position.x as f32, position.y as f32);
                     self.pointer = Some((x, y));
-                    let response = self.ui.input(Input::Move(x, y));
+                    let mut response = self.ui.input(Input::Move(x, y));
+                    if self.ui.dragging_text() {
+                        self.ui.caret_at(&mut self.text, v, x, true);
+                        response.changed = true;
+                    }
                     if response.changed {
-                        n.window.set_cursor(if self.ui.hovered().is_some() {
+                        n.window.set_cursor(if self.ui.hovering_text() {
+                            CursorIcon::Text
+                        } else if self.ui.hovered().is_some() {
                             CursorIcon::Pointer
                         } else {
                             CursorIcon::Default
@@ -245,32 +324,59 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                 state,
                 button: MouseButton::Left,
                 ..
-            } => self.input(if state.is_pressed() {
-                Input::Down
-            } else {
-                Input::Up
-            }),
-            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
+            } => {
+                if state.is_pressed() {
+                    let mut response = self.ui.input(Input::Down);
+                    if self.ui.editing().is_some()
+                        && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
+                    {
+                        self.ui
+                            .caret_at(&mut self.text, v, x, self.modifiers.shift_key());
+                        response.changed = true;
+                    }
+                    self.dispatch(response)
+                } else {
+                    self.input(Input::Up)
+                }
+            }
+            WindowEvent::Ime(event)
+                if self.ime_target.is_some() && self.ui.editing() == self.ime_target =>
+            {
+                match event {
+                    Ime::Preedit(text, cursor) => {
+                        self.edit(Edit::Preedit(&text, cursor.map(|p| p.0)))
+                    }
+                    Ime::Commit(text) => self.edit(Edit::Insert(&text)),
+                    Ime::Disabled => self.edit(Edit::Cancel),
+                    Ime::Enabled => {}
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state == ElementState::Pressed => match event.logical_key {
-                Key::Named(NamedKey::Tab) => self.input(Input::Tab {
-                    reverse: self.shift,
-                }),
-                Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
-                key => {
-                    if self.app.shortcut(&mut self.ui, &key) {
-                        self.dispatch(Response {
-                            changed: true,
-                            activated: None,
-                        })
-                    } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
-                        self.input(Input::Activate)
+            } if event.state == ElementState::Pressed => {
+                if self.editing_key(&event) {
+                    return;
+                }
+                match event.logical_key {
+                    Key::Named(NamedKey::Tab) => self.input(Input::Tab {
+                        reverse: self.modifiers.shift_key(),
+                    }),
+                    Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
+                    key => {
+                        if self.app.shortcut(&mut self.ui, &key) {
+                            self.dispatch(Response {
+                                changed: true,
+                                activated: None,
+                            })
+                        } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
+                            self.input(Input::Activate)
+                        }
                     }
                 }
-            },
+            }
             _ => {}
         }
     }
@@ -284,7 +390,9 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         native: None,
         proxy: events.create_proxy(),
         frames: Frames::default(),
-        shift: false,
+        modifiers: Default::default(),
+        clipboard: None,
+        ime_target: None,
         pointer: None,
         app,
         ui,
@@ -297,4 +405,59 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         return Err(e);
     }
     Ok(())
+}
+
+trait Clipboard {
+    fn read(&mut self) -> Option<String>;
+    fn write(&mut self, text: &str) -> bool;
+}
+impl Clipboard for arboard::Clipboard {
+    fn read(&mut self) -> Option<String> {
+        self.get_text().ok()
+    }
+    fn write(&mut self, text: &str) -> bool {
+        self.set_text(text.to_owned()).is_ok()
+    }
+}
+fn clipboard_action(ui: &mut Ui, clipboard: &mut impl Clipboard, action: &str) -> bool {
+    if action == "v" {
+        return clipboard
+            .read()
+            .is_some_and(|s| !s.is_empty() && ui.edit(Edit::Insert(&s), false));
+    }
+    let Some(text) = ui.selected_text() else {
+        return false;
+    };
+    !text.is_empty() && clipboard.write(text) && action == "x" && ui.edit(Edit::Delete, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cut_requires_successful_copy() {
+        struct Local(Option<String>);
+        impl Clipboard for Local {
+            fn read(&mut self) -> Option<String> {
+                self.0.clone()
+            }
+            fn write(&mut self, text: &str) -> bool {
+                let Some(s) = &mut self.0 else { return false };
+                text.clone_into(s);
+                true
+            }
+        }
+        let mut ui = Ui::default();
+        let field = ui.text_input("İşlem").unwrap();
+        ui.set_bounds(field, Rect::new(0., 0., 150., 40.));
+        ui.input(Input::Focus(field));
+        ui.edit(Edit::SelectAll, false);
+        assert!(!clipboard_action(&mut ui, &mut Local(None), "x"));
+        assert_eq!(ui.text(field), Some("İşlem"));
+        let mut clip = Local(Some(String::new()));
+        assert!(clipboard_action(&mut ui, &mut clip, "x"));
+        assert_eq!(ui.text(field), Some(""));
+        assert!(clipboard_action(&mut ui, &mut clip, "v"));
+        assert_eq!(ui.text(field), Some("İşlem"));
+    }
 }

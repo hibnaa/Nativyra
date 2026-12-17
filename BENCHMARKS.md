@@ -75,3 +75,5 @@ The release measure harness alternated two three-byte values across 100 bound la
 Recycling a one-row step among one million rows in a 720-pixel viewport with 24-pixel rows and three overscan per side took 3.8 / 6.9 / 7.7 µs at p50 / p95 / p99 on the Windows release host. Includes control updates and formatting the incoming row, excludes scene creation and presentation.
 
 Python 3.11 ctypes with the Windows release DLL and ABI.md Go button, 50 warmups and 500 perf_counter_ns samples. Repeated ui.input(Event.CLICK, button) p50 / p95 / p99 was 3.1 / 4.1 / 4.5 µs. ui.paint(120, 50) including allocation and copy was 27.7 / 27.9 / 29.4 µs.
+
+On the release host, inserting a woman-technologist emoji and deleting the grapheme after Istanbul took 0.5 / 0.6 / 0.6 µs at p50 / p95 / p99. Excludes shaping, IME and OS delivery.

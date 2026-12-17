@@ -1,5 +1,7 @@
 //! Retained controls for the desktop driver or an embedding host.
+mod edit;
 mod list;
+pub use edit::Edit;
 mod state;
 use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
@@ -87,6 +89,7 @@ pub enum Align {
     End,
 }
 struct Control {
+    editor: Option<edit::Editor>,
     signal: Option<TextSignal>,
     parent: Option<Id>,
     group: bool,
@@ -150,6 +153,7 @@ impl Ui {
             id,
             Control {
                 signal: None,
+                editor: None,
                 group: false,
                 parent: None,
                 text: text.into(),
@@ -256,6 +260,7 @@ impl Ui {
         if let Some(old) = self.focus
             && !self.interactive(old)
         {
+            self.edit(Edit::Cancel, false);
             self.focus = self.next_focus(false);
             if let Some(new) = self.focus {
                 self.mark(new)
@@ -288,6 +293,9 @@ impl Ui {
         let Some(c) = self.controls.get_mut(&id) else {
             return false;
         };
+        if c.editor.is_some() && !edit::valid(text) {
+            return false;
+        }
         if let Some(signal) = c.signal {
             return self.publish([(signal, text)]).unwrap_or(false);
         }
@@ -295,6 +303,9 @@ impl Ui {
             return false;
         }
         text.clone_into(&mut c.text);
+        if c.editor.is_some() {
+            c.editor = Some(edit::Editor::end(text.len()))
+        }
         self.mark(id);
         true
     }
@@ -339,7 +350,9 @@ impl Ui {
         self.path(id).all(|p| self.controls[&p].enabled)
     }
     fn interactive(&self, id: Id) -> bool {
-        self.controls.get(&id).is_some_and(|c| c.button.is_some())
+        self.controls
+            .get(&id)
+            .is_some_and(|c| c.button.is_some() || c.editor.is_some())
             && self.enabled(id)
             && self.clip(id).is_some()
     }
@@ -364,6 +377,7 @@ impl Ui {
     }
     pub fn input(&mut self, input: Input) -> Response {
         let before = (self.focus, self.hover, self.pressed);
+        let cancelled = matches!(input, Input::Cancel) && self.edit(Edit::Cancel, false);
         let mut activated = None;
         match input {
             Input::Move(x, y) => {
@@ -404,6 +418,12 @@ impl Ui {
                 }
             }
         }
+        if self.focus != before.0
+            && let Some(id) = before.0
+            && let Some(editor) = self.controls.get_mut(&id).and_then(|c| c.editor.as_mut())
+        {
+            editor.cancel();
+        }
         for (old, new) in [
             (before.0, self.focus),
             (before.1, self.hover),
@@ -416,8 +436,9 @@ impl Ui {
             }
         }
         Response {
-            changed: before != (self.focus, self.hover, self.pressed),
-            activated: activated.filter(|&id| self.interactive(id)),
+            changed: cancelled || before != (self.focus, self.hover, self.pressed),
+            activated: activated
+                .filter(|&id| self.interactive(id) && self.controls[&id].button.is_some()),
         }
     }
     pub fn access(&mut self, target: NodeId, action: Action) -> Response {
@@ -448,6 +469,8 @@ impl Ui {
             let id = key.node();
             let mut node = Node::new(if c.group {
                 Role::Group
+            } else if c.editor.is_some() {
+                Role::TextInput
             } else if c.button.is_some() {
                 Role::Button
             } else {
@@ -461,6 +484,9 @@ impl Ui {
                 }
             } else {
                 node.set_value(c.text.as_str());
+                if c.editor.is_some() && self.interactive(key) {
+                    node.add_action(Action::Focus);
+                }
                 if let Some(name) = &c.name {
                     node.set_label(name.as_str())
                 }
@@ -511,6 +537,10 @@ impl Ui {
             let id = Some(key);
             let r = c.rect.scale(s);
             if clip.intersect(scene.bounds()).is_none() {
+                continue;
+            }
+            if c.editor.is_some() {
+                self.draw_editor(key, text, &mut scene, s, clip);
                 continue;
             }
             let mut fg = t.foreground;

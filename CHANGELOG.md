@@ -13,5 +13,6 @@
 - Added transactional text signals, bidirectional binding and automatic listener cleanup.
 - Added fixed-height widget recycling, desktop wheel events and a UTF-8 line navigator.
 - Exposed thread-owned UI trees, input and CPU frames to C, C++ and Python.
+- Added Unicode single-line editing, native IME routing, text clipboard shortcuts and search in Lines.
 
 No stable ABI, public packages or supported production release yet.
