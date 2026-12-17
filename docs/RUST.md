@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Ownership and events
 
-Keep each Id with the Ui that issued it. Controls are append-only. IDs are index-based and cannot distinguish two separate UIs. On resize use logical Rect values. Stacks cache their last allocation and return borrowed child rectangles. Minima can overflow a constrained parent. Use Grid::cell for uniform row-major cells.
+Keep each Id with the Ui that issued it. IDs have process-wide generations. Use Ui::group and set_parent for nested clipping, path for target-to-root routing, and remove for subtree teardown. Paint and tab order follow insertion. Coordinates remain window-relative. A removed or foreign ID cannot address new controls. On resize use logical Rect values. Stacks cache their last allocation and return borrowed child rectangles. Minima can overflow a constrained parent. Use Grid::cell for uniform row-major cells.
 
 The host owns one native window. Call run on the process main thread. Activation runs synchronously, so keep callbacks short. Shortcut returns true when the view changes. Tab and Shift+Tab navigate, Space activates focus and Enter goes to focus unless consumed by a shortcut. Set accessible names on icon buttons. Enable polite announcements on changing labels with set_live.
 
@@ -41,7 +41,7 @@ Set ui.theme to a Theme value. Override public RGB fields or the logical corner 
 
 ## Host-driven UI and rendering
 
-An embedding host can depend on nativyra-ui without winit. Use Viewport::logical for pointer coordinates, then Ui::input. Route Response::activated into application code. Invalidate after a change. Provide a persistent Text cache to Ui::scene. Submit to the native GPU backend or paint into a row-major 0x00RRGGBB buffer with Scene::paint. Use Ui::semantics for the corresponding AccessKit tree. The desktop crate demonstrates the adapter lifecycle.
+An embedding host can depend on nativyra-ui without winit. Use Viewport::logical for pointer coordinates, then Ui::input. Route Response::activated into application code. Invalidate after a change. Provide a persistent Text cache to Ui::scene. Submit to the native GPU backend or paint into a row-major 0x00RRGGBB buffer with Scene::paint. Use take_damage once per frame for incremental painting if the previous framebuffer is intact. Use Ui::semantics for the corresponding AccessKit tree. The desktop crate demonstrates the adapter lifecycle.
 
 For custom graphics use nativyra-render directly. Rectangles and clip bounds in Scene are in physical pixels. Supply straight-alpha RGBA pixels to Image::new and share images with Arc. Scene::blit clips without resampling. Custom semantic widget registration and text editing remain future work.
 

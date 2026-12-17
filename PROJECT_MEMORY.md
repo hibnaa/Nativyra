@@ -37,3 +37,7 @@ The final code matrix at 55e7445 passed on Ubuntu, macOS and Windows (Actions ru
 Measured native device controls, DX12 allocator blocks, WDDM and first-frame payloads in BENCHMARKS.md. Windows desktop now initializes Vulkan first unless explicitly overridden and tries remaining backends on initialization error. MemoryUsage cut automatic first-present working set from 263.41 to 132.26 MiB on this host. Both hardware readbacks and three release UIA paths passed. Profile swapchain and long-term churn separately. Continue with atlas reuse and dynamic control lifetimes.
 
 Atlas now tracks weak image identities, reuses unchanged placements and shrinks textures of at least 4 MiB when more than four times oversized. Repacking test, hardware pixel comparison on both APIs and release calculator UIA passed. Alternating large and tiny scenes may still trigger allocation churn.
+
+## Dynamic control ownership
+
+Added nested groups, removal, foreign and stale ID rejection, capture cancellation, focus recovery, style mutation and age-one CPU damage. Headless tests compared incremental and full pixels at 125% DPI. Release UIA passed all three modes. Current CPU microbenchmark p50 full 1733.3 µs and dirty 4.2 µs. Scene creation is still full. Follow with data binding and virtualized rows.

@@ -29,3 +29,7 @@ Semantic roles, names, bounds, focus and allowed actions derive from the same wi
 - Transitive licenses and binary size require per-target review. Keep graphics optional and check the lockfile.
 - Avoid unbounded caches and arbitrary asset decoding in the UI thread. Establish explicit budgets before external asset support.
 - A small example cannot settle public ABI or tree lifetime design. Exercise dynamic insertion, removal, focus recovery and recycling first.
+
+## ADR 004 · Dynamic controls
+
+Use a process-wide checked u64 generation as the control and AccessKit key. Storage is a per-Ui map and a separate ordered list. Reclaim storage independently of generations. Iterative ancestor walks share clipping and enabled state across drawing, hit testing and semantics. Subtree removal cancels capture and moves focus to the next eligible control. Painting accumulates a conservative union. A changed palette or viewport invalidates the framebuffer. GPU draws and semantic snapshots still traverse the scene.

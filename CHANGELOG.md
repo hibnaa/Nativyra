@@ -9,5 +9,6 @@
 - Added a preview layout ABI, Python wrapper, C/C++ client tests, desktop CI and benchmark harness.
 - Reduced GPU startup reservations and added a Windows process and GPU memory profiler.
 - Deduplicated atlas images and skipped unchanged uploads while releasing oversized textures.
+- Added dynamic clipped groups, safe removal, focus recovery and incremental software painting.
 
 No stable ABI, public packages or supported production release yet.

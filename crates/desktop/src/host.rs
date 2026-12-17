@@ -35,7 +35,7 @@ impl Backend {
             window.clone(),
         )?))
     }
-    fn present(&mut self, window: &Arc<Window>, scene: &Scene) -> Result<()> {
+    fn present(&mut self, window: &Arc<Window>, scene: &Scene, damage: Option<Rect>) -> Result<()> {
         window.pre_present_notify();
         match self {
             #[cfg(feature = "gpu")]
@@ -43,7 +43,7 @@ impl Backend {
                 if let Err(e) = gpu.present(scene) {
                     eprintln!("GPU presentation failed, switching to CPU: {e}");
                     *self = Self::new(window, true)?;
-                    return self.present(window, scene);
+                    return self.present(window, scene, None);
                 }
             }
             Self::Software(surface) => {
@@ -53,7 +53,12 @@ impl Backend {
                     NonZeroU32::new(h).ok_or("empty height")?,
                 )?;
                 let mut buffer = surface.buffer_mut()?;
-                scene.paint(&mut buffer, scene.bounds())?;
+                let region = if buffer.age() == 1 {
+                    damage.unwrap_or(scene.bounds())
+                } else {
+                    scene.bounds()
+                };
+                scene.paint(&mut buffer, region)?;
                 buffer.present()?;
             }
         }
@@ -133,7 +138,8 @@ impl<A: Application> Host<A> {
             return Ok(());
         };
         let scene = self.ui.scene(v, &mut self.text);
-        n.backend.present(&n.window, &scene)?;
+        n.backend
+            .present(&n.window, &scene, self.ui.take_damage(v))?;
         n.adapter
             .update_if_active(|| self.ui.semantics(v, &self.options.title));
         Ok(())

@@ -3,12 +3,27 @@ use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::{Scene, Text, rgb};
 
-/// Append-only identity scoped to one Ui.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Id(usize);
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+/// Process-wide generation, independent of storage and traversal order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Id(u64);
 impl Id {
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("exhausted control identities"),
+        )
+    }
     fn node(self) -> NodeId {
-        NodeId(self.0 as u64 + 1)
+        NodeId(self.0)
+    }
+    pub fn raw(self) -> u64 {
+        self.0
     }
 }
 
@@ -18,7 +33,7 @@ pub enum Style {
     Secondary,
     Accent,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
     pub background: u32,
     pub foreground: u32,
@@ -68,6 +83,8 @@ pub enum Align {
     End,
 }
 struct Control {
+    parent: Option<Id>,
+    group: bool,
     text: String,
     name: Option<String>,
     rect: Rect,
@@ -95,7 +112,10 @@ pub struct Response {
 }
 
 pub struct Ui {
-    controls: Vec<Control>,
+    controls: HashMap<Id, Control>,
+    order: Vec<Id>,
+    damage: Rect,
+    painted: Option<(Viewport, Theme)>,
     hover: Option<Id>,
     pressed: Option<Id>,
     focus: Option<Id>,
@@ -104,7 +124,10 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
-            controls: Vec::new(),
+            controls: HashMap::new(),
+            order: Vec::new(),
+            damage: Rect::default(),
+            painted: None,
             hover: None,
             pressed: None,
             focus: None,
@@ -114,65 +137,213 @@ impl Default for Ui {
 }
 impl Ui {
     pub fn label(&mut self, text: impl Into<String>, size: f32, align: Align) -> Id {
-        let id = Id(self.controls.len());
-        self.controls.push(Control {
-            text: text.into(),
-            name: None,
-            rect: Rect::default(),
-            size,
-            align,
-            button: None,
-            enabled: true,
-            live: false,
-        });
+        let id = Id::fresh();
+        self.order.push(id);
+        self.controls.insert(
+            id,
+            Control {
+                group: false,
+                parent: None,
+                text: text.into(),
+                name: None,
+                rect: Rect::default(),
+                size,
+                align,
+                button: None,
+                enabled: true,
+                live: false,
+            },
+        );
         id
     }
     pub fn button(&mut self, text: impl Into<String>, style: Style) -> Id {
         let id = self.label(text, 21., Align::Center);
-        self.controls[id.0].button = Some(style);
+        self.controls.get_mut(&id).unwrap().button = Some(style);
         id
     }
     pub fn set_name(&mut self, id: Id, name: impl Into<String>) {
-        if let Some(c) = self.controls.get_mut(id.0) {
+        if let Some(c) = self.controls.get_mut(&id) {
             c.name = Some(name.into())
         }
     }
     pub fn set_live(&mut self, id: Id, live: bool) {
-        if let Some(c) = self.controls.get_mut(id.0) {
+        if let Some(c) = self.controls.get_mut(&id) {
             c.live = live
         }
     }
+    pub fn resolve(&self, raw: u64) -> Option<Id> {
+        self.controls.contains_key(&Id(raw)).then_some(Id(raw))
+    }
+    pub fn focused(&self) -> Option<Id> {
+        self.focus
+    }
+    pub fn group(&mut self, bounds: Rect) -> Id {
+        let id = self.label("", 1., Align::Start);
+        let c = self.controls.get_mut(&id).unwrap();
+        c.group = true;
+        c.rect = bounds;
+        id
+    }
+    /// Walk from the control to its ancestors without recursive tree traversal.
+    pub fn path(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        std::iter::successors(self.resolve(id.0), |id| self.controls[id].parent)
+    }
+    /// Parent bounds clip descendants. Coordinates remain window-relative.
+    pub fn set_parent(&mut self, id: Id, parent: Option<Id>) -> bool {
+        if !self.controls.contains_key(&id)
+            || parent.is_some_and(|p| {
+                !self.controls.get(&p).is_some_and(|c| c.group) || self.path(p).any(|a| a == id)
+            })
+        {
+            return false;
+        }
+        if self.controls[&id].parent != parent {
+            self.controls.get_mut(&id).unwrap().parent = parent;
+            self.mark(id);
+            self.cancel_subtree(id);
+        }
+        true
+    }
+    fn mark(&mut self, id: Id) {
+        let Some(c) = self.controls.get(&id) else {
+            return;
+        };
+        let r = c.rect;
+        if !r.valid() {
+            return;
+        }
+        let d = self.damage;
+        self.damage = if d.valid() {
+            let (x, y) = (d.x.min(r.x), d.y.min(r.y));
+            Rect::new(
+                x,
+                y,
+                (d.x + d.w).max(r.x + r.w) - x,
+                (d.y + d.h).max(r.y + r.h) - y,
+            )
+        } else {
+            r
+        };
+    }
+    /// Consume physical damage once for a persistent framebuffer. A new
+    /// viewport or palette always requires full repaint.
+    pub fn take_damage(&mut self, v: Viewport) -> Option<Rect> {
+        let damage = std::mem::take(&mut self.damage);
+        if self.painted.replace((v, self.theme)) != Some((v, self.theme)) {
+            return Some(Rect::new(0., 0., v.size().0 as f32, v.size().1 as f32));
+        }
+        damage
+            .scale(v.scale())
+            .intersect(v.bounds().scale(v.scale()))
+    }
+    fn cancel_subtree(&mut self, id: Id) {
+        if self.hover.is_some_and(|h| self.path(h).any(|a| a == id)) {
+            self.hover = None;
+        }
+        if self.pressed.is_some_and(|h| self.path(h).any(|a| a == id)) {
+            self.pressed = None;
+        }
+        if let Some(old) = self.focus
+            && !self.interactive(old)
+        {
+            self.focus = self.next_focus(false);
+            if let Some(new) = self.focus {
+                self.mark(new)
+            }
+        }
+    }
+    pub fn remove(&mut self, id: Id) -> bool {
+        if !self.controls.contains_key(&id) {
+            return false;
+        }
+        self.set_enabled(id, false);
+        self.mark(id);
+        let removed: Vec<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&child| self.path(child).any(|p| p == id))
+            .collect();
+        for child in removed {
+            self.controls.remove(&child);
+        }
+        self.order.retain(|child| self.controls.contains_key(child));
+        true
+    }
+    pub fn text(&self, id: Id) -> Option<&str> {
+        self.controls.get(&id).map(|c| c.text.as_str())
+    }
     pub fn set_text(&mut self, id: Id, text: &str) -> bool {
-        let Some(c) = self.controls.get_mut(id.0) else {
+        let Some(c) = self.controls.get_mut(&id) else {
             return false;
         };
         if c.text == text {
             return false;
         }
         text.clone_into(&mut c.text);
+        self.mark(id);
         true
     }
+    pub fn set_style(&mut self, id: Id, style: Style) {
+        if let Some(c) = self.controls.get_mut(&id)
+            && c.button.is_some()
+            && c.button != Some(style)
+        {
+            c.button = Some(style);
+            self.mark(id);
+        }
+    }
     pub fn set_bounds(&mut self, id: Id, rect: Rect) {
-        if let Some(c) = self.controls.get_mut(id.0) {
-            c.rect = rect
+        if self.controls.get(&id).is_some_and(|c| c.rect != rect) {
+            self.mark(id);
+            self.controls.get_mut(&id).unwrap().rect = rect;
+            self.mark(id);
+            self.cancel_subtree(id);
         }
     }
     pub fn set_enabled(&mut self, id: Id, enabled: bool) {
-        if let Some(c) = self.controls.get_mut(id.0) {
-            c.enabled = enabled
-        }
-        if !enabled {
-            for target in [&mut self.focus, &mut self.hover, &mut self.pressed] {
-                if *target == Some(id) {
-                    *target = None
-                }
+        if let Some(c) = self.controls.get_mut(&id)
+            && c.enabled != enabled
+        {
+            c.enabled = enabled;
+            self.mark(id);
+            if !enabled {
+                self.cancel_subtree(id)
             }
         }
     }
+    fn clip(&self, id: Id) -> Option<Rect> {
+        let r = self.controls.get(&id)?.rect;
+        if !r.valid() {
+            return None;
+        }
+        self.path(id)
+            .skip(1)
+            .try_fold(r, |r, p| r.intersect(self.controls[&p].rect))
+    }
+    fn enabled(&self, id: Id) -> bool {
+        self.path(id).all(|p| self.controls[&p].enabled)
+    }
     fn interactive(&self, id: Id) -> bool {
-        self.controls
-            .get(id.0)
-            .is_some_and(|c| c.enabled && c.button.is_some() && c.rect.valid())
+        self.controls.get(&id).is_some_and(|c| c.button.is_some())
+            && self.enabled(id)
+            && self.clip(id).is_some()
+    }
+    fn next_focus(&self, reverse: bool) -> Option<Id> {
+        let n = self.order.len();
+        let start = self
+            .focus
+            .and_then(|id| self.order.iter().position(|&x| x == id))
+            .unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
+        (1..=n)
+            .map(|d| {
+                self.order[if reverse {
+                    (start + n - d) % n
+                } else {
+                    (start + d) % n
+                }]
+            })
+            .find(|&id| self.interactive(id))
     }
     pub fn hovered(&self) -> Option<Id> {
         self.hover
@@ -182,10 +353,11 @@ impl Ui {
         let mut activated = None;
         match input {
             Input::Move(x, y) => {
-                self.hover = (0..self.controls.len())
-                    .rev()
-                    .map(Id)
-                    .find(|&id| self.interactive(id) && self.controls[id.0].rect.contains(x, y))
+                self.hover = self.order.iter().rev().copied().find(|&id| {
+                    self.controls[&id].rect.contains(x, y)
+                        && self.interactive(id)
+                        && self.clip(id).is_some_and(|r| r.contains(x, y))
+                })
             }
             Input::Leave => self.hover = None,
             Input::Down => {
@@ -203,19 +375,7 @@ impl Ui {
                 self.pressed = None
             }
             Input::Tab { reverse } => {
-                let n = self.controls.len();
-                let start = self
-                    .focus
-                    .map_or(if reverse { 0 } else { n.saturating_sub(1) }, |id| id.0);
-                self.focus = (1..=n)
-                    .map(|d| {
-                        Id(if reverse {
-                            (start + n - d) % n
-                        } else {
-                            (start + d) % n
-                        })
-                    })
-                    .find(|&id| self.interactive(id));
+                self.focus = self.next_focus(reverse);
             }
             Input::Activate => activated = self.focus,
             Input::Focus(id) => {
@@ -230,22 +390,29 @@ impl Ui {
                 }
             }
         }
+        for (old, new) in [
+            (before.0, self.focus),
+            (before.1, self.hover),
+            (before.2, self.pressed),
+        ] {
+            if old != new {
+                for id in [old, new].into_iter().flatten() {
+                    self.mark(id);
+                }
+            }
+        }
         Response {
             changed: before != (self.focus, self.hover, self.pressed),
             activated: activated.filter(|&id| self.interactive(id)),
         }
     }
     pub fn access(&mut self, target: NodeId, action: Action) -> Response {
-        let Some(index) = target
-            .0
-            .checked_sub(1)
-            .and_then(|v| usize::try_from(v).ok())
-        else {
+        let Some(id) = self.resolve(target.0) else {
             return Response::default();
         };
         match action {
-            Action::Click => self.input(Input::Click(Id(index))),
-            Action::Focus => self.input(Input::Focus(Id(index))),
+            Action::Click => self.input(Input::Click(id)),
+            Action::Focus => self.input(Input::Focus(id)),
             _ => Response::default(),
         }
     }
@@ -254,16 +421,27 @@ impl Ui {
         let mut parent = Node::new(Role::Window);
         parent.set_label(title);
         let mut nodes = Vec::with_capacity(self.controls.len() + 1);
-        for (i, c) in self.controls.iter().enumerate() {
-            let id = Id(i).node();
-            let mut node = Node::new(if c.button.is_some() {
+        let mut children: HashMap<Id, Vec<NodeId>> = HashMap::new();
+        for &key in &self.order {
+            if let Some(p) = self.controls[&key].parent {
+                children.entry(p).or_default().push(key.node());
+            } else {
+                parent.push_child(key.node());
+            }
+        }
+        for &key in &self.order {
+            let c = &self.controls[&key];
+            let id = key.node();
+            let mut node = Node::new(if c.group {
+                Role::Group
+            } else if c.button.is_some() {
                 Role::Button
             } else {
                 Role::Label
             });
             if c.button.is_some() {
                 node.set_label(c.name.as_deref().unwrap_or(&c.text));
-                if self.interactive(Id(i)) {
+                if self.interactive(key) {
                     node.add_action(Action::Click);
                     node.add_action(Action::Focus);
                 }
@@ -276,11 +454,13 @@ impl Ui {
             if c.live {
                 node.set_live(Live::Polite)
             }
-            if !c.enabled {
+            if !self.enabled(key) {
                 node.set_disabled()
             }
-            let r = c.rect.scale(v.scale());
-            if r.valid() {
+            let r = self.clip(key).unwrap_or_default().scale(v.scale());
+            if !r.valid() {
+                node.set_hidden()
+            } else {
                 node.set_bounds(accesskit::Rect::new(
                     r.x as f64,
                     r.y as f64,
@@ -288,7 +468,9 @@ impl Ui {
                     (r.y + r.h) as f64,
                 ))
             }
-            parent.push_child(id);
+            if let Some(ids) = children.remove(&key) {
+                node.set_children(ids);
+            }
             nodes.push((id, node));
         }
         nodes.push((root, parent));
@@ -304,10 +486,17 @@ impl Ui {
         let (width, height) = v.size();
         let mut scene = Scene::new(width, height, t.background);
         let s = v.scale();
-        for (i, c) in self.controls.iter().enumerate() {
-            let id = Some(Id(i));
+        for &key in &self.order {
+            let c = &self.controls[&key];
+            if c.group {
+                continue;
+            }
+            let Some(clip) = self.clip(key).map(|r| r.scale(s)) else {
+                continue;
+            };
+            let id = Some(key);
             let r = c.rect.scale(s);
-            if r.intersect(scene.bounds()).is_none() {
+            if clip.intersect(scene.bounds()).is_none() {
                 continue;
             }
             let mut fg = t.foreground;
@@ -323,13 +512,13 @@ impl Ui {
                 let mut rad = t.radius * s;
                 let mut face = r;
                 if self.focus == id {
-                    scene.fill(r, rad, rgb(t.focus));
+                    scene.fill_clipped(r, rad, rgb(t.focus), clip);
                     face = r.inset(2. * s);
                     rad -= 2. * s;
                 }
-                scene.fill(face, rad, rgb(bg));
+                scene.fill_clipped(face, rad, rgb(bg), clip);
                 if self.hover == id {
-                    scene.fill(
+                    scene.fill_clipped(
                         face,
                         rad,
                         if self.pressed == id {
@@ -339,11 +528,12 @@ impl Ui {
                             tint[3] = 25;
                             tint
                         },
+                        clip,
                     );
                 }
             }
             let mut color = rgb(fg);
-            if !c.enabled {
+            if !self.enabled(key) {
                 color[3] = 100
             }
             let size = (c.size * s).min(r.h / 1.4);
@@ -358,7 +548,7 @@ impl Ui {
                     r.x + (r.w - w as f32) * offset,
                     r.y + (r.h - h as f32) * 0.5,
                     image,
-                    r,
+                    clip,
                 );
             }
         }
@@ -408,5 +598,80 @@ mod tests {
             u.access(NodeId(u64::MAX), Action::Click),
             Response::default()
         );
+    }
+
+    #[test]
+    fn remove_captured_group_and_reject_late_actions() {
+        let mut u = Ui::default();
+        let bounds = Rect::new(0., 0., 30., 30.);
+        let group = u.group(bounds);
+        let nested = u.group(bounds.inset(5.));
+        let child = u.button("A", Style::Normal);
+        let next = u.button("B", Style::Normal);
+        u.set_bounds(child, bounds);
+        u.set_bounds(next, Rect::new(40., 0., 30., 30.));
+        assert!(u.set_parent(nested, Some(group)));
+        assert!(u.set_parent(child, Some(nested)));
+        assert!(!u.set_parent(group, Some(nested)));
+        assert!(!u.set_parent(group, Some(child)));
+        let tree = u.semantics(Viewport::new(100, 100, 1.).unwrap(), "");
+        assert_eq!(tree.nodes[1].1.children(), &[child.node()]);
+        assert_eq!(tree.nodes[2].1.bounds().unwrap().x0, 5.);
+        u.input(Input::Move(2., 2.));
+        assert_eq!(u.hovered(), None);
+        u.input(Input::Move(8., 8.));
+        u.input(Input::Down);
+        assert_eq!(u.focused(), Some(child));
+        assert!(u.remove(group));
+        assert_eq!(u.focused(), Some(next));
+        assert_eq!(u.hovered(), None);
+        let replacement = u.button("C", Style::Accent);
+        u.set_bounds(replacement, bounds);
+        u.input(Input::Move(8., 8.));
+        assert_eq!(u.input(Input::Up).activated, None);
+        assert_eq!(u.access(child.node(), Action::Click), Response::default());
+        assert!(!u.set_text(child, "late"));
+        assert!(!u.remove(group));
+        let foreign = Ui::default().button("X", Style::Normal);
+        assert!(!u.remove(foreign));
+        assert_eq!(u.controls.len(), 2);
+    }
+
+    #[test]
+    fn incremental_matches_full_with_clipping_focus_and_removal() {
+        let mut u = Ui::default();
+        let v = Viewport::new(120, 90, 1.25).unwrap();
+        let mut text = Text::default();
+        let mut pixels = vec![0; 120 * 90];
+        let group = u.group(Rect::new(3., 4., 45., 44.));
+        let button = u.button("Hi", Style::Normal);
+        u.set_bounds(button, Rect::new(0., 0., 60., 35.));
+        u.set_parent(button, Some(group));
+        for step in 0..7 {
+            match step {
+                0 => {}
+                1 => {
+                    u.input(Input::Move(12., 12.));
+                    u.input(Input::Down);
+                }
+                2 => u.set_bounds(button, Rect::new(5.5, 6.5, 50., 31.)),
+                3 => u.set_enabled(group, false),
+                4 => u.set_style(button, Style::Accent),
+                5 => {
+                    u.remove(group);
+                }
+                _ => u.theme = Theme::LIGHT,
+            }
+            let scene = u.scene(v, &mut text);
+            let damage = u.take_damage(v).unwrap();
+            if step > 0 && step < 6 {
+                assert!(damage.w < 120.);
+            }
+            assert!(u.take_damage(v).is_none());
+            scene.paint(&mut pixels, damage).unwrap();
+            let mut full = vec![0; 120 * 90];
+            scene.paint(&mut full, scene.bounds()).unwrap();
+            assert!(pixels == full, "step {step}");
+        }
     }
 }

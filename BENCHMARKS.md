@@ -14,7 +14,7 @@ Windows 11 Pro 10.0.26300 x64, Ryzen 5 5600, Rust 1.100.1 MSVC release, Nativyra
 | CPU 1280×720, 1,000 opaque rounded rectangles | 5753.6 | 6682 | 7703.6 |
 | Same retained scene, dirty 32×28 | 8.4 | 8.5 | 9.8 |
 
-Stack extent alternates by one logical pixel to invalidate layout on every iteration. Range queries measure arithmetic only. CPU runs reuse an allocated buffer, paint at scale 1 and do not include window copies. The desktop host currently requests full paints.
+Stack extent alternates by one logical pixel to invalidate layout on every iteration. Range queries measure arithmetic only. CPU runs reuse an allocated buffer, paint at scale 1 and do not include window copies. The desktop CPU host now uses damage on age-one buffers.
 
 Still needed are repeat runs with controlled power settings, native idle and frame time, startup, memory, allocations, GPU counters, application workloads and matched external comparisons. See ROADMAP.md.
 
