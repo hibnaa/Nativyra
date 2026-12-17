@@ -33,3 +33,7 @@ Semantic roles, names, bounds, focus and allowed actions derive from the same wi
 ## ADR 004 · Dynamic controls
 
 Use a process-wide checked u64 generation as the control and AccessKit key. Storage is a per-Ui map and a separate ordered list. Reclaim storage independently of generations. Iterative ancestor walks share clipping and enabled state across drawing, hit testing and semantics. Subtree removal cancels capture and moves focus to the next eligible control. Painting accumulates a conservative union. A changed palette or viewport invalidates the framebuffer. GPU draws and semantic snapshots still traverse the scene.
+
+## ADR 005 · UI state and foreign ownership
+
+Keep a reverse index of text signal subscribers. Validate a whole batch before propagation and merge damage across subscribers. Editing keeps preedit outside committed state. Recycled rows get new identities and detach from previous signals before reuse. The UI ABI uses an owner-thread registry and separate opaque context and control IDs. Copy borrowed UTF-8 inputs into Rust and copy completed CPU frames to caller storage. This keeps allocator ownership local and avoids retaining language-runtime callbacks. See ABI.md for limits.

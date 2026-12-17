@@ -14,3 +14,7 @@ Each milestone requires a build, lint, targeted regression tests, a support reco
 10. **Accessibility and tools** — manual UIA, AT-SPI and NSAccessibility audits, tree and frame inspectors, tracing, preview, hot reload and visual baselines.
 11. **Hardening** — automated benchmarks from empty windows through 4K, idle, repeated open/close, rich media, animation and large documents. Report percentiles, resource counters and matched comparisons. Run stress, fuzz, memory and dependency checks.
 12. **Release** — SemVer, deprecation window, compatibility suite, license inventory, signed/checksummed packages, guides and reproducible artifacts. No stable tag until support and security gates pass. Registry publication needs explicit approval.
+
+## Checkpoint after the desktop foundation
+
+The first GPU memory study, dynamic controls, wrapping layout, transactional text values, fixed-height recycling, single-line input and host-driven UI clients are implemented. See [project memory](PROJECT_MEMORY.md#current-handoff) for remaining work. Native composition, accessible editing, device loss, full foreign presentation, additional language ports and the remaining platform and release gates above are still open.

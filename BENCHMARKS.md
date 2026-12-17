@@ -81,3 +81,14 @@ On the release host, inserting a woman-technologist emoji and deleting the graph
 The measure harness compared eagerly rasterizing 100 W characters at 80 px then fitting to 600 px against direct fitting. Cached RGBA payloads were 3,339,504 and 21,168 bytes respectively on Windows. Excludes fonts, glyphs, keys and allocator overhead. A subsequent three-run startup check at be84ab7 gave automatic working set 132.33 MiB and GPU committed 78.99 MiB.
 
 Flow wrapping 1,000 weighted tracks across alternating widths of 800 and 801 logical pixels measured 9.3 / 9.6 / 11.8 µs at p50 / p95 / p99 in the Windows release harness.
+
+## Resize and theme turnover
+
+One release calculator per backend on the same machine at c555a43. A UI Automation client toggled the theme after each of 40 alternating resizes. Physical client sizes were 1264×811 and 384×561. Waits were 120 ms after resize and after invocation, plus 500 ms to sample at cycles 1, 5, 10, 15 and 20 and another three seconds before the final check. The initial size was 380×560.
+
+| MiB | Initial working set | Settled working set | GPU committed large | GPU committed small | Settled dedicated / shared |
+|---|---:|---:|---:|---:|---:|
+| Vulkan | 133.90 | 137.10 | 96.59 | 79.39 | 33.23 / 46.11 |
+| DX12 | 98.54 | 103.14 | 98.23 | 87.92 | 55.68 / 32.23 |
+
+GPU committed values at each size repeated across all five checkpoints. Process private memory at the small size grew from 160.77 to 161.18 MiB on Vulkan and 150.41 to 150.62 MiB on DX12. This short run cannot establish leak freedom.

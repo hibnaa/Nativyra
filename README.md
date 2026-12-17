@@ -14,6 +14,14 @@ Pass `-- --cpu` to request software presentation. For a build that omits the GPU
 
 Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Backspace deletes a digit and Escape clears. Tab moves focus and Space activates the focused control. The top-left button cycles through dark, light and high-contrast palettes. Arithmetic is immediate, with percent dividing the current entry by 100.
 
+## Browse a UTF-8 text file
+
+```sh
+cargo run --locked --release --example lines -- README.md
+```
+
+Scroll with the wheel or Page keys. Tab into the search field and press Enter to find the first match. See the [Rust guide](docs/RUST.md) for limits on file size, text input and recycling.
+
 ## Build an application
 
 - [Rust guide and counter example](docs/RUST.md) and [calculator source](crates/desktop/examples/calculator.rs)
@@ -25,9 +33,9 @@ Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Ba
 | Package | Purpose |
 |---|---|
 | nativyra-core | Logical geometry, DPI conversion and frame requests |
-| nativyra-layout | Constrained stacks, uniform grids and visible ranges |
+| nativyra-layout | Constrained stacks, wrapping flow, uniform grids and visible ranges |
 | nativyra-render | CPU scenes, optional text shaping and optional native GPU backend |
-| nativyra-ui | Retained labels and buttons, themes, focus and semantics |
+| nativyra-ui | Dynamic controls, text inputs, signals, virtual lists, focus and semantics |
 | nativyra | Native desktop loop and presentation |
 | nativyra-ffi | Preview shared library for layout and host-driven UI |
 
@@ -44,6 +52,6 @@ python -B bindings/python/test_layout.py
 
 Run `cargo test --locked -p nativyra-render --all-features hardware_readback -- --ignored --nocapture` on a hardware GPU. It compares rendered pixels against the CPU path. The optional WGPU_BACKEND environment variable selects a backend such as dx12 or vulkan for both the test and desktop app.
 
-On an interactive Windows desktop with pywinauto installed, build the default calculator then run `python tests/windows_calculator.py target/release/examples/calculator.exe` to verify native button invocation, result text and window shutdown on CPU, GPU and automatic fallback. The third run intentionally requests Metal on Windows.
+On an interactive Windows desktop with pywinauto installed, build the default calculator then run `python tests/windows_calculator.py target/release/examples/calculator.exe` to verify native button invocation, result text and window shutdown on CPU, GPU and automatic fallback. The third run intentionally requests Metal on Windows. Build the release lines example and run `python tests/windows_lines.py` for scrolling, editing and resize coverage. See the [Windows memory probe](BENCHMARKS.md#gpu-startup-attribution) and [CMake client tests](ABI.md#c17-scoped-ui).
 
 Licensed under [Apache-2.0](LICENSE). Third-party dependencies retain their own licenses. No stable release is available.
