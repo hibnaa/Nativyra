@@ -46,6 +46,16 @@ fn main() {
             ));
         }
     });
+    let mut flow = nativyra::Flow::default();
+    let tracks = [Track::new(96., 180., 1.).unwrap(); 1000];
+    measure("wrap_1000", |i| {
+        black_box(flow.arrange(
+            Rect::new(0., 0., 800. + (i % 2) as f32, 720.),
+            24.,
+            4.,
+            &tracks,
+        ));
+    });
     let line = "W".repeat(100);
     for eager in [true, false] {
         let mut text = nativyra::Text::default();

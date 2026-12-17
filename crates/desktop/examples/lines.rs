@@ -8,6 +8,7 @@ struct Lines<'a> {
     status: Id,
     query: Id,
     bounds: Rect,
+    header: Flow,
 }
 impl Lines<'_> {
     fn show(&mut self, ui: &mut Ui, offset: f64) -> bool {
@@ -32,9 +33,19 @@ impl Lines<'_> {
 impl Application for Lines<'_> {
     fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
         let r = bounds.inset(12.);
-        ui.set_bounds(self.status, Rect::new(r.x, r.y, r.w * 0.48, 36.));
-        ui.set_bounds(self.query, Rect::new(r.x + r.w * 0.5, r.y, r.w * 0.5, 36.));
-        self.bounds = Rect::new(r.x, r.y + 44., r.w, r.h - 44.);
+        let header = self.header.arrange(
+            r,
+            36.,
+            8.,
+            &[
+                Track::new(180., 320., 1.).unwrap(),
+                Track::new(210., f32::INFINITY, 2.).unwrap(),
+            ],
+        );
+        ui.set_bounds(self.status, header[0]);
+        ui.set_bounds(self.query, header[1]);
+        let y = header[1].y + header[1].h + 8.;
+        self.bounds = Rect::new(r.x, y, r.w, r.y + r.h - y);
         self.show(ui, self.list.offset());
     }
     fn activate(&mut self, ui: &mut Ui, id: Id) {
@@ -101,6 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         status,
         query,
         bounds: Rect::default(),
+        header: Flow::default(),
     };
     run(
         WindowOptions {

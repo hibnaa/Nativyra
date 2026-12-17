@@ -51,3 +51,5 @@ Preview C ABI and Python now exercise host-driven UI contexts, UTF-8, groups, re
 Single-line editing shipped in Rust with COSMIC geometry, grapheme movement, selection, separate IME composition, signals and clipboard commands. Windows release Lines passed Tab, typing, correction, Enter search and million-line navigation. IME and clipboard behavior were tested in-process with synthetic input and an isolated clipboard. Actual OS composition and clipboard interoperability need manual qualification.
 
 Text::measure and fitted labels now shape before deciding whether to rasterize oversized candidates. At most 128 rejected width entries. Regression covers a source wider than the image limit, repeated cache hits and the final allocation.
+
+Flow layout uses weighted Stack placement per row. Windows release Lines now wraps the search field below the status at narrow widths. UI Automation confirmed that the field moved and retained the search query. CPU-only release calculator also passed UIA without a GPU dependency.

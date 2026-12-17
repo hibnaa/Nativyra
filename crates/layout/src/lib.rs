@@ -99,6 +99,47 @@ impl Stack {
     }
 }
 
+/// Greedy horizontal wrapping by track minima. Each line uses the same
+/// weighted growth and caps as Stack. Oversize items occupy their own line.
+/// Parents decide how to clip or scroll rows exceeding available height.
+#[derive(Default)]
+pub struct Flow {
+    row: Stack,
+    rects: Vec<Rect>,
+}
+impl Flow {
+    pub fn arrange(&mut self, bounds: Rect, height: f32, gap: f32, tracks: &[Track]) -> &[Rect] {
+        self.rects.clear();
+        if !bounds.valid() || !height.is_finite() || height <= 0. || !gap.is_finite() || gap < 0. {
+            self.rects.resize(tracks.len(), Rect::default());
+            return &self.rects;
+        }
+        let mut start = 0;
+        let mut y = f64::from(bounds.y);
+        while start < tracks.len() {
+            let mut end = start + 1;
+            let mut width = f64::from(tracks[start].min);
+            while let Some(next) = tracks.get(end) {
+                width += f64::from(gap) + f64::from(next.min);
+                if width > f64::from(bounds.w) {
+                    break;
+                }
+                end += 1;
+            }
+            let row = Rect::new(bounds.x, y as f32, bounds.w, height);
+            self.rects.extend_from_slice(self.row.arrange(
+                row,
+                Axis::Horizontal,
+                gap,
+                &tracks[start..end],
+            ));
+            y += f64::from(height) + f64::from(gap);
+            start = end;
+        }
+        &self.rects
+    }
+}
+
 /// Row-major uniform grid with no per-cell allocation.
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
@@ -183,6 +224,26 @@ mod tests {
         assert_eq!(a[2].x, 100.);
         assert_eq!(s.arrange(b, Axis::Vertical, 0., &tracks)[2].y, 10.);
         assert!(Track::new(5., 3., 0.).is_none());
+    }
+    #[test]
+    fn wrap_respects_minima_gaps_and_row_caps() {
+        let mut f = Flow::default();
+        let mut r = Rect::new(2., 3., 100.5, 100.);
+        let tracks = [
+            Track::new(48., 50., 1.).unwrap(),
+            Track::new(50., 100., 1.).unwrap(),
+            Track::new(120., 120., 0.).unwrap(),
+        ];
+        let rects = f.arrange(r, 20., 2.5, &tracks);
+        assert_eq!(rects[1], Rect::new(52.5, 3., 50., 20.));
+        assert_eq!(rects[2], Rect::new(2., 25.5, 120., 20.));
+        r.w = 100.;
+        let rects = f.arrange(r, 20., 2.5, &tracks);
+        assert_eq!(rects[0].w, 50.);
+        assert_eq!(rects[1], Rect::new(2., 25.5, 100., 20.));
+        assert_eq!(rects[2].y, 48.);
+        assert!(f.arrange(r, 1., 0., &[]).is_empty());
+        assert!(!f.arrange(r, f32::NAN, 0., &tracks)[0].valid());
     }
     #[test]
     fn nested_fractional() {

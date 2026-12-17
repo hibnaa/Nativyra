@@ -79,3 +79,5 @@ Python 3.11 ctypes with the Windows release DLL and ABI.md Go button, 50 warmups
 On the release host, inserting a woman-technologist emoji and deleting the grapheme after Istanbul took 0.5 / 0.6 / 0.6 µs at p50 / p95 / p99. Excludes shaping, IME and OS delivery.
 
 The measure harness compared eagerly rasterizing 100 W characters at 80 px then fitting to 600 px against direct fitting. Cached RGBA payloads were 3,339,504 and 21,168 bytes respectively on Windows. Excludes fonts, glyphs, keys and allocator overhead. A subsequent three-run startup check at be84ab7 gave automatic working set 132.33 MiB and GPU committed 78.99 MiB.
+
+Flow wrapping 1,000 weighted tracks across alternating widths of 800 and 801 logical pixels measured 9.3 / 9.6 / 11.8 µs at p50 / p95 / p99 in the Windows release harness.

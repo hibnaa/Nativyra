@@ -62,3 +62,7 @@ VirtualList::show clips fixed-height buttons inside a group. It clamps the logic
 Use ui.text_input(initial) and give the field bounds and an accessible name. Bind it with bind_text to publish committed changes. Input is limited to 512 UTF-8 bytes with no control characters or line separators. Batches containing invalid field values are rejected. Selection and cursor movement use logical grapheme boundaries. The desktop host forwards preedit separately from committed text and handles pointer placement, drag selection, Shift, Home, End, Backspace, Delete and Ctrl+A/C/X/V (Command on macOS). Clipboard failures preserve the selection. The host uses arboard text support. Linux currently needs X11 or XWayland for clipboard access.
 
 In Lines, Tab to the search field, type a substring and press Enter for the first case-sensitive match. The search scans the in-memory index synchronously. Pinned-font bidi tests, full accessibility text ranges, undo, multiline input and real IME qualification remain pending.
+
+## Wrapping
+
+Flow::arrange wraps tracks by their minima, then distributes remaining width separately on each line. Set the row height and gap in logical units. Use a clipping group for overflow. The Lines header exercises wrapping on resize. For intrinsic sizing, Text::measure returns advance and line height in physical pixels before rasterization.

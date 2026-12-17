@@ -51,6 +51,12 @@ def check():
             key(ord("2"), 0x03, "42")
             key(win32con.VK_RETURN, 0x1C)
             window.child_window(title="Line 2 of 1000000", control_type="Text").wait("exists")
+            # Constrain the header to force the field onto a second row.
+            win32gui.SetWindowPos(handle, 0, 0, 0, 335, 440,
+                                  win32con.SWP_NOMOVE | win32con.SWP_NOZORDER)
+            status = window.child_window(title="Line 2 of 1000000", control_type="Text")
+            wait_until(5, 0.05, lambda: field.rectangle().top >= status.rectangle().bottom)
+            assert field.wrapper_object().get_value() == "42"
             window.close()
             assert proc.wait(timeout=10) == 0
             print("Million-line wheel, End, activation, search and shutdown passed")
