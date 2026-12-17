@@ -14,6 +14,7 @@ pub struct Text {
     glyphs: SwashCache,
     cache: HashMap<Key, Arc<Image>>,
     bytes: usize,
+    oversized: HashMap<Key, u32>,
 }
 impl Default for Text {
     fn default() -> Self {
@@ -22,6 +23,7 @@ impl Default for Text {
             glyphs: SwashCache::new(),
             cache: HashMap::new(),
             bytes: 0,
+            oversized: HashMap::new(),
         }
     }
 }
@@ -32,6 +34,27 @@ pub struct LineGeometry {
 }
 
 impl Text {
+    fn shape(&mut self, line: &str, size: f32) -> Option<Buffer> {
+        if line.len() > 4096 || line.contains(['\r', '\n']) || !(1.0..=512.).contains(&size) {
+            return None;
+        }
+        let height = (size * 1.4).ceil();
+        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
+        buf.set_wrap(Wrap::None);
+        buf.set_text(line, &Attrs::new(), Shaping::Advanced, None);
+        buf.shape_until_scroll(&mut self.fonts, false);
+        Some(buf)
+    }
+    /// Physical line advance and line box height, without rasterizing.
+    pub fn measure(&mut self, line: &str, size: f32) -> Option<(f32, f32)> {
+        let buf = self.shape(line, size)?;
+        let run = buf.layout_runs().next()?;
+        Some((run.line_w, run.line_height))
+    }
+    /// Pixel data currently owned by the bitmap cache.
+    pub fn cached_bytes(&self) -> usize {
+        self.bytes
+    }
     /// UTF-8 byte indices, physical coordinates. Uses the label shaping settings.
     pub fn line_geometry(
         &mut self,
@@ -42,19 +65,11 @@ impl Text {
         x: Option<f32>,
     ) -> Option<LineGeometry> {
         use cosmic_text::Cursor;
-        if line.len() > 4096
-            || !(1.0..=512.).contains(&size)
-            || !line.is_char_boundary(caret)
-            || line.get(selection.clone()).is_none()
-            || line.contains(['\n', '\r'])
-        {
+        if !line.is_char_boundary(caret) || line.get(selection.clone()).is_none() {
             return None;
         }
         let height = (size * 1.4).ceil();
-        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
-        buf.set_wrap(Wrap::None);
-        buf.set_text(line, &Attrs::new(), Shaping::Advanced, None);
-        buf.shape_until_scroll(&mut self.fonts, false);
+        let buf = self.shape(line, size)?;
         let run = buf.layout_runs().next()?;
         let cursor = |i| Cursor::new(0, i);
         Some(LineGeometry {
@@ -81,23 +96,28 @@ impl Text {
             return None;
         }
         for _ in 0..4 {
-            let image = self.label(label, size, color)?;
-            if image.width as f32 <= width || size <= 1. {
-                return Some(image);
+            let limit = if size <= 1. { u32::MAX } else { width as u32 };
+            match self.raster(label, size, color, limit)? {
+                Ok(image) => return Some(image),
+                Err(advance) => size = (size * width.floor() / advance as f32 * 0.98).max(1.),
             }
-            size = (size * width.floor() / image.width as f32 * 0.98).max(1.);
         }
         self.label(label, size, color)
     }
-
-    /// Render at the requested physical font size. Large labels are rejected
-    /// before allocating the bitmap. Callers choose clipping and alignment.
     pub fn label(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
-        if label.is_empty()
-            || label.len() > 4096
-            || label.contains(['\r', '\n'])
-            || !(1.0..=512.).contains(&size)
-        {
+        self.raster(label, size, color, u32::MAX)?.ok()
+    }
+
+    // Return the measured width of rejected candidates. Avoid allocating
+    // large temporary images while fitting text into narrow controls.
+    fn raster(
+        &mut self,
+        label: &str,
+        size: f32,
+        color: Rgba,
+        limit: u32,
+    ) -> Option<Result<Arc<Image>, u32>> {
+        if label.is_empty() || label.len() > 4096 {
             return None;
         }
         let key = Key {
@@ -106,14 +126,27 @@ impl Text {
             color,
         };
         if let Some(image) = self.cache.get(&key) {
-            return Some(image.clone());
+            return Some(if image.width > limit {
+                Err(image.width)
+            } else {
+                Ok(image.clone())
+            });
+        }
+        if let Some(&width) = self.oversized.get(&key)
+            && width > limit
+        {
+            return Some(Err(width));
         }
         let height = (size * 1.4).ceil() as u32;
-        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height as f32));
-        buf.set_wrap(Wrap::None);
-        buf.set_text(label, &Attrs::new(), Shaping::Advanced, None);
-        buf.shape_until_scroll(&mut self.fonts, false);
+        let mut buf = self.shape(label, size)?;
         let width = buf.layout_runs().next()?.line_w.ceil() as u32;
+        if width > limit {
+            if self.oversized.len() >= 128 {
+                self.oversized.clear();
+            }
+            self.oversized.insert(key, width);
+            return Some(Err(width));
+        }
         if width == 0 || width > 16384 {
             return None;
         }
@@ -157,12 +190,25 @@ impl Text {
             self.bytes += bytes;
             self.cache.insert(key, image.clone());
         }
-        Some(image)
+        Some(Ok(image))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fit_before_bitmap_allocation() {
+        let mut t = Text::default();
+        let line = "W".repeat(500);
+        let (width, height) = t.measure(&line, 120.).unwrap();
+        assert!(width > 16384. && height >= 120.);
+        assert_eq!(t.cached_bytes(), 0);
+        let image = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
+        assert!(image.width <= 1000);
+        assert_eq!(t.cached_bytes(), image.pixels.len() * 4);
+        let again = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
+        assert!(Arc::ptr_eq(&image, &again));
+    }
     #[test]
     fn system_font_and_cache() {
         let mut t = Text::default();

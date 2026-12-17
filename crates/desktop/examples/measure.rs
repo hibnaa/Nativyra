@@ -46,6 +46,15 @@ fn main() {
             ));
         }
     });
+    let line = "W".repeat(100);
+    for eager in [true, false] {
+        let mut text = nativyra::Text::default();
+        if eager {
+            black_box(text.label(&line, 80., rgb(0)).unwrap());
+        }
+        black_box(text.fitted_label(&line, 80., rgb(0), 600.).unwrap());
+        eprintln!("bitmap cache bytes eager={eager}: {}", text.cached_bytes());
+    }
     let mut ui = nativyra::Ui::default();
     let field = ui.text_input("Istanbul").unwrap();
     ui.set_bounds(field, Rect::new(0., 0., 200., 40.));

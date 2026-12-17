@@ -14,5 +14,6 @@
 - Added fixed-height widget recycling, desktop wheel events and a UTF-8 line navigator.
 - Exposed thread-owned UI trees, input and CPU frames to C, C++ and Python.
 - Added Unicode single-line editing, native IME routing, text clipboard shortcuts and search in Lines.
+- Measured intrinsic text size and avoided rasterizing oversized intermediate labels.
 
 No stable ABI, public packages or supported production release yet.

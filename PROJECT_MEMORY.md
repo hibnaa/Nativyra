@@ -49,3 +49,5 @@ Fixed-height VirtualList recycles control and string storage, issues fresh IDs o
 Preview C ABI and Python now exercise host-driven UI contexts, UTF-8, groups, removal, activation and full CPU frames. Windows C11, C++17 and Python tests passed, including worker-thread rejection. The release DLL grew to 2,343,424 bytes with text rendering. Layout-only clients still have the Rust layout crate. Foreign presentation and state APIs remain open.
 
 Single-line editing shipped in Rust with COSMIC geometry, grapheme movement, selection, separate IME composition, signals and clipboard commands. Windows release Lines passed Tab, typing, correction, Enter search and million-line navigation. IME and clipboard behavior were tested in-process with synthetic input and an isolated clipboard. Actual OS composition and clipboard interoperability need manual qualification.
+
+Text::measure and fitted labels now shape before deciding whether to rasterize oversized candidates. At most 128 rejected width entries. Regression covers a source wider than the image limit, repeated cache hits and the final allocation.
