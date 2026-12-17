@@ -26,7 +26,10 @@ NvRows nativyra_v1_visible_rows(uint32_t count, double height, double offset,
 #define NV_THREAD 5u
 #define NV_CAPACITY 6u
 typedef struct { uint32_t status, changed; uint64_t value; } NvResult;
-enum NvKind { NV_SET_TEXT, NV_LABEL, NV_BUTTON, NV_GROUP };
+enum NvKind { NV_SET_TEXT, NV_LABEL, NV_BUTTON, NV_GROUP,
+              NV_TEXT_INPUT, NV_INSERT, NV_PREEDIT };
+enum NvEdit { NV_LEFT = 1, NV_RIGHT, NV_HOME, NV_END, NV_BACKSPACE, NV_DELETE,
+              NV_SELECT_ALL, NV_CANCEL_PREEDIT };
 enum NvControlOp { NV_REMOVE = 1, NV_ENABLE, NV_PARENT };
 enum NvEvent { NV_MOVE = 1, NV_DOWN, NV_UP, NV_CANCEL, NV_TAB, NV_BACKTAB,
                NV_ACTIVATE, NV_FOCUS, NV_CLICK, NV_LEAVE };
@@ -37,6 +40,10 @@ NvResult nativyra_v1_ui_destroy(uint64_t ui);
    bytes. Supply len readable bytes until return. NULL allowed for len zero. */
 NvResult nativyra_v1_ui_text(uint64_t ui, uint64_t id, uint32_t kind,
                              const uint8_t *data, uint32_t len);
+/* Read committed UTF-8, no terminator. NULL and zero query the byte count.
+   Otherwise supply exclusive writable storage. No partial writes. */
+NvResult nativyra_v1_ui_read(uint64_t ui, uint64_t id, uint8_t *data, uint32_t capacity);
+NvResult nativyra_v1_ui_edit(uint64_t ui, uint64_t id, uint32_t op, uint32_t extend);
 NvResult nativyra_v1_ui_bounds(uint64_t ui, uint64_t id, NvRect bounds);
 NvResult nativyra_v1_ui_control(uint64_t ui, uint64_t id, uint32_t op, uint64_t arg);
 NvResult nativyra_v1_ui_input(uint64_t ui, uint32_t event, uint64_t target,

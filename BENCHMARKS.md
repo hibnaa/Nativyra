@@ -98,3 +98,5 @@ Windows release Lines, 1,000,000 rows from tests/windows_lines.py, 500 ms after 
 Windows x64, .NET 10 release client with release native library. After 1,000 warmups, the median of five new processes was 37.53 ms per 100,000 Send(Input.Click, counter) calls including the activation check. Range 36.49–39.22 ms. No frame rendering in this loop.
 
 Routing a button activation through one parent, including path validation after all three callbacks, measured 0.8 / 1.5 / 1.6 µs at p50 / p95 / p99 on the Windows release host.
+
+Python ctypes, release DLL, same Windows x64 machine. Inserting a woman-technologist grapheme, deleting it and reading back İşlem took 5.9 / 12.5 / 41.2 µs at p50 / p95 / p99 over 500 samples following 50 warmups. Includes UTF-8 copies.

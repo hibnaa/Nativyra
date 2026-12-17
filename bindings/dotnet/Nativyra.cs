@@ -14,6 +14,11 @@ public enum Input : uint
     Move = 1, Down, Up, Cancel, Tab, BackTab, Activate, Focus, Click, Leave
 }
 
+public enum Edit : uint
+{
+    Left = 1, Right, Home, End, Backspace, Delete, SelectAll, CancelPreedit
+}
+
 internal static partial class Native
 {
     private const string Library = "nativyra_ffi";
@@ -63,6 +68,10 @@ internal static partial class Native
     internal static partial Result Destroy(ulong ui);
     [LibraryImport(Library, EntryPoint = "nativyra_v1_ui_text")]
     internal static partial Result Text(ulong ui, ulong widget, uint kind, ReadOnlySpan<byte> data, uint length);
+    [LibraryImport(Library, EntryPoint = "nativyra_v1_ui_read")]
+    internal static partial Result Read(ulong ui, ulong widget, Span<byte> data, uint length);
+    [LibraryImport(Library, EntryPoint = "nativyra_v1_ui_edit")]
+    internal static partial Result EditField(ulong ui, ulong widget, Edit op, uint extend);
     [LibraryImport(Library, EntryPoint = "nativyra_v1_ui_bounds")]
     internal static partial Result Bounds(ulong ui, ulong widget, Rect bounds);
     [LibraryImport(Library, EntryPoint = "nativyra_v1_ui_control")]
@@ -117,6 +126,21 @@ public sealed class Ui : IDisposable
 
     public Widget Label(string text) => new(Text(default, 1, text).Value);
     public Widget Button(string text) => new(Text(default, 2, text).Value);
+    public Widget TextInput(string value = "") => new(Text(default, 4, value).Value);
+    public bool Insert(Widget field, string value) => Text(field, 5, value).Changed != 0;
+    public bool Preedit(Widget field, string value) => Text(field, 6, value).Changed != 0;
+    public bool EditField(Widget field, Edit op, bool extend = false) =>
+        Native.EditField(Handle, field.Value, op, extend ? 1U : 0U).Checked().Changed != 0;
+
+    public string Read(Widget widget)
+    {
+        var size = Native.Read(Handle, widget.Value, default, 0).Checked().Value;
+        if (size == 0) return string.Empty;
+        var buffer = new byte[checked((int)size)];
+        var count = Native.Read(Handle, widget.Value, buffer, (uint)buffer.Length).Checked().Value;
+        return Utf8.GetString(buffer, 0, checked((int)count));
+    }
+
     public Widget Group() => new(Text(default, 3, "").Value);
     public bool SetText(Widget widget, string text) => Text(widget, 0, text).Changed != 0;
     public void SetBounds(Widget widget, Rect rect) => Native.Bounds(Handle, widget.Value, rect).Checked();

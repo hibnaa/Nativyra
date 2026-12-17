@@ -56,6 +56,21 @@ public:
 
     [[nodiscard]] Id button(std::string_view value) { return {text({}, NV_BUTTON, value).value}; }
     [[nodiscard]] Id label(std::string_view value) { return {text({}, NV_LABEL, value).value}; }
+    [[nodiscard]] Id text_input(std::string_view value = {}) {
+        return {text({}, NV_TEXT_INPUT, value).value};
+    }
+    [[nodiscard]] std::string read(Id id) {
+        auto length = checked(nativyra_v1_ui_read(handle_, id.value, nullptr, 0)).value;
+        std::string value(static_cast<std::size_t>(length), char{});
+        checked(nativyra_v1_ui_read(handle_, id.value, reinterpret_cast<uint8_t*>(value.data()),
+                                     static_cast<uint32_t>(length)));
+        return value;
+    }
+    bool insert(Id id, std::string_view value) { return text(id, NV_INSERT, value).changed != 0; }
+    bool preedit(Id id, std::string_view value) { return text(id, NV_PREEDIT, value).changed != 0; }
+    bool edit(Id id, NvEdit op, bool extend = false) {
+        return checked(nativyra_v1_ui_edit(handle_, id.value, op, extend)).changed != 0;
+    }
     [[nodiscard]] Id group() { return {text({}, NV_GROUP, {}).value}; }
     bool set_text(Id id, std::string_view value) {
         return text(id, NV_SET_TEXT, value).changed != 0;

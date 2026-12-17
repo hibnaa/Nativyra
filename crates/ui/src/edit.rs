@@ -86,6 +86,14 @@ impl Ui {
     pub fn editing(&self) -> Option<Id> {
         self.focus.filter(|id| self.controls[id].editor.is_some())
     }
+    pub fn accepts_insertion(&self, text: &str) -> bool {
+        let Some(id) = self.editing() else {
+            return false;
+        };
+        let c = &self.controls[&id];
+        valid(text)
+            && c.text.len() - c.editor.as_ref().unwrap().selection().len() + text.len() <= 512
+    }
     pub fn selected_text(&self) -> Option<&str> {
         let c = &self.controls[&self.editing()?];
         c.text.get(c.editor.as_ref()?.selection())
@@ -110,7 +118,7 @@ impl Ui {
         match command {
             Edit::Cancel => {}
             Edit::Preedit(text, cursor) => {
-                if !valid(text) || s.len() - selection.len() + text.len() > 512 {
+                if !self.accepts_insertion(text) {
                     return false;
                 }
                 text.clone_into(&mut e.composition);

@@ -78,3 +78,23 @@ ui.Paint(120, 60, frame);
 ```
 
 After the debug Cargo build run `dotnet run --project tests/dotnet -c Release`. To use a release native library, build nativyra-ffi with --release and add `-p:NativeDir=../../target/release` to that dotnet command.
+
+## Single-line editing
+
+Create an NV_TEXT_INPUT with ui_text, assign bounds and send NV_FOCUS. The limit is 512 UTF-8 bytes without control characters or line separators. NV_PREEDIT replaces the composition preview with the caret at its end. NV_INSERT commits the supplied string over the current selection. Send these commands only to the focused field. ui_edit uses NvEdit operations with extend equal to one for selection movement or zero otherwise. ui_read returns committed UTF-8 for a live control. Pass NULL and capacity zero for the byte count, then provide writable storage of that size. A short buffer returns NV_CAPACITY without modification.
+
+```python
+from bindings.python.nativyra import Edit, Event, Rect, Ui
+
+with Ui("target/debug/nativyra_ffi.dll") as ui:
+    field = ui.text_input("İşlem")
+    ui.bounds(field, Rect(0, 0, 200, 40))
+    ui.input(Event.FOCUS, field)
+    ui.edit(field, Edit.SELECT_ALL)
+    ui.preedit(field, "東京")
+    assert ui.read(field) == "İşlem"
+    ui.insert(field, "東京")
+    assert ui.read(field) == "東京"
+```
+
+The C++ wrapper exposes text_input, edit, preedit, insert and read. The .NET equivalents are TextInput, EditField, Preedit, Insert and Read. Use bindings and native libraries built from the same preview revision. Native OS events and clipboard actions remain the host's responsibility.

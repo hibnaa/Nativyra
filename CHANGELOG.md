@@ -21,5 +21,6 @@
 - Added .NET 10 bindings for layout, UI ownership, input and caller-provided pixel storage.
 - Added inherited style overrides for groups and individual controls.
 - Added capture and bubble activation hooks and persistent logical row highlighting in Lines.
+- Exposed single-line editing, composition previews and checked UTF-8 reads in all four foreign clients.
 
 No stable ABI, public packages or supported production release yet.

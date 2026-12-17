@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
-from nativyra import Layout, Rect, Ui, Event
+from nativyra import Layout, Rect, Ui, Event, Edit
 
 NAME = {"win32": "nativyra_ffi.dll", "darwin": "libnativyra_ffi.dylib"}.get(
     sys.platform, "libnativyra_ffi.so"
@@ -28,6 +28,27 @@ class LayoutTest(unittest.TestCase):
 
 
 class UiTest(unittest.TestCase):
+    def test_editing(self):
+        with Ui(library) as ui:
+            field = ui.text_input("a\u0301👩‍💻")
+            ui.bounds(field, Rect(0, 0, 200, 40))
+            with self.assertRaises(ValueError):
+                ui.insert(field, "unfocused")
+            ui.input(Event.FOCUS, field)
+            ui.edit(field, Edit.BACKSPACE)
+            self.assertEqual(ui.read(field), "a\u0301")
+            ui.edit(field, Edit.LEFT, extend=True)
+            ui.preedit(field, "東京")
+            self.assertEqual(ui.read(field), "a\u0301")
+            ui.insert(field, "東")
+            self.assertEqual(ui.read(field), "東")
+            with self.assertRaises(ValueError):
+                ui.insert(field, "ü" * 256)
+            self.assertEqual(ui.read(field), "東")
+            ui.remove(field)
+            with self.assertRaises(ReferenceError):
+                ui.read(field)
+
     def test_tree(self):
         with Ui(library) as ui, Ui(library) as other:
             group = ui.group()

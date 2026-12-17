@@ -91,6 +91,17 @@ class Event(IntEnum):
     LEAVE = 10
 
 
+class Edit(IntEnum):
+    LEFT = 1
+    RIGHT = 2
+    HOME = 3
+    END = 4
+    BACKSPACE = 5
+    DELETE = 6
+    SELECT_ALL = 7
+    CANCEL_PREEDIT = 8
+
+
 class _Result(c.Structure):
     _fields_ = [("status", c.c_uint32), ("changed", c.c_uint32), ("value", c.c_uint64)]
 
@@ -108,6 +119,7 @@ class Ui:
         h, u, f = c.c_uint64, c.c_uint32, c.c_float
         for name, args in {
             "create": [], "destroy": [h], "text": [h, h, u, c.c_char_p, u],
+            "read": [h, h, c.POINTER(c.c_ubyte), u], "edit": [h, h, u, u],
             "bounds": [h, h, _Rect], "control": [h, h, u, h],
             "input": [h, u, h, f, f], "paint": [h, u, u, f, c.POINTER(u), h],
         }.items():
@@ -146,6 +158,31 @@ class Ui:
 
     def button(self, text: str) -> int:
         return self._text(0, 2, text).value
+
+    def text_input(self, value: str = "") -> int:
+        return self._text(0, 4, value).value
+
+    def insert(self, widget: int, value: str) -> bool:
+        return bool(self._text(widget, 5, value).changed)
+
+    def preedit(self, widget: int, value: str) -> bool:
+        return bool(self._text(widget, 6, value).changed)
+
+    def edit(self, widget: int, op: Edit, *, extend: bool = False) -> bool:
+        result = self._lib.nativyra_v1_ui_edit(
+            self._handle, _unsigned(widget, 64), Edit(op), int(bool(extend))
+        )
+        _check(result.status)
+        return bool(result.changed)
+
+    def read(self, widget: int) -> str:
+        read = self._lib.nativyra_v1_ui_read
+        size = read(self._handle, _unsigned(widget, 64), None, 0)
+        _check(size.status)
+        data = (c.c_ubyte * size.value)()
+        result = read(self._handle, widget, data, len(data))
+        _check(result.status)
+        return bytes(data[:result.value]).decode("utf-8")
 
     def group(self) -> int:
         return self._text(0, 3, "").value

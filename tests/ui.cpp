@@ -32,6 +32,14 @@ int main() {
             const auto before = ui.paint(120, 60);
             assert(ui.set_text(run, "42"));
             assert(before != ui.paint(120, 60));
+            auto query = ui.text_input();
+            ui.bounds(query, {0, 0, 120, 60});
+            ui.input(NV_FOCUS, query);
+            assert(ui.preedit(query, u8"東京"));
+            assert(ui.read(query).empty());
+            assert(ui.insert(query, u8"東京"));
+            assert(ui.edit(query, NV_BACKSPACE));
+            assert(ui.read(query) == u8"東");
         }
         ui.remove(group);
     }

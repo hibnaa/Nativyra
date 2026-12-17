@@ -2,7 +2,7 @@
 use super::{INTERNAL, INVALID, NvRect, OK};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::Text;
-use nativyra_ui::{Align, Id, Input, Style, Ui};
+use nativyra_ui::{Align, Edit, Id, Input, Style, Ui};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -123,14 +123,85 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
         let control = match (kind, id) {
             (0, _) => {
                 let target = resolve(ui, id)?;
-                return Ok((ui.set_text(target, text), id));
+                let changed = ui.set_text(target, text);
+                if !changed && ui.text(target) != Some(text) {
+                    return Err(INVALID);
+                }
+                return Ok((changed, id));
             }
             (1, 0) => ui.label(text, 18., Align::Start),
             (2, 0) => ui.button(text, Style::Normal),
             (3, 0) if text.is_empty() => ui.group(Rect::default()),
+            (4, 0) => ui.text_input(text).ok_or(INVALID)?,
+            (5 | 6, _) => {
+                let target = resolve(ui, id)?;
+                if ui.editing() != Some(target) || !ui.accepts_insertion(text) {
+                    return Err(INVALID);
+                }
+                let edit = if kind == 5 {
+                    Edit::Insert(text)
+                } else {
+                    Edit::Preedit(text, None)
+                };
+                return Ok((ui.edit(edit, false), id));
+            }
             _ => return Err(INVALID),
         };
         Ok((true, control.raw()))
+    })
+}
+
+/// Read committed UTF-8 without a terminator. Use a null buffer and zero
+/// capacity to query the exact size. Never copy a partial code point.
+///
+/// # Safety
+/// A non-null destination must be exclusively writable for capacity bytes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nativyra_v1_ui_read(
+    handle: u64,
+    id: u64,
+    data: *mut u8,
+    capacity: u32,
+) -> NvResult {
+    with_context(handle, |ctx| {
+        let target = resolve(&ctx.ui, id)?;
+        let bytes = ctx.ui.text(target).ok_or(STALE)?.as_bytes();
+        if data.is_null() {
+            if capacity != 0 {
+                return Err(INVALID);
+            }
+        } else {
+            if bytes.len() > capacity as usize {
+                return Err(CAPACITY);
+            }
+            // SAFETY: the caller supplied a non-overlapping writable buffer.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len()) };
+        }
+        Ok((false, bytes.len() as u64))
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn nativyra_v1_ui_edit(handle: u64, id: u64, op: u32, extend: u32) -> NvResult {
+    with_context(handle, |ctx| {
+        let target = resolve(&ctx.ui, id)?;
+        if extend > 1 || ctx.ui.editing() != Some(target) {
+            return Err(INVALID);
+        }
+        let edit = match op {
+            1 => Edit::Left,
+            2 => Edit::Right,
+            3 => Edit::Home,
+            4 => Edit::End,
+            5 => Edit::Backspace,
+            6 => Edit::Delete,
+            7 => Edit::SelectAll,
+            8 => Edit::Cancel,
+            _ => return Err(INVALID),
+        };
+        Ok((ctx.ui.edit(edit, extend != 0), id))
     })
 }
 #[allow(unsafe_code)]
