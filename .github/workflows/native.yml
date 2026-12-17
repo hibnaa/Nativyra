@@ -47,3 +47,5 @@ jobs:
       - run: cargo test --locked -p nativyra-render --no-default-features
       - if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: cargo build --locked --release --workspace --examples --all-features
+      - if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'
+        run: python -B tools/package_windows.py

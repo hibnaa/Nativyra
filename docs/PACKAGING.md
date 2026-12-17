@@ -7,3 +7,9 @@ The calculator links the Rust engine directly. It does not load the layout DLL. 
 Use `cargo tree --locked --workspace --all-features --format '{p} | {l}'` to inspect declared dependency licenses for the host. The initial Windows metadata review found Apache, MIT, Zlib, Unicode, BSD, ISC and CC0 expressions, including alternative and combined terms. Redistributable packages still need complete license texts, transitive and bundled resource review for each target, dependency advisory checks, signatures and checksums.
 
 These are local builds. Registry publication, installers and a stable SDK are pending.
+
+## Windows x64 preview archive
+
+Run `python -B tools/package_windows.py` with Python 3.11+, a Windows x64 MSVC Rust host and .NET 10 SDK. The script builds the release DLL, Rust examples, a separate CPU-only calculator and the managed library. It bundles the import library, C and C++ headers, foreign client sources, documentation and declared dependency license expressions. Each archive has a SHA256SUMS manifest and a separate .zip.sha256 digest under target. The script checks the archive and runs input, editing and pixel checks from a temporary extraction before replacing the output.
+
+The ZIP uses sorted entries and fixed timestamps. Compiler outputs can still vary between toolchains and paths. Treat this as an unsigned local preview. The dependency inventory does not replace a full redistribution audit. No registry or public release is created. The Windows job exercises packaging on manual Native workflow runs.

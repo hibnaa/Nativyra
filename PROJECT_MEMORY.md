@@ -73,3 +73,5 @@ Inherited color and radius overrides now use nearest-per-property resolution. Gr
 Activation now follows capture, target and bubble phases. Tests cover stopping and mutating the path in a handler. Lines cancels pending searches on row activation and restores the highlight by model index. Local tests covered 29 automatic Rust cases and both native applications. Worker dispatch also passed the three desktop CI jobs at 8796939.
 
 FFI now exposes focused editing and committed UTF-8 reads in C, C++17, Python and .NET. GCC, MSVC, Python and .NET clients passed locally. One interactive Lines test timed out waiting for Edit keyboard focus. The diagnostic run and three unchanged repeats passed. Cause remains unconfirmed. The C++ rerun and the consolidated routing tree at ceb3217 passed the three desktop jobs.
+
+The local Windows x64 preview builder includes C, C++, Python, .NET, GPU and CPU-only executables, SHA-256 manifests and an extracted client test. The script was verified on Windows with Python 3.11 and .NET 10. No package registry or public release was used.

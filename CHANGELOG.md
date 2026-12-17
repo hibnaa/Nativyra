@@ -22,5 +22,6 @@
 - Added inherited style overrides for groups and individual controls.
 - Added capture and bubble activation hooks and persistent logical row highlighting in Lines.
 - Exposed single-line editing, composition previews and checked UTF-8 reads in all four foreign clients.
+- Added local Windows preview packaging with archive verification and SHA-256 manifests.
 
 No stable ABI, public packages or supported production release yet.
