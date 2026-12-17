@@ -47,6 +47,20 @@ fn main() {
         }
     });
     let mut ui = nativyra::Ui::default();
+    let mut list = nativyra::VirtualList::new(&mut ui, 24., 3).unwrap();
+    measure("scroll_one_row_of_million", |i| {
+        use std::fmt::Write;
+        black_box(
+            list.show(
+                &mut ui,
+                Rect::new(0., 0., 480., 720.),
+                1_000_000,
+                ((i + 10) * 24) as f64,
+                |index, out| write!(out, "Row {index}").unwrap(),
+            )
+            .unwrap(),
+        );
+    });
     let signal = ui.text_signal("");
     for i in 0..100 {
         let id = ui.label("", 16., nativyra::Align::Start);

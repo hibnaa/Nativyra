@@ -1,0 +1,195 @@
+use super::{Id, Style, Ui};
+use nativyra_core::Rect;
+use nativyra_layout::visible_rows;
+use std::ops::Range;
+
+/// Fixed-height button rows owned by a clipping group. Keep row data in
+/// the model. Call remove on the group to dispose of the whole list.
+pub struct VirtualList {
+    group: Id,
+    height: f64,
+    overscan: usize,
+    first: usize,
+    rows: Vec<Id>,
+    offset: f64,
+}
+
+impl VirtualList {
+    pub fn new(ui: &mut Ui, height: f32, overscan: usize) -> Option<Self> {
+        if !height.is_finite() || height < 1. || overscan > 1024 {
+            return None;
+        }
+        Some(Self {
+            group: ui.group(Rect::default()),
+            height: height.into(),
+            overscan,
+            first: 0,
+            rows: Vec::new(),
+            offset: 0.,
+        })
+    }
+    pub fn group(&self) -> Id {
+        self.group
+    }
+    pub fn offset(&self) -> f64 {
+        self.offset
+    }
+    pub fn index(&self, id: Id) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|&r| r == id)
+            .map(|i| self.first + i)
+    }
+    pub fn row(&self, index: usize) -> Option<Id> {
+        self.rows.get(index.checked_sub(self.first)?).copied()
+    }
+
+    /// Populate newly visible rows only. For model changes use refresh.
+    /// Invalid geometry, excessive viewport sizes or detached rows fail before mutation.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        bounds: Rect,
+        count: usize,
+        offset: f64,
+        mut format: impl FnMut(usize, &mut String),
+    ) -> Option<Range<usize>> {
+        if !bounds.valid()
+            || !offset.is_finite()
+            || !ui.controls.contains_key(&self.group)
+            || self.rows.iter().any(|id| {
+                ui.controls
+                    .get(id)
+                    .is_none_or(|c| c.parent != Some(self.group))
+            })
+        {
+            return None;
+        }
+        let viewport = f64::from(bounds.h);
+        let offset = offset.clamp(0., (count as f64 * self.height - viewport).max(0.));
+        let range = visible_rows(count, self.height, offset, viewport, self.overscan);
+        if range.len() > 16384 {
+            return None;
+        }
+        let previous = self.first..self.first + self.rows.len();
+        ui.set_bounds(self.group, bounds);
+        let mut pool = Vec::new();
+        let mut next = Vec::with_capacity(range.len());
+        for (i, &id) in self.rows.iter().enumerate() {
+            if !range.contains(&(self.first + i)) {
+                ui.set_enabled(id, false);
+                ui.unbind_text(id);
+                pool.push(id);
+            }
+        }
+        // Keep traversal order independent of scroll direction. All managed
+        // rows are placed directly after their group in the ordered list.
+        let mut insert = 0;
+        let mut kept = 0;
+        let group = self.group;
+        let managed: std::collections::HashSet<_> = self.rows.iter().copied().collect();
+        ui.order.retain(|id| {
+            let keep = !managed.contains(id);
+            if keep {
+                kept += 1;
+            }
+            if *id == group {
+                insert = kept;
+            }
+            keep
+        });
+        for index in range.clone() {
+            let id = if let Some(id) = self.row(index) {
+                id
+            } else if let Some(old) = pool.pop() {
+                let mut c = ui.controls.remove(&old).unwrap();
+                c.text.clear();
+                c.name = None;
+                c.live = false;
+                c.enabled = true;
+                c.button = Some(Style::Normal);
+                c.rect = Rect::default();
+                let fresh = Id::fresh();
+                ui.controls.insert(fresh, c);
+                fresh
+            } else {
+                let id = ui.button("", Style::Normal);
+                ui.order.pop();
+                ui.controls.get_mut(&id).unwrap().parent = Some(group);
+                id
+            };
+            let y = bounds.y + (index as f64 * self.height - offset) as f32;
+            ui.set_bounds(id, Rect::new(bounds.x, y, bounds.w, self.height as f32));
+            next.push(id);
+        }
+        for old in pool {
+            ui.controls.remove(&old);
+        }
+        ui.order.splice(insert..insert, next.iter().copied());
+        self.first = range.start;
+        self.rows = next;
+        self.offset = offset;
+        // Restore the full tree before invoking any application code.
+        for index in range.clone().filter(|i| !previous.contains(i)) {
+            let id = self.rows[index - self.first];
+            format(index, &mut ui.controls.get_mut(&id).unwrap().text);
+        }
+        Some(range)
+    }
+    pub fn refresh(&self, ui: &mut Ui, mut format: impl FnMut(usize, &mut String)) {
+        let mut text = String::new();
+        for (i, &id) in self.rows.iter().enumerate() {
+            text.clear();
+            format(self.first + i, &mut text);
+            ui.set_text(id, &text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Input, Viewport};
+    use std::fmt::Write;
+    #[test]
+    fn scroll_reuses_storage_without_retargeting_input() {
+        let mut ui = Ui::default();
+        let mut list = VirtualList::new(&mut ui, 20., 1).unwrap();
+        let bounds = Rect::new(0., 0., 220., 100.);
+        let label = |i: usize, s: &mut String| write!(s, "Row {i:07}").unwrap();
+        assert_eq!(
+            list.show(&mut ui, bounds, 1_000_000, 100., label),
+            Some(4..11)
+        );
+        let first = list.row(4).unwrap();
+        let survivor = list.row(6).unwrap();
+        let ptr = ui.text(first).unwrap().as_ptr();
+        let mut calls = 0;
+        list.show(&mut ui, bounds, 1_000_000, 120., |i, s| {
+            calls += 1;
+            label(i, s);
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert_eq!(list.row(6), Some(survivor));
+        assert!(ui.resolve(first.raw()).is_none());
+        assert_eq!(ui.text(list.row(11).unwrap()).unwrap().as_ptr(), ptr);
+        ui.input(Input::Move(5., 5.));
+        ui.input(Input::Down);
+        assert_eq!(ui.focused(), Some(survivor));
+        for jump in 1..=1000 {
+            list.show(&mut ui, bounds, 1_000_000, jump as f64 * 20_000., label)
+                .unwrap();
+            assert!(ui.controls.len() <= 8);
+        }
+        assert_eq!(ui.input(Input::Up).activated, None);
+        assert_eq!(ui.input(Input::Click(survivor)).activated, None);
+        assert_eq!(ui.text(list.row(999999).unwrap()), Some("Row 0999999"));
+        let tree = ui.semantics(Viewport::new(220, 100, 1.).unwrap(), "Rows");
+        assert_eq!(tree.nodes.len(), 8);
+        list.show(&mut ui, bounds, 0, 0., label).unwrap();
+        assert_eq!(ui.controls.len(), 1);
+        ui.remove(list.group());
+        assert!(list.show(&mut ui, bounds, 5, 0., label).is_none());
+    }
+}

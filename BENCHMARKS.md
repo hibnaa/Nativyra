@@ -71,3 +71,5 @@ python tests/windows_memory.py target/release/examples/calculator.exe 3
 The explicit hardware_readback regression records unpadded image uploads. Both RTX 4060 backends queued 4,194,304 bytes, then 192 bytes for the small replacement, then zero for an unchanged draw. Retained texture request fell to 512 × 6 × 4 bytes. This measures requested sizes, excluding staging and driver residency. The previous loop wrote every image on every draw.
 
 The release measure harness alternated two three-byte values across 100 bound labels. Synchronous publish including damage bookkeeping took 1.9 / 3.0 / 3.2 µs at p50 / p95 / p99 on the Windows host. Excludes drawing.
+
+Recycling a one-row step among one million rows in a 720-pixel viewport with 24-pixel rows and three overscan per side took 3.8 / 6.9 / 7.7 µs at p50 / p95 / p99 on the Windows release host. Includes control updates and formatting the incoming row, excludes scene creation and presentation.

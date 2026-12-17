@@ -50,3 +50,9 @@ See [the calculator](../crates/desktop/examples/calculator.rs) for a complete ex
 ## Text signals
 
 Create a value with ui.text_signal("Ready") and pass its key to ui.bind_text(id, key). Widgets share the current string synchronously. Calling set_text on a bound control updates its peers. Use ui.publish([(key, "Done")]) for one or more writes. A batch with a foreign or dropped key returns None before applying any write. Duplicate keys use the final value. Removing a control unsubscribes it. Call drop_signal when the value is no longer needed. As with direct mutations, an embedding host schedules redraws.
+
+## Fixed-height scrolling
+
+Run `cargo run --release --example lines -- README.md` and use the wheel, arrows, Home, End or Page keys. The read-only navigator indexes up to one million lines of UTF-8 in memory (32 MiB file limit, 512-byte previews). The widget count tracks the viewport. Run `python tests/windows_lines.py` against a release build for interactive Windows coverage.
+
+VirtualList::show clips fixed-height buttons inside a group. It clamps the logical offset and calls the formatter for newly materialized indices. Use refresh after changing data at existing indices. The list owns row identities and bounds. Keep selection in your model. Remove its group to dispose of all rows. Row height must be at least one logical pixel. Overscan is capped at 1024 per side and the materialized range at 16384. The host routes vertical wheel events to Application::scroll.

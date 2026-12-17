@@ -2,13 +2,17 @@
 pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Grid, Stack, Track};
 pub use nativyra_render::{Scene, Text};
-pub use nativyra_ui::{Align, Id, Input, Response, Style, TextSignal, Theme, Ui};
+pub use nativyra_ui::{Align, Id, Input, Response, Style, TextSignal, Theme, Ui, VirtualList};
 pub use winit::keyboard::{Key, NamedKey};
 
 /// Methods run on the window thread. Keep application state in the implementor.
 pub trait Application {
     fn layout(&mut self, ui: &mut Ui, bounds: Rect);
     fn activate(&mut self, ui: &mut Ui, id: Id);
+    /// Vertical scroll in logical pixels, positive towards later rows.
+    fn scroll(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
+        false
+    }
     /// Return true when a shortcut changed the view.
     fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool;
 }

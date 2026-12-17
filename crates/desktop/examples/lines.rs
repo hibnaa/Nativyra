@@ -1,0 +1,94 @@
+//! Read-only UTF-8 line navigator with fixed-height recycling.
+use nativyra::*;
+use std::{fmt::Write, fs::File, io::Read};
+
+struct Lines<'a> {
+    lines: Vec<&'a str>,
+    list: VirtualList,
+    status: Id,
+    bounds: Rect,
+}
+impl Lines<'_> {
+    fn show(&mut self, ui: &mut Ui, offset: f64) -> bool {
+        let old = self.list.offset();
+        let rows = self
+            .list
+            .show(ui, self.bounds, self.lines.len(), offset, |i, out| {
+                let line = self.lines[i];
+                let end = line.floor_char_boundary(512.min(line.len()));
+                write!(
+                    out,
+                    "{}  {}{}",
+                    i + 1,
+                    &line[..end],
+                    if end < line.len() { "…" } else { "" }
+                )
+                .unwrap();
+            });
+        rows.is_some() && old != self.list.offset()
+    }
+}
+impl Application for Lines<'_> {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        let r = bounds.inset(12.);
+        ui.set_bounds(self.status, Rect::new(r.x, r.y, r.w, 36.));
+        self.bounds = Rect::new(r.x, r.y + 44., r.w, r.h - 44.);
+        self.show(ui, self.list.offset());
+    }
+    fn activate(&mut self, ui: &mut Ui, id: Id) {
+        if let Some(index) = self.list.index(id) {
+            ui.set_text(
+                self.status,
+                &format!("Line {} of {}", index + 1, self.lines.len()),
+            );
+        }
+    }
+    fn scroll(&mut self, ui: &mut Ui, pixels: f64) -> bool {
+        self.show(ui, self.list.offset() + pixels)
+    }
+    fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool {
+        match key {
+            Key::Named(NamedKey::Home) => self.show(ui, 0.),
+            Key::Named(NamedKey::End) => self.show(ui, f64::MAX),
+            Key::Named(NamedKey::PageUp) => self.scroll(ui, -f64::from(self.bounds.h)),
+            Key::Named(NamedKey::PageDown) => self.scroll(ui, self.bounds.h.into()),
+            Key::Named(NamedKey::ArrowDown) => self.scroll(ui, 32.),
+            Key::Named(NamedKey::ArrowUp) => self.scroll(ui, -32.),
+            _ => false,
+        }
+    }
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::args_os().nth(1).ok_or("pass a UTF-8 text file")?;
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut input = String::new();
+    File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut input)?;
+    if input.len() as u64 > LIMIT {
+        return Err("file exceeds 32 MiB".into());
+    }
+    let lines: Vec<_> = input.lines().take(1_000_001).collect();
+    if lines.len() > 1_000_000 {
+        return Err("file exceeds one million lines".into());
+    }
+    let mut ui = Ui::default();
+    let status = ui.label(format!("{} lines", lines.len()), 18., Align::Start);
+    ui.set_live(status, true);
+    let list = VirtualList::new(&mut ui, 32., 2).unwrap();
+    let app = Lines {
+        lines,
+        list,
+        status,
+        bounds: Rect::default(),
+    };
+    run(
+        WindowOptions {
+            title: "Nativyra Lines".into(),
+            minimum: (320, 200),
+            ..Default::default()
+        },
+        ui,
+        app,
+    )
+}

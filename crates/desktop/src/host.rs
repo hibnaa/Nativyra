@@ -5,7 +5,7 @@ use std::{error::Error, num::NonZeroU32, sync::Arc};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{ElementState, MouseButton, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{CursorIcon, Window, WindowId},
 };
@@ -75,6 +75,7 @@ struct Host<A> {
     proxy: EventLoopProxy<Event>,
     frames: Frames,
     shift: bool,
+    pointer: Option<(f32, f32)>,
     app: A,
     ui: Ui,
     text: Text,
@@ -110,6 +111,7 @@ impl<A: Application> Host<A> {
         if v == self.frames.viewport() {
             return;
         }
+        self.pointer = None;
         self.ui.input(Input::Cancel);
         if let Some(v) = v {
             self.app.layout(&mut self.ui, v.bounds())
@@ -121,6 +123,11 @@ impl<A: Application> Host<A> {
     fn dispatch(&mut self, response: Response) {
         if let Some(id) = response.activated {
             self.app.activate(&mut self.ui, id)
+        }
+        if let Some((x, y)) = self.pointer
+            && (response.changed || response.activated.is_some())
+        {
+            self.ui.input(Input::Move(x, y));
         }
         if (response.changed || response.activated.is_some())
             && self.frames.invalidate()
@@ -200,11 +207,13 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
             }
             WindowEvent::Focused(false) => {
                 self.shift = false;
+                self.pointer = None;
                 self.input(Input::Cancel)
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(v) = self.frames.viewport() {
                     let (x, y) = v.logical(position.x as f32, position.y as f32);
+                    self.pointer = Some((x, y));
                     let response = self.ui.input(Input::Move(x, y));
                     if response.changed {
                         n.window.set_cursor(if self.ui.hovered().is_some() {
@@ -216,7 +225,22 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                     self.dispatch(response)
                 }
             }
-            WindowEvent::CursorLeft { .. } => self.input(Input::Leave),
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -f64::from(y) * 40.,
+                    MouseScrollDelta::PixelDelta(p) => -p.y / n.window.scale_factor(),
+                };
+                if dy.is_finite() && dy != 0. && self.app.scroll(&mut self.ui, dy) {
+                    self.dispatch(Response {
+                        changed: true,
+                        activated: None,
+                    });
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = None;
+                self.input(Input::Leave)
+            }
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
@@ -261,6 +285,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         proxy: events.create_proxy(),
         frames: Frames::default(),
         shift: false,
+        pointer: None,
         app,
         ui,
         text: Text::default(),

@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+nativyra-layout = { path = "../layout" }
 nativyra-core.workspace = true
 nativyra-render.workspace = true
 accesskit = "0.25.2"

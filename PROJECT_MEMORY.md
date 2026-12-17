@@ -43,3 +43,5 @@ Atlas now tracks weak image identities, reuses unchanged placements and shrinks 
 Added nested groups, removal, foreign and stale ID rejection, capture cancellation, focus recovery, style mutation and age-one CPU damage. Headless tests compared incremental and full pixels at 125% DPI. Release UIA passed all three modes. Current CPU microbenchmark p50 full 1733.3 µs and dirty 4.2 µs. Scene creation is still full. Follow with data binding and virtualized rows.
 
 Calculator history and live result now use transactional text signals. Rebinding, bidirectional propagation, teardown, invalid batches and native UIA passed on Windows. General computed signals and cross-thread dispatch remain open.
+
+Fixed-height VirtualList recycles control and string storage, issues fresh IDs on reassignment and retains overlapping identities. One thousand jumps across one million rows stayed within eight controls for a five-row viewport and one overscan. Windows release Lines passed wheel, End and UIA activation on line 1,000,000. Calculator UIA passed again. Variable-height rows and offscreen accessibility navigation remain open.
