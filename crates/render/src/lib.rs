@@ -1,0 +1,197 @@
+//! Ordered physical-pixel display list with a software reference renderer.
+use nativyra_core::Rect;
+use std::sync::Arc;
+
+#[cfg(feature = "text")]
+mod text;
+#[cfg(feature = "text")]
+pub use text::*;
+
+pub type Rgba = [u8; 4];
+pub const fn rgb(hex: u32) -> Rgba {
+    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255]
+}
+
+#[derive(Debug)]
+pub struct Image {
+    width: u32,
+    height: u32,
+    pixels: Vec<Rgba>,
+}
+impl Image {
+    pub fn new(width: u32, height: u32, pixels: Vec<Rgba>) -> Option<Self> {
+        (width > 0 && height > 0 && width as u64 * height as u64 == pixels.len() as u64).then_some(
+            Self {
+                width,
+                height,
+                pixels,
+            },
+        )
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+}
+
+struct Item {
+    rect: Rect,
+    clip: Rect,
+    radius: f32,
+    color: Rgba,
+    image: Option<Arc<Image>>,
+}
+pub struct Scene {
+    width: u32,
+    height: u32,
+    clear: Rgba,
+    items: Vec<Item>,
+}
+impl Scene {
+    /// Clear color is opaque. Subsequent colors use straight alpha.
+    pub fn new(width: u32, height: u32, background: u32) -> Self {
+        Self {
+            width,
+            height,
+            clear: rgb(background),
+            items: Vec::new(),
+        }
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0., 0., self.width as f32, self.height as f32)
+    }
+    pub fn fill(&mut self, rect: Rect, radius: f32, color: Rgba) {
+        self.fill_clipped(rect, radius, color, self.bounds())
+    }
+    pub fn fill_clipped(&mut self, rect: Rect, radius: f32, color: Rgba, clip: Rect) {
+        if let Some(clip) = self
+            .bounds()
+            .intersect(clip)
+            .and_then(|r| r.intersect(rect))
+        {
+            self.items.push(Item {
+                rect,
+                clip,
+                radius: radius.max(0.).min(rect.w.min(rect.h) * 0.5),
+                color,
+                image: None,
+            });
+        }
+    }
+    pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
+        let rect = Rect::new(
+            x.round(),
+            y.round(),
+            image.width as f32,
+            image.height as f32,
+        );
+        if let Some(clip) = self
+            .bounds()
+            .intersect(clip)
+            .and_then(|r| r.intersect(rect))
+        {
+            self.items.push(Item {
+                rect,
+                clip,
+                radius: 0.,
+                color: [255; 4],
+                image: Some(image),
+            });
+        }
+    }
+    /// Repaint an arbitrary dirty region of an existing 0x00RRGGBB buffer.
+    pub fn paint(&self, pixels: &mut [u32], damage: Rect) -> Result<(), &'static str> {
+        if self.width as u64 * self.height as u64 != pixels.len() as u64 {
+            return Err("framebuffer size mismatch");
+        }
+        let Some(d) = self.bounds().intersect(damage) else {
+            return Ok(());
+        };
+        let stride = self.width as usize;
+        let x0 = d.x.floor() as usize;
+        let x1 = ((d.x + d.w).ceil() as usize).min(stride);
+        let y0 = d.y.floor() as usize;
+        let y1 = ((d.y + d.h).ceil() as usize).min(self.height as usize);
+        let region = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
+        let [r, g, b, _] = self.clear;
+        for row in y0..y1 {
+            pixels[row * stride + x0..row * stride + x1].fill(u32::from_be_bytes([0, r, g, b]));
+        }
+        for item in &self.items {
+            let Some(c) = item.clip.intersect(region) else {
+                continue;
+            };
+            let r = item.rect;
+            for y in c.y.floor() as usize..((c.y + c.h).ceil() as usize).min(y1) {
+                for x in c.x.floor() as usize..((c.x + c.w).ceil() as usize).min(x1) {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    if !item.clip.contains(px, py) {
+                        continue;
+                    }
+                    let (color, coverage) = if let Some(image) = &item.image {
+                        let ix = (px - r.x) as usize;
+                        let iy = (py - r.y) as usize;
+                        if ix >= image.width as usize || iy >= image.height as usize {
+                            continue;
+                        }
+                        (image.pixels[iy * image.width as usize + ix], 1.)
+                    } else {
+                        let rad = item.radius;
+                        let dx = ((px - r.x - 0.5 * r.w).abs() - 0.5 * r.w + rad).max(0.);
+                        let dy = ((py - r.y - 0.5 * r.h).abs() - 0.5 * r.h + rad).max(0.);
+                        let coverage = if dx == 0. && dy == 0. {
+                            1.
+                        } else {
+                            (rad + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.)
+                        };
+                        (item.color, coverage)
+                    };
+                    let dst = &mut pixels[y * stride + x];
+                    let [red, green, blue, a] = color;
+                    let alpha = (a as f32 * coverage).round() as u32;
+                    let mix = |channel: u8, shift: u32| {
+                        (channel as u32 * alpha + ((*dst >> shift) & 255) * (255 - alpha) + 127)
+                            / 255
+                    };
+                    *dst = (mix(red, 16) << 16) | (mix(green, 8) << 8) | mix(blue, 0);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compositing_and_damage() {
+        let mut s = Scene::new(4, 2, 0x0000ff);
+        s.fill(Rect::new(-1., 0., 4., 2.), 0., [255, 0, 0, 128]);
+        s.fill_clipped(s.bounds(), 0., rgb(0xffffff), Rect::new(1., 1., 1., 1.));
+        let mut buf = [0; 8];
+        s.paint(&mut buf, Rect::new(1., 0., 3., 2.)).unwrap();
+        assert_eq!(
+            buf,
+            [0, 0x80007f, 0x80007f, 255, 0, 0xffffff, 0x80007f, 255]
+        );
+        assert!(s.paint(&mut buf[..7], s.bounds()).is_err());
+    }
+    #[test]
+    fn rounded_corners_and_blit() {
+        let mut s = Scene::new(8, 8, 0);
+        s.fill(s.bounds(), 4., rgb(0xffffff));
+        s.blit(
+            -1.,
+            0.,
+            Arc::new(Image::new(2, 1, vec![rgb(5), rgb(9)]).unwrap()),
+            s.bounds(),
+        );
+        let mut buf = [0; 64];
+        s.paint(&mut buf, s.bounds()).unwrap();
+        assert_eq!((buf[0], buf[7], buf[36]), (9, 0, 0xffffff));
+        assert!(buf[2] > 0 && buf[2] < 0xffffff);
+    }
+}

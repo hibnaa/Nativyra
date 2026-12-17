@@ -1,0 +1,17 @@
+[package]
+name = "nativyra-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+nativyra-core.workspace = true
+cosmic-text = { version = "0.19", optional = true }
+
+[features]
+default = ["text"]
+text = ["dep:cosmic-text"]
