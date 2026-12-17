@@ -1,8 +1,8 @@
-# Native layout ABI preview
+# Native ABI preview
 
 Build with `cargo build --locked -p nativyra-ffi`. The library in target/debug is nativyra_ffi.dll, libnativyra_ffi.so or libnativyra_ffi.dylib. See [the public header](include/nativyra.h), [the C and C++ test](tests/abi.c) and [Python wrapper](bindings/python/nativyra.py).
 
-The C calling convention uses fixed-width integers, 32-bit float coordinates, 64-bit double scroll inputs and C-layout structs returned by value. All calls are stateless and usable on any thread. There are no retained pointers, callbacks or ownership transfers. Layout errors return zeroed payloads. Unwinding panics in layout are caught. Process aborts cannot be caught.
+The C calling convention uses fixed-width integers, 32-bit float coordinates, 64-bit double scroll inputs and C-layout structs returned by value. Layout calls are stateless and usable on any thread. There are no retained pointers, callbacks or ownership transfers. Layout errors return zeroed payloads. Unwinding panics in layout are caught. Process aborts cannot be caught.
 
 - **nativyra_v1_version** returns 1. This is a preview namespace. Stable compatibility has not been declared. Incompatible released changes will require a new namespace.
 - **nativyra_v1_grid_cell** takes logical bounds, column and row counts, a nonnegative gap and a zero-based row-major index. It returns a status and cell bounds.
@@ -27,4 +27,23 @@ Run `python -B bindings/python/test_layout.py` for an end-to-end check. The wrap
 
 On Windows x64 with MinGW GCC, run `gcc -std=c11 -Iinclude tests/abi.c target/debug/nativyra_ffi.dll -o target/debug/abi.exe` then execute target/debug/abi.exe. Use g++ with -std=c++17 for the same header from C++. On Linux use `cc -Iinclude tests/abi.c -Ltarget/debug -lnativyra_ffi -o target/debug/abi` and `LD_LIBRARY_PATH=target/debug target/debug/abi`.
 
-Full window, state, event and rendering bindings are pending. Before exporting a UI ABI, test generational handles, invalidation after removal, UI-thread checks, event queues, cancellation and batched updates. Avoid ABI dependencies on Rust struct layout, allocator identity or platform string encodings.
+## Synchronous UI preview
+
+Use nativyra_v1_ui_create and destroy on the same thread. Keep the library loaded for the entire lifetime. Both contexts and controls have opaque 64-bit IDs. All UI calls return a 16-byte NvResult. Check status first. NV_STALE (4) covers removed or foreign controls and closed contexts. NV_THREAD (5) signals the wrong owner thread. NV_CAPACITY (6) signals short output. Destroy the context after an internal error.
+
+- ui_text creates a label, button or group and returns its ID in value. Use id zero and an empty string for groups. NV_SET_TEXT updates an existing control. Supply up to 4096 UTF-8 bytes without NUL or line breaks. Input must stay readable and immutable during the call.
+- ui_bounds uses logical pixels. ui_control removes a subtree with argument zero, sets enabled with 0 or 1, or assigns a parent group with zero for the root.
+- ui_input uses logical coordinates for NV_MOVE. Pass a target for NV_FOCUS and NV_CLICK. Other events use current interaction state. Value is the activated control or zero. Redraw on changed or activation. Bounds and control operations conservatively report changed on success.
+- ui_paint writes a complete physical frame in row-major 0x00RRGGBB. Capacity and return value are pixel counts. Supply exclusive aligned uint32_t storage for the whole call. The frame limit is 16,777,216 pixels. The native side copies from temporary storage and retains no foreign pointer.
+
+```python
+from bindings.python.nativyra import Event, Rect, Ui
+
+with Ui("target/debug/nativyra_ffi.dll") as ui:
+    button = ui.button("Go")
+    ui.bounds(button, Rect(1, 1, 96, 34))
+    assert ui.input(Event.CLICK, button).activated == button
+    pixels = ui.paint(120, 50)
+```
+
+The caller drives input and presentation. Native windows, GPU, semantics, signals, queued events and list bindings remain open.

@@ -1,5 +1,6 @@
-"""Typed layout-only access to the Nativyra v1 native library."""
+"""Typed layout and UI access to the Nativyra v1 native library."""
 import ctypes as c
+from enum import IntEnum
 from pathlib import Path
 from typing import NamedTuple
 
@@ -31,11 +32,17 @@ def _unsigned(value: int, bits: int = 32) -> int:
 
 def _check(code: int) -> None:
     if code == 1:
-        raise ValueError("Invalid dimensions or coordinates")
+        raise ValueError("Invalid native argument")
     if code == 2:
         raise IndexError("Grid cell outside bounds")
+    if code == 4:
+        raise ReferenceError("Stale or foreign handle")
+    if code == 5:
+        raise RuntimeError("Use the UI on its creating thread")
+    if code == 6:
+        raise BufferError("Insufficient pixel capacity")
     if code:
-        raise RuntimeError(f"Layout error {code}")
+        raise RuntimeError(f"Native error {code}")
 
 
 class Layout:
@@ -70,3 +77,114 @@ class Layout:
         )
         _check(result.status)
         return range(result.first, result.end)
+
+class Event(IntEnum):
+    MOVE = 1
+    DOWN = 2
+    UP = 3
+    CANCEL = 4
+    TAB = 5
+    BACKTAB = 6
+    ACTIVATE = 7
+    FOCUS = 8
+    CLICK = 9
+    LEAVE = 10
+
+
+class _Result(c.Structure):
+    _fields_ = [("status", c.c_uint32), ("changed", c.c_uint32), ("value", c.c_uint64)]
+
+
+class Response(NamedTuple):
+    changed: bool
+    activated: int | None
+
+
+class Ui:
+    """Use as a context manager on the thread that created the UI."""
+
+    def __init__(self, library: str | Path):
+        self._lib = Layout(library)._lib
+        h, u, f = c.c_uint64, c.c_uint32, c.c_float
+        for name, args in {
+            "create": [], "destroy": [h], "text": [h, h, u, c.c_char_p, u],
+            "bounds": [h, h, _Rect], "control": [h, h, u, h],
+            "input": [h, u, h, f, f], "paint": [h, u, u, f, c.POINTER(u), h],
+        }.items():
+            function = getattr(self._lib, "nativyra_v1_ui_" + name)
+            function.argtypes = args
+            function.restype = _Result
+        result = self._lib.nativyra_v1_ui_create()
+        _check(result.status)
+        self._handle = result.value
+
+    def __enter__(self) -> "Ui":
+        if not self._handle:
+            raise ReferenceError("UI closed")
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self) -> None:
+        if self._handle:
+            _check(self._lib.nativyra_v1_ui_destroy(self._handle).status)
+            self._handle = 0
+
+    def _text(self, widget: int, kind: int, text: str) -> _Result:
+        data = text.encode("utf-8")
+        if len(data) > 4096:
+            raise ValueError("Text exceeds 4096 bytes")
+        result = self._lib.nativyra_v1_ui_text(
+            self._handle, _unsigned(widget, 64), kind, data, len(data)
+        )
+        _check(result.status)
+        return result
+
+    def label(self, text: str) -> int:
+        return self._text(0, 1, text).value
+
+    def button(self, text: str) -> int:
+        return self._text(0, 2, text).value
+
+    def group(self) -> int:
+        return self._text(0, 3, "").value
+
+    def set_text(self, widget: int, text: str) -> bool:
+        return bool(self._text(widget, 0, text).changed)
+
+    def bounds(self, widget: int, rect: Rect) -> None:
+        _check(self._lib.nativyra_v1_ui_bounds(
+            self._handle, _unsigned(widget, 64), _Rect(*rect)
+        ).status)
+
+    def _control(self, widget: int, op: int, arg: int) -> None:
+        _check(self._lib.nativyra_v1_ui_control(
+            self._handle, _unsigned(widget, 64), op, _unsigned(arg, 64)
+        ).status)
+
+    def remove(self, widget: int) -> None:
+        self._control(widget, 1, 0)
+
+    def enable(self, widget: int, enabled: bool) -> None:
+        self._control(widget, 2, int(enabled))
+
+    def parent(self, widget: int, group: int | None) -> None:
+        self._control(widget, 3, 0 if group is None else group)
+
+    def input(self, event: Event, target: int = 0, *, x: float = 0, y: float = 0) -> Response:
+        result = self._lib.nativyra_v1_ui_input(
+            self._handle, Event(event), _unsigned(target, 64), x, y
+        )
+        _check(result.status)
+        return Response(bool(result.changed), result.value or None)
+
+    def paint(self, width: int, height: int, scale: float = 1) -> c.Array:
+        count = _unsigned(width) * _unsigned(height)
+        if not 1 <= count <= 16_777_216:
+            raise ValueError("Invalid frame size")
+        frame = (c.c_uint32 * count)()
+        _check(self._lib.nativyra_v1_ui_paint(
+            self._handle, width, height, scale, frame, count
+        ).status)
+        return frame

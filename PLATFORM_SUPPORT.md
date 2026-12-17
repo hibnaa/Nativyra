@@ -15,9 +15,9 @@ The Windows native test starts and closes three windows sequentially. A real scr
 | Language | Current API |
 |---|---|
 | Rust | Core, layout, display list, CPU, optional GPU, labels and buttons, native host and calculator |
-| C | Layout-only preview with fixed-width public header |
+| C | Layout, UI lifecycle, input and CPU frames via fixed-width public header |
 | C++ | C header callable from C++17. Native wrapper pending |
-| Python | Typed ctypes layout calls with errors and range results |
+| Python | Typed ctypes layout and context-managed UI with input and CPU frames |
 | C# / .NET, JavaScript / TypeScript, Go, Java / Kotlin | No bindings yet |
 
 All packages are private development builds. See [ABI.md](ABI.md) and [ROADMAP.md](ROADMAP.md).

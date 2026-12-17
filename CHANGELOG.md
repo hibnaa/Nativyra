@@ -12,5 +12,6 @@
 - Added dynamic clipped groups, safe removal, focus recovery and incremental software painting.
 - Added transactional text signals, bidirectional binding and automatic listener cleanup.
 - Added fixed-height widget recycling, desktop wheel events and a UTF-8 line navigator.
+- Exposed thread-owned UI trees, input and CPU frames to C, C++ and Python.
 
 No stable ABI, public packages or supported production release yet.

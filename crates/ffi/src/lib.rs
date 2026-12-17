@@ -1,5 +1,5 @@
-//! Preview C ABI for stateless layout. The only unsafe attributes assign
-//! reserved, versioned symbols. No caller-provided memory is dereferenced.
+//! Versioned layout and host-driven UI exports.
+mod ui;
 use nativyra_core::Rect;
 use nativyra_layout::{Grid, visible_rows};
 use std::panic::catch_unwind;

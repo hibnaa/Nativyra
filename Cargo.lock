@@ -1411,6 +1411,8 @@ version = "0.1.0-dev.1"
 dependencies = [
  "nativyra-core",
  "nativyra-layout",
+ "nativyra-render",
+ "nativyra-ui",
 ]
 
 [[package]]

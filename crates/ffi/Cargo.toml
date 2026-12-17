@@ -9,6 +9,8 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+nativyra-ui = { path = "../ui" }
+nativyra-render.workspace = true
 nativyra-core.workspace = true
 nativyra-layout = { path = "../layout" }
 

@@ -73,3 +73,5 @@ The explicit hardware_readback regression records unpadded image uploads. Both R
 The release measure harness alternated two three-byte values across 100 bound labels. Synchronous publish including damage bookkeeping took 1.9 / 3.0 / 3.2 µs at p50 / p95 / p99 on the Windows host. Excludes drawing.
 
 Recycling a one-row step among one million rows in a 720-pixel viewport with 24-pixel rows and three overscan per side took 3.8 / 6.9 / 7.7 µs at p50 / p95 / p99 on the Windows release host. Includes control updates and formatting the incoming row, excludes scene creation and presentation.
+
+Python 3.11 ctypes with the Windows release DLL and ABI.md Go button, 50 warmups and 500 perf_counter_ns samples. Repeated ui.input(Event.CLICK, button) p50 / p95 / p99 was 3.1 / 4.1 / 4.5 µs. ui.paint(120, 50) including allocation and copy was 27.7 / 27.9 / 29.4 µs.

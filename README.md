@@ -18,7 +18,7 @@ Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Ba
 
 - [Rust guide and counter example](docs/RUST.md) and [calculator source](crates/desktop/examples/calculator.rs)
 - [Packaging and local deployment](docs/PACKAGING.md) and [changelog](CHANGELOG.md)
-- [C, C++ and Python layout calls](ABI.md)
+- [C, C++ and Python layout and UI calls](ABI.md)
 - [Architecture](ARCHITECTURE.md), [milestones](ROADMAP.md) and [project memory](PROJECT_MEMORY.md)
 - [Measurements](BENCHMARKS.md), [profiling scope](PERFORMANCE.md), [security](SECURITY.md) and [contributing](CONTRIBUTING.md)
 
@@ -29,7 +29,7 @@ Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Ba
 | nativyra-render | CPU scenes, optional text shaping and optional native GPU backend |
 | nativyra-ui | Retained labels and buttons, themes, focus and semantics |
 | nativyra | Native desktop loop and presentation |
-| nativyra-ffi | Preview shared library for layout queries |
+| nativyra-ffi | Preview shared library for layout and host-driven UI |
 
 ## Verify
 

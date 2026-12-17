@@ -4,7 +4,7 @@ This is an experimental native library. Do not include secrets, personal documen
 
 ## Trust boundaries
 
-The UI thread owns window and application state. The preview ABI accepts only values and returns values. Foreign code must load a trusted library and use the declared calling convention. No application telemetry or remote content loading is implemented.
+The UI thread owns window and application state. UI calls require same-thread handles. UTF-8 input and CPU output use synchronous borrowed buffers under the contracts in ABI.md. Native code cannot validate arbitrary pointer provenance or actual allocation size. Foreign code must load a trusted library and use the declared calling convention. No application telemetry or remote content loading is implemented.
 
 System fonts are discovered on the local host. Only pass trusted text and images to this preview. Label byte length, physical size and image dimensions are bounded during label generation. Some font-engine allocations, application scene sizes and OS buffer allocations are outside those budgets. Panics from application code and device driver faults have no general recovery guarantee.
 

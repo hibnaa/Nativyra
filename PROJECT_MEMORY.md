@@ -45,3 +45,5 @@ Added nested groups, removal, foreign and stale ID rejection, capture cancellati
 Calculator history and live result now use transactional text signals. Rebinding, bidirectional propagation, teardown, invalid batches and native UIA passed on Windows. General computed signals and cross-thread dispatch remain open.
 
 Fixed-height VirtualList recycles control and string storage, issues fresh IDs on reassignment and retains overlapping identities. One thousand jumps across one million rows stayed within eight controls for a five-row viewport and one overscan. Windows release Lines passed wheel, End and UIA activation on line 1,000,000. Calculator UIA passed again. Variable-height rows and offscreen accessibility navigation remain open.
+
+Preview C ABI and Python now exercise host-driven UI contexts, UTF-8, groups, removal, activation and full CPU frames. Windows C11, C++17 and Python tests passed, including worker-thread rejection. The release DLL grew to 2,343,424 bytes with text rendering. Layout-only clients still have the Rust layout crate. Foreign presentation and state APIs remain open.
