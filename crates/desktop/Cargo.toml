@@ -1,0 +1,22 @@
+[package]
+name = "nativyra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+nativyra-core.workspace = true
+nativyra-render.workspace = true
+nativyra-layout = { path = "../layout" }
+nativyra-ui = { path = "../ui" }
+accesskit_winit = "0.34.3"
+winit = "0.30"
+softbuffer = "0.4"
+
+[features]
+default = ["gpu"]
+gpu = ["nativyra-render/gpu"]

@@ -1,0 +1,34 @@
+//! Desktop host and imports for applications.
+pub use nativyra_core::{Rect, Viewport};
+pub use nativyra_layout::{Axis, Grid, Stack, Track};
+pub use nativyra_render::{Scene, Text};
+pub use nativyra_ui::{Align, Id, Input, Response, Style, Theme, Ui};
+pub use winit::keyboard::{Key, NamedKey};
+
+/// Methods run on the window thread. Keep application state in the implementor.
+pub trait Application {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect);
+    fn activate(&mut self, ui: &mut Ui, id: Id);
+    /// Return true when a shortcut changed the view.
+    fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool;
+}
+
+pub struct WindowOptions {
+    pub title: String,
+    pub size: (u32, u32),
+    pub minimum: (u32, u32),
+    pub software: bool,
+}
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            title: "Nativyra".into(),
+            size: (800, 600),
+            minimum: (1, 1),
+            software: false,
+        }
+    }
+}
+
+mod host;
+pub use host::run;
