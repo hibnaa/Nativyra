@@ -1,0 +1,48 @@
+# Rust application guide
+
+Use a path dependency on the desktop package, e.g. `nativyra = { path = "../Nativyra/crates/desktop" }`. Keep Cargo.lock for reproducibility. The public API is under development.
+
+```rust
+use nativyra::*;
+
+struct Counter { button: Id, count: u64 }
+
+impl Application for Counter {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.button, bounds.inset(24.0));
+    }
+    fn activate(&mut self, ui: &mut Ui, id: Id) {
+        if id == self.button {
+            self.count += 1;
+            ui.set_text(id, &format!("Count {}", self.count));
+        }
+    }
+    fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool {
+        if *key != Key::Named(NamedKey::Escape) { return false }
+        self.count = 0;
+        ui.set_text(self.button, "Count 0")
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut ui = Ui::default();
+    let button = ui.button("Count 0", Style::Accent);
+    run(WindowOptions::default(), ui, Counter { button, count: 0 })
+}
+```
+
+## Ownership and events
+
+Keep each Id with the Ui that issued it. Controls are append-only. IDs are index-based and cannot distinguish two separate UIs. On resize use logical Rect values. Stacks cache their last allocation and return borrowed child rectangles. Minima can overflow a constrained parent. Use Grid::cell for uniform row-major cells.
+
+The host owns one native window. Call run on the process main thread. Activation runs synchronously, so keep callbacks short. Shortcut returns true when the view changes. Tab and Shift+Tab navigate, Space activates focus and Enter goes to focus unless consumed by a shortcut. Set accessible names on icon buttons. Enable polite announcements on changing labels with set_live.
+
+Set ui.theme to a Theme value. Override public RGB fields or the logical corner radius. Runtime theme changes in activation callbacks are drawn on the next requested frame. Automatic OS theme tracking and inherited component tokens are pending.
+
+## Host-driven UI and rendering
+
+An embedding host can depend on nativyra-ui without winit. Use Viewport::logical for pointer coordinates, then Ui::input. Route Response::activated into application code. Invalidate after a change. Provide a persistent Text cache to Ui::scene. Submit to the native GPU backend or paint into a row-major 0x00RRGGBB buffer with Scene::paint. Use Ui::semantics for the corresponding AccessKit tree. The desktop crate demonstrates the adapter lifecycle.
+
+For custom graphics use nativyra-render directly. Rectangles and clip bounds in Scene are in physical pixels. Supply straight-alpha RGBA pixels to Image::new and share images with Arc. Scene::blit clips without resampling. Custom semantic widget registration and text editing remain future work.
+
+See [the calculator](../crates/desktop/examples/calculator.rs) for a complete example. Generate the current type and method index with `cargo doc --workspace --all-features --no-deps`.

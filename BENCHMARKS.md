@@ -1,4 +1,6 @@
-# Headless baseline
+# Benchmarks
+
+## Headless baseline
 
 Run `cargo run --locked --release --example measure` on an idle desktop. The harness warms each case 50 times, then records 500 monotonic wall-clock samples with nearest-rank percentiles. These are microbenchmarks, excluding native presentation, GPU work, shaping and input. System scheduling can affect the tails.
 
@@ -26,3 +28,16 @@ Same harness and host after filling opaque row interiors directly. A regression 
 | CPU dirty | 4.2 | 4.2 | 6.5 |
 
 This comparison covers one synthetic workload. It cannot predict frame time for text-heavy or translucent applications.
+
+## Idle desktop sample
+
+Windows host as above, RTX 4060, NVIDIA 621.47. Commit 55e7445, release calculator (9,482,240 bytes), 380×560 logical client area, one fresh process per mode. UI Automation waited for the 7 button, then the process settled for three seconds. Python psutil sampled process cpu_times and memory_info before and after ten seconds without intentional input. The table shows end-of-interval memory and the change in process user plus kernel time.
+
+| Mode | Working set MiB | Private bytes MiB | CPU time ms |
+|---|---:|---:|---:|
+| --cpu | 22.61 | 4.48 | 0 |
+| Automatic | 264.43 | 289.69 | 0 |
+| WGPU_BACKEND=dx12 | 158.43 | 451.74 | 0 |
+| WGPU_BACKEND=vulkan | 253.99 | 280.02 | 15.625 |
+
+These short observations include platform libraries, driver mappings and accessibility overhead. They cannot attribute bytes to an allocator or measure VRAM. Zero means no observable increase at the available counter resolution. An earlier automatic run recorded 46.875 ms in ten seconds. Repeat with longer intervals, control occlusion and capture allocation traces before choosing a backend policy.

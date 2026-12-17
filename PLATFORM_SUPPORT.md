@@ -1,0 +1,23 @@
+# Support and evidence
+
+Development preview. A passing build or headless test does not qualify a graphical desktop.
+
+| Target | Evidence | Remaining qualification |
+|---|---|---|
+| Windows 11 Pro x64 MSVC | Local debug and release calculator on CPU and default GPU, Windows UI Automation action and result queries, offscreen Vulkan and D3D12 readback on RTX 4060, system font raster, C/C++ and Python layout calls | Screen readers, mixed monitors, driver recovery, long idle and leak runs |
+| Windows 10, ARM64 Windows | No local run | Full validation |
+| Linux | GitHub Actions desktop build and headless tests tracked per commit | Native Wayland and X11 sessions, GPU and CPU presentation, AT-SPI |
+| macOS | GitHub Actions desktop build and headless tests tracked per commit | Native window events, Metal, VoiceOver and both CPU architectures |
+| Android and iOS | No host yet | Lifecycle, surface and input integration |
+
+The Windows native test starts and closes three windows sequentially. A real screen reader, keyboard-only user testing and high-contrast OS integration are separate checks. Hosted CI does not require hardware GPU access. Use the hardware command in README.md for that gate.
+
+| Language | Current API |
+|---|---|
+| Rust | Core, layout, display list, CPU, optional GPU, labels and buttons, native host and calculator |
+| C | Layout-only preview with fixed-width public header |
+| C++ | C header callable from C++17. Native wrapper pending |
+| Python | Typed ctypes layout calls with errors and range results |
+| C# / .NET, JavaScript / TypeScript, Go, Java / Kotlin | No bindings yet |
+
+All packages are private development builds. See [ABI.md](ABI.md) and [ROADMAP.md](ROADMAP.md).

@@ -19,3 +19,16 @@ The opaque CPU span change initially failed for r=0.25 near a fractional top. Fi
 Stateless layout exports were moved forward to test cross-language struct layout and error handling without committing to a widget ABI. See ABI.md. Windows x64 GCC, G++, Python 3.11 ctypes and all 15 Rust tests passed. Full UI bindings are still pending.
 
 GitHub Actions at cb22483 passed Windows, Linux and macOS. Hardware readback passed on both Direct3D 12 and Vulkan after adding backend selection. Windows UI Automation passed three release paths including automatic fallback with an unavailable backend. Actual device-loss injection remains pending.
+
+## Handoff
+
+The initial desktop slice is implemented. See PLATFORM_SUPPORT.md for precise limits. Windows 11 Pro build 26300, Rust 1.100.1 MSVC, Ryzen 5 5600 and RTX 4060 were used locally. The Rust guide snippet compiled. The generated API index built. Offscreen calculator frames were inspected in all three themes. The repository originally had a user-local untracked AGENTS.md, which was left intact.
+
+Key dependencies are pinned in Cargo.lock. Default desktop uses winit 0.30, softbuffer 0.4, AccessKit, COSMIC Text 0.19 and optional wgpu 27. The calculator alone uses rust_decimal. The layout library has no graphics dependencies. CPU drawing was implemented before the window host to establish a portable reference.
+
+1. Investigate process memory under GPU initialization and atlas churn. See BENCHMARKS.md for the 22.61 MiB CPU and 264.43 MiB automatic working sets observed in one short sample. Move font discovery and pipeline preparation off the critical path. Profile with repeated open/close and suspension.
+2. Add dynamic tree ownership and invalidation, stable generational control IDs, removal during capture and keyboard focus recovery. Verify event-loop embedding and headless lifecycle tests before exposing UI handles.
+3. Implement scroll recycling over visible_rows, intrinsic text measurement, editable text and IME. Qualify native windows and assistive tech on Linux and macOS. Desktop CI only runs headless checks and builds.
+4. Expand state and binding coverage after lifecycle tests. C and Python currently expose pure layout only. No production tag or public distribution has been made.
+
+The final code matrix at 55e7445 passed on Ubuntu, macOS and Windows (Actions run 50078524522). Documentation-only commits are excluded from topic CI.

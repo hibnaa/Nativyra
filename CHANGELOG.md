@@ -1,0 +1,11 @@
+# Changelog
+
+## Unreleased · 0.1.0-dev.1
+
+- Introduced a Rust workspace with independent geometry, layout, rendering, UI, desktop and foreign interface packages.
+- Added constrained stacks, uniform grids and fixed-height visibility queries.
+- Implemented CPU dirty-region painting and optional GPU instancing over a shared scene with clipped images and shaped text.
+- Added a native calculator with keyboard, pointer and accessibility actions, checked decimal arithmetic and three themes.
+- Added a preview layout ABI, Python wrapper, C/C++ client tests, desktop CI and benchmark harness.
+
+No stable ABI, public packages or supported production release yet.
