@@ -56,10 +56,12 @@ C++17 scoped UI clients and C layout checks passed with GCC 15.2 and MSVC 19.51 
 
 ## Current handoff
 
-Windows local checks covered 24 automatic Rust tests across the workspace, separate DX12 and Vulkan hardware tests, CPU-only rendering, three Python tests, three CTest clients per Windows toolchain and the two release applications. See BENCHMARKS.md and PLATFORM_SUPPORT.md for scope. GitHub desktop matrices passed at 1c5bad1, b490720 and be84ab7. Later commits build on these.
+Windows local checks covered 27 automatic Rust tests across the workspace, separate DX12 and Vulkan hardware tests, CPU-only rendering, three Python tests, three CTest clients per Windows toolchain and the two release applications. See BENCHMARKS.md and PLATFORM_SUPPORT.md for scope. GitHub desktop matrices passed at 1c5bad1, b490720 and be84ab7. Later commits build on these.
 
 1. Capture swapchain allocation traces and cold-start timing. Measure atlas thrash under alternating large images, long idle, same-process suspension and device removal. GPU timing, asynchronous font discovery and pipeline setup remain open.
 2. Cache scene subtrees, support per-widget invalidation across multiple buffer ages, and add variable-height virtualization with offscreen accessibility navigation. Current controls store absolute logical bounds and use insertion order.
-3. Qualify native IME, clipboard and screen readers per platform. Add undo, multiline editing, pinned-font visual baselines and full editing semantics. Move large searches off the event thread.
-4. Extend signals beyond text, add worker dispatch with cancellation and route multi-window input. Extend the preview ABI with editing, lists, semantics, state, presentation and event delivery before additional language ports.
+3. Qualify native IME, clipboard and screen readers per platform. Add undo, multiline editing, pinned-font visual baselines and full editing semantics. Move initial file loading and indexing off the event thread.
+4. Extend signals beyond text, extend worker dispatch and route multi-window input. Extend the preview ABI with editing, lists, semantics, state, presentation and event delivery before additional language ports.
 5. Keep the remaining roadmap gates for styling, motion, services, platform coverage, stress, security and release. There is no stable release or public distribution.
+
+Added typed latest-request workers, target validation and event-loop wakeups. Tests cover in-flight cancellation, pending replacement, panic reporting and worker reuse. Lines searches a shared UTF-8 index on a worker. Native UIA verified both no-match and successful search. Release CI for main at e56c8e2 passed on all three desktops. GitHub cancelled the queued macOS job at c555a43 before any steps ran. Requested a rerun.

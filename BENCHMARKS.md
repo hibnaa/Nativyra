@@ -92,3 +92,5 @@ One release calculator per backend on the same machine at c555a43. A UI Automati
 | DX12 | 98.54 | 103.14 | 98.23 | 87.92 | 55.68 / 32.23 |
 
 GPU committed values at each size repeated across all five checkpoints. Process private memory at the small size grew from 160.77 to 161.18 MiB on Vulkan and 150.41 to 150.62 MiB on DX12. This short run cannot establish leak freedom.
+
+Windows release Lines, 1,000,000 rows from tests/windows_lines.py, 500 ms after the first button was available. Three alternating runs per version. Replacing borrowed string slices with shared text and u32 offsets while adding a search worker reduced median private bytes from 173.69 to 160.89 MiB and working set from 157.83 to 146.53 MiB versus e639bb9. File reading and indexing still happen before showing the window.

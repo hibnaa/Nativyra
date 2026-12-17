@@ -9,6 +9,17 @@ pub use winit::keyboard::{Key, NamedKey};
 
 /// Methods run on the window thread. Keep application state in the implementor.
 pub trait Application {
+    /// Install optional workers once, before entering the native loop.
+    fn connected(&mut self, _dispatcher: Dispatcher) -> std::io::Result<()> {
+        Ok(())
+    }
+    /// Called on the UI thread for a live target. Return true to redraw.
+    fn wake(&mut self, _ui: &mut Ui, _target: Id) -> bool {
+        false
+    }
+    /// A user edit changed the committed value of an input field.
+    fn edited(&mut self, _ui: &mut Ui, _target: Id) {}
+
     fn layout(&mut self, ui: &mut Ui, bounds: Rect);
     fn activate(&mut self, ui: &mut Ui, id: Id);
     /// Vertical scroll in logical pixels, positive towards later rows.
@@ -36,5 +47,7 @@ impl Default for WindowOptions {
     }
 }
 
+mod worker;
+pub use worker::{Cancellation, Dispatcher, Worker};
 mod host;
 pub use host::run;

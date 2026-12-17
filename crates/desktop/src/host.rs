@@ -1,5 +1,5 @@
 use super::*;
-use accesskit_winit::{Adapter, Event, WindowEvent as AccessEvent};
+use accesskit_winit::{Adapter, Event as AccessKitEvent, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
 use std::{error::Error, num::NonZeroU32, sync::Arc};
 use winit::{
@@ -9,6 +9,16 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{CursorIcon, Window, WindowId},
 };
+
+enum Event {
+    Access(AccessKitEvent),
+    Wake(Id),
+}
+impl From<AccessKitEvent> for Event {
+    fn from(value: AccessKitEvent) -> Self {
+        Self::Access(value)
+    }
+}
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Cpu = softbuffer::Surface<Arc<Window>, Arc<Window>>;
@@ -143,7 +153,14 @@ impl<A: Application> Host<A> {
         self.dispatch(response)
     }
     fn edit(&mut self, edit: Edit<'_>) {
+        let field = self.ui.editing();
+        let previous = field.and_then(|id| self.ui.text(id)).map(str::to_owned);
         if self.ui.edit(edit, self.modifiers.shift_key()) {
+            if let Some(id) = field
+                && self.ui.text(id) != previous.as_deref()
+            {
+                self.app.edited(&mut self.ui, id);
+            }
             self.dispatch(Response {
                 changed: true,
                 activated: None,
@@ -173,6 +190,9 @@ impl<A: Application> Host<A> {
                         return true;
                     };
                     if clipboard_action(&mut self.ui, clipboard, action) {
+                        if let Some(id) = self.ui.editing() {
+                            self.app.edited(&mut self.ui, id);
+                        }
                         self.dispatch(Response {
                             changed: true,
                             activated: None,
@@ -241,6 +261,18 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
         self.modifiers = Default::default();
     }
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+        let event = match event {
+            Event::Access(event) => event,
+            Event::Wake(id) => {
+                if self.ui.resolve(id.raw()).is_some() && self.app.wake(&mut self.ui, id) {
+                    self.dispatch(Response {
+                        changed: true,
+                        activated: None,
+                    });
+                }
+                return;
+            }
+        };
         let Some(n) = self.native.as_mut() else {
             return;
         };
@@ -400,6 +432,10 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         options,
         error: None,
     };
+    let proxy = host.proxy.clone();
+    host.app.connected(Dispatcher(Arc::new(move |id| {
+        proxy.send_event(Event::Wake(id)).is_ok()
+    })))?;
     events.run_app(&mut host)?;
     if let Some(e) = host.error {
         return Err(e);

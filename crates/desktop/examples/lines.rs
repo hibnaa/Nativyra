@@ -1,22 +1,66 @@
 //! Read-only UTF-8 line navigator with fixed-height recycling.
 use nativyra::*;
-use std::{fmt::Write, fs::File, io::Read};
+use std::{fmt::Write, fs::File, io::Read, sync::Arc};
 
-struct Lines<'a> {
-    lines: Vec<&'a str>,
+struct Document {
+    text: String,
+    offsets: Vec<u32>,
+}
+impl Document {
+    fn new(text: String) -> Result<Self, &'static str> {
+        if text.len() > 32 * 1024 * 1024 {
+            return Err("file exceeds 32 MiB");
+        }
+        let mut offsets = vec![0];
+        for part in text.split_inclusive('\n') {
+            if offsets.len() > 1_000_000 {
+                return Err("file exceeds one million lines");
+            }
+            offsets.push(offsets.last().unwrap() + part.len() as u32);
+        }
+        Ok(Self { text, offsets })
+    }
+    fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+    fn line(&self, i: usize) -> &str {
+        let part = &self.text[self.offsets[i] as usize..self.offsets[i + 1] as usize];
+        part.strip_suffix("\r\n")
+            .or_else(|| part.strip_suffix('\n'))
+            .unwrap_or(part)
+    }
+    fn find(&self, needle: &str, cancel: &Cancellation) -> Option<usize> {
+        if needle.is_empty() {
+            return None;
+        }
+        for i in 0..self.len() {
+            if i % 256 == 0 && cancel.cancelled() {
+                return None;
+            }
+            if self.line(i).contains(needle) {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
+struct Lines {
+    lines: Arc<Document>,
+    search: Option<Worker<String, Option<usize>>>,
     list: VirtualList,
     status: Id,
     query: Id,
     bounds: Rect,
     header: Flow,
 }
-impl Lines<'_> {
+impl Lines {
     fn show(&mut self, ui: &mut Ui, offset: f64) -> bool {
         let old = self.list.offset();
         let rows = self
             .list
             .show(ui, self.bounds, self.lines.len(), offset, |i, out| {
-                let line = self.lines[i];
+                let line = self.lines.line(i);
                 let end = line.floor_char_boundary(512.min(line.len()));
                 write!(
                     out,
@@ -30,7 +74,47 @@ impl Lines<'_> {
         rows.is_some() && old != self.list.offset()
     }
 }
-impl Application for Lines<'_> {
+impl Application for Lines {
+    fn connected(&mut self, dispatcher: Dispatcher) -> std::io::Result<()> {
+        let lines = self.lines.clone();
+        self.search = Some(
+            dispatcher.worker(self.query, move |needle: String, cancel| {
+                lines.find(&needle, cancel)
+            })?,
+        );
+        Ok(())
+    }
+    fn wake(&mut self, ui: &mut Ui, target: Id) -> bool {
+        if target != self.query {
+            return false;
+        }
+        let Some(result) = self.search.as_mut().and_then(Worker::take) else {
+            return false;
+        };
+        let Ok(result) = result else {
+            ui.set_text(self.status, "Search failed");
+            return true;
+        };
+        if let Some(i) = result {
+            self.show(ui, i as f64 * 32.);
+            ui.set_text(
+                self.status,
+                &format!("Line {} of {}", i + 1, self.lines.len()),
+            );
+        } else {
+            ui.set_text(self.status, "No match");
+        }
+        true
+    }
+    fn edited(&mut self, ui: &mut Ui, target: Id) {
+        if target == self.query {
+            if let Some(worker) = &mut self.search {
+                worker.cancel()
+            }
+            ui.set_text(self.status, &format!("{} lines", self.lines.len()));
+        }
+    }
+
     fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
         let r = bounds.inset(12.);
         let header = self.header.arrange(
@@ -62,18 +146,20 @@ impl Application for Lines<'_> {
     fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool {
         match key {
             Key::Named(NamedKey::Enter) if ui.editing() == Some(self.query) => {
-                let needle = ui.text(self.query).unwrap();
-                if !needle.is_empty()
-                    && let Some(i) = self.lines.iter().position(|line| line.contains(needle))
-                {
-                    self.show(ui, i as f64 * 32.);
-                    ui.set_text(
-                        self.status,
-                        &format!("Line {} of {}", i + 1, self.lines.len()),
-                    );
+                let needle = ui.text(self.query).unwrap().to_owned();
+                let worker = self
+                    .search
+                    .as_mut()
+                    .expect("connected before event delivery");
+                let status = if needle.is_empty() {
+                    worker.cancel();
+                    "No match"
+                } else if worker.request(needle) {
+                    "Searching…"
                 } else {
-                    ui.set_text(self.status, "No match");
-                }
+                    "Search unavailable"
+                };
+                ui.set_text(self.status, status);
                 true
             }
             Key::Named(NamedKey::Home) => self.show(ui, 0.),
@@ -93,13 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     File::open(path)?
         .take(LIMIT + 1)
         .read_to_string(&mut input)?;
-    if input.len() as u64 > LIMIT {
-        return Err("file exceeds 32 MiB".into());
-    }
-    let lines: Vec<_> = input.lines().take(1_000_001).collect();
-    if lines.len() > 1_000_000 {
-        return Err("file exceeds one million lines".into());
-    }
+    let lines = Arc::new(Document::new(input)?);
     let mut ui = Ui::default();
     let status = ui.label(format!("{} lines", lines.len()), 18., Align::Start);
     ui.set_live(status, true);
@@ -108,6 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let list = VirtualList::new(&mut ui, 32., 2).unwrap();
     let app = Lines {
         lines,
+        search: None,
         list,
         status,
         query,
@@ -123,4 +204,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui,
         app,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_index_matches_utf8_lines() {
+        for s in ["", "a", "a\r", "\r\n", "a\n\n", "a\r\n東京\nİşlem"] {
+            let doc = Document::new(s.to_owned()).unwrap();
+            assert_eq!(
+                (0..doc.len()).map(|i| doc.line(i)).collect::<Vec<_>>(),
+                s.lines().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                doc.find("東京", &Cancellation::default()),
+                s.lines().position(|l| l.contains("東京"))
+            );
+        }
+    }
 }

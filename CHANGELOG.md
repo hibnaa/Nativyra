@@ -17,5 +17,6 @@
 - Measured intrinsic text size and avoided rasterizing oversized intermediate labels.
 - Added wrapping flow layout with fractional gaps, track caps and responsive search controls.
 - Added a header-only C++17 UI wrapper and CTest clients on all desktop CI targets.
+- Added cancellable background workers and compact indexed search in Lines.
 
 No stable ABI, public packages or supported production release yet.

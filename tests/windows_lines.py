@@ -47,6 +47,8 @@ def check():
             wait_until(5, 0.05, lambda: field.wrapper_object().has_keyboard_focus())
             key(ord("4"), 0x05, "4")
             key(ord("3"), 0x04, "43")
+            key(win32con.VK_RETURN, 0x1C)
+            window.child_window(title="No match", control_type="Text").wait("exists")
             key(win32con.VK_BACK, 0x0E, "4")
             key(ord("2"), 0x03, "42")
             key(win32con.VK_RETURN, 0x1C)
