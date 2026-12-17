@@ -1,0 +1,65 @@
+//! Reproducible, headless microbenchmarks. Run with the release profile.
+use nativyra::{Axis, Rect, Scene, Stack, Track};
+use nativyra_layout::visible_rows;
+use nativyra_render::rgb;
+use std::{hint::black_box, time::Instant};
+
+fn measure(name: &str, mut run: impl FnMut(usize)) {
+    const N: usize = 500;
+    for i in 0..50 {
+        run(i)
+    }
+    let mut samples = [0u128; N];
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let start = Instant::now();
+        run(i);
+        *sample = start.elapsed().as_nanos();
+    }
+    samples.sort_unstable();
+    let percentile = |p: usize| samples[(p * N).div_ceil(100) - 1];
+    println!(
+        "{name},{},{},{}",
+        percentile(50),
+        percentile(95),
+        percentile(99)
+    );
+}
+
+fn main() {
+    println!("scenario,p50_ns,p95_ns,p99_ns");
+    for n in [1000, 10_000] {
+        let mut stack = Stack::default();
+        let tracks = vec![Track::FLEX; n];
+        measure(&format!("stack_resize_{n}"), |i| {
+            let rect = Rect::new(0., 0., 800., n as f32 * 24. + (i % 2) as f32);
+            black_box(stack.arrange(rect, Axis::Vertical, 1., &tracks));
+        });
+    }
+    measure("visible_ranges_1000_queries", |i| {
+        for j in 0..1000 {
+            black_box(visible_rows(
+                1_000_000,
+                24.,
+                black_box((i * 1000 + j) as f64 * 32.),
+                720.,
+                3,
+            ));
+        }
+    });
+    let mut scene = Scene::new(1280, 720, 0x102030);
+    for i in 0..1000 {
+        let x = (i % 40) as f32 * 32.;
+        let y = (i / 40) as f32 * 28.;
+        scene.fill(Rect::new(x, y, 28., 24.), 6., rgb(0x71dacb));
+    }
+    let mut pixels = vec![0; 1280 * 720];
+    for (name, damage) in [
+        ("cpu_full_1000_quads", scene.bounds()),
+        ("cpu_dirty_32x28", Rect::new(0., 0., 32., 28.)),
+    ] {
+        measure(name, |_| {
+            scene.paint(black_box(&mut pixels), damage).unwrap();
+            black_box(&pixels);
+        });
+    }
+}
