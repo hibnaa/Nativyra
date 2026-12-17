@@ -100,3 +100,7 @@ Windows x64, .NET 10 release client with release native library. After 1,000 war
 Routing a button activation through one parent, including path validation after all three callbacks, measured 0.8 / 1.5 / 1.6 µs at p50 / p95 / p99 on the Windows release host.
 
 Python ctypes, release DLL, same Windows x64 machine. Inserting a woman-technologist grapheme, deleting it and reading back İşlem took 5.9 / 12.5 / 41.2 µs at p50 / p95 / p99 over 500 samples following 50 warmups. Includes UTF-8 copies.
+
+## Final Windows recheck
+
+See [stage-by-stage results and idle sampling](docs/benchmarks/windows-gpu.md) at 270fc4d. Automatic mode reached first present at 133.38 MiB working set, 149.21 MiB private, 33.23 MiB dedicated, 45.73 MiB shared and 79.02 MiB GPU committed. Relative to the instrumented baseline, most GPU savings came from shared memory. Dedicated usage fell from 35.77 to 33.23 MiB in automatic mode and from 303.79 to 55.68 MiB in explicit DX12 mode.

@@ -75,3 +75,5 @@ Activation now follows capture, target and bubble phases. Tests cover stopping a
 FFI now exposes focused editing and committed UTF-8 reads in C, C++17, Python and .NET. GCC, MSVC, Python and .NET clients passed locally. One interactive Lines test timed out waiting for Edit keyboard focus. The diagnostic run and three unchanged repeats passed. Cause remains unconfirmed. The C++ rerun and the consolidated routing tree at ceb3217 passed the three desktop jobs.
 
 The local Windows x64 preview builder includes C, C++, Python, .NET, GPU and CPU-only executables, SHA-256 manifests and an extracted client test. The script was verified on Windows with Python 3.11 and .NET 10. No package registry or public release was used.
+
+Final Windows package and measurement checkpoint at 270fc4d. Verified SHA-256, extracted C++, .NET and Python clients, both calculator binaries and Lines. The release applications passed UIA. See docs/benchmarks/windows-gpu.md for native, allocator, resource and idle counters. The ten-second idle observation showed no measurable process CPU time increase in any mode. Long-duration and cross-device checks remain necessary.
