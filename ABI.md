@@ -61,3 +61,20 @@ auto pixels = ui.paint(120, 60);
 ```
 
 Build the debug native library, then run `cmake -S tests -B target/clients`, `cmake --build target/clients --config Debug` and `ctest --test-dir target/clients -C Debug --output-on-failure`. Use a developer shell and -G Ninja on Windows if CMake lacks a generator for the installed Visual Studio version.
+
+## .NET 10
+
+Reference bindings/dotnet/Nativyra.csproj and place the native library for the process architecture next to Nativyra.dll. The source-generated imports cover layout, the UI context, strings, bounds, parenting, activation and CPU rendering to a caller-owned Span. Use a synchronous using scope on the creating thread. Dispose before leaving that thread. There is no finalizer because destruction on another thread would fail.
+
+```csharp
+using Nativyra;
+
+using var ui = new Ui();
+var button = ui.Button("Run");
+ui.SetBounds(button, new Rect(0, 0, 120, 60));
+if (ui.Send(Input.Click, button).Activated == button) ui.SetText(button, "Done");
+var frame = new uint[120 * 60];
+ui.Paint(120, 60, frame);
+```
+
+After the debug Cargo build run `dotnet run --project tests/dotnet -c Release`. To use a release native library, build nativyra-ffi with --release and add `-p:NativeDir=../../target/release` to that dotnet command.

@@ -26,7 +26,7 @@ Scroll with the wheel or Page keys. Tab into the search field and press Enter to
 
 - [Rust guide and counter example](docs/RUST.md) and [calculator source](crates/desktop/examples/calculator.rs)
 - [Packaging and local deployment](docs/PACKAGING.md) and [changelog](CHANGELOG.md)
-- [C, C++ and Python layout and UI calls](ABI.md)
+- [C, C++, Python and .NET layout and UI calls](ABI.md)
 - [Architecture](ARCHITECTURE.md), [milestones](ROADMAP.md) and [project memory](PROJECT_MEMORY.md)
 - [Measurements](BENCHMARKS.md), [profiling scope](PERFORMANCE.md), [security](SECURITY.md) and [contributing](CONTRIBUTING.md)
 

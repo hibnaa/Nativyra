@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NativeDir Condition="'$(NativeDir)' == ''">../../target/debug</NativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../bindings/dotnet/Nativyra.csproj" />
+    <None Include="$(NativeDir)/*nativyra_ffi.dll;$(NativeDir)/*nativyra_ffi.so;$(NativeDir)/*nativyra_ffi.dylib"
+          CopyToOutputDirectory="Always" Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

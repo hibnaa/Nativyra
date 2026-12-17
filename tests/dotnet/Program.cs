@@ -1,0 +1,56 @@
+using Nativyra;
+using System.Diagnostics;
+
+static void Require(bool condition)
+{
+    if (!condition) throw new Exception("Native client assertion failed");
+}
+
+static void Throws<T>(Action action) where T : Exception
+{
+    try { action(); }
+    catch (T) { return; }
+    throw new Exception($"Expected {typeof(T)}");
+}
+
+Require(Layout.GridCell(new Rect(2, 3, 90, 50), 2, 1, 1, 2) == new Rect(48, 3, 44, 50));
+Require(Layout.VisibleRows(1_000_000, 20, 500001, 100, 2) == (24998u, 25008u));
+Throws<IndexOutOfRangeException>(() => Layout.GridCell(new Rect(0, 0, 100, 100), 2, 2, ulong.MaxValue));
+using var ui = new Ui();
+var group = ui.Group();
+var run = ui.Button("Başla");
+ui.SetParent(run, group);
+ui.SetBounds(group, new Rect(0, 0, 120, 60));
+ui.SetBounds(run, new Rect(5, 5, 110, 50));
+ui.Send(Input.Tab);
+Require(ui.Send(Input.Activate).Activated == run);
+ui.SetEnabled(group, false);
+Require(ui.Send(Input.Click, run).Activated == null);
+ui.SetEnabled(group, true);
+Throws<ArgumentException>(() => ui.SetText(run, "bad\nline"));
+Throws<ArgumentException>(() => ui.SetText(run, "\ud800"));
+var frame = new uint[120 * 60];
+Throws<ArgumentException>(() => ui.Paint(120, 60, frame.AsSpan(1)));
+Require(frame.All(pixel => pixel == 0));
+ui.Paint(120, 60, frame);
+var before = frame.ToArray();
+Require(ui.SetText(run, "42"));
+Require(!ui.SetText(run, "42"));
+ui.Paint(120, 60, frame);
+Require(!before.SequenceEqual(frame));
+Task.Run(() => Throws<InvalidOperationException>(ui.Dispose)).GetAwaiter().GetResult();
+ui.Send(Input.Move, x: 10, y: 10);
+ui.Send(Input.Down);
+ui.Remove(group);
+Require(ui.Send(Input.Up).Activated == null);
+Throws<InvalidOperationException>(() => ui.Remove(run));
+var counter = ui.Button("Count");
+ui.SetBounds(counter, new Rect(0, 0, 120, 60));
+for (int i = 0; i < 1000; ++i) ui.Send(Input.Click, counter);
+var timer = Stopwatch.StartNew();
+for (int i = 0; i < 100000; ++i) Require(ui.Send(Input.Click, counter).Activated == counter);
+timer.Stop();
+Console.WriteLine($"100000 native clicks in {timer.Elapsed.TotalMilliseconds:F2} ms");
+ui.Dispose();
+Throws<ObjectDisposedException>(() => ui.Button("closed"));
+Console.WriteLine("Managed layout, lifecycle, input and pixel checks passed");

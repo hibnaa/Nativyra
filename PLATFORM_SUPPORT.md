@@ -18,6 +18,7 @@ The Windows native test starts and closes three windows sequentially. A real scr
 | C | Layout, UI lifecycle, input and CPU frames via fixed-width public header |
 | C++ | C header and noncopyable C++17 UI wrapper with scoped destruction |
 | Python | Typed ctypes layout and context-managed UI with input and CPU frames |
-| C# / .NET, JavaScript / TypeScript, Go, Java / Kotlin | No bindings yet |
+| C# / .NET 10 | Layout, IDisposable context, typed widget IDs, event responses and Span-based CPU rendering |
+| JavaScript / TypeScript, Go, Java / Kotlin | No bindings yet |
 
 All packages are private development builds. See [ABI.md](ABI.md) and [ROADMAP.md](ROADMAP.md).
