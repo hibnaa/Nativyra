@@ -20,5 +20,6 @@
 - Added cancellable background workers and compact indexed search in Lines.
 - Added .NET 10 bindings for layout, UI ownership, input and caller-provided pixel storage.
 - Added inherited style overrides for groups and individual controls.
+- Added capture and bubble activation hooks and persistent logical row highlighting in Lines.
 
 No stable ABI, public packages or supported production release yet.

@@ -96,3 +96,5 @@ GPU committed values at each size repeated across all five checkpoints. Process 
 Windows release Lines, 1,000,000 rows from tests/windows_lines.py, 500 ms after the first button was available. Three alternating runs per version. Replacing borrowed string slices with shared text and u32 offsets while adding a search worker reduced median private bytes from 173.69 to 160.89 MiB and working set from 157.83 to 146.53 MiB versus e639bb9. File reading and indexing still happen before showing the window.
 
 Windows x64, .NET 10 release client with release native library. After 1,000 warmups, the median of five new processes was 37.53 ms per 100,000 Send(Input.Click, counter) calls including the activation check. Range 36.49–39.22 ms. No frame rendering in this loop.
+
+Routing a button activation through one parent, including path validation after all three callbacks, measured 0.8 / 1.5 / 1.6 µs at p50 / p95 / p99 on the Windows release host.

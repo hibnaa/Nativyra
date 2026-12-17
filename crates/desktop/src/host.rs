@@ -134,7 +134,8 @@ impl<A: Application> Host<A> {
     }
     fn dispatch(&mut self, response: Response) {
         if let Some(id) = response.activated {
-            self.app.activate(&mut self.ui, id)
+            self.ui
+                .route_activation(id, |ui, event| self.app.route(ui, event));
         }
         if let Some((x, y)) = self.pointer
             && (response.changed || response.activated.is_some())

@@ -74,6 +74,18 @@ fn main() {
         black_box(ui.edit(nativyra::Edit::Backspace, false));
     });
     ui.remove(field);
+    let bounds = Rect::new(0., 0., 100., 50.);
+    let group = ui.group(bounds);
+    let child = ui.button("Run", nativyra::Style::Normal);
+    ui.set_bounds(child, bounds);
+    ui.set_parent(child, Some(group));
+    measure("activation_roundtrip", |_| {
+        ui.route_activation(child, |_, event| {
+            black_box(event);
+            nativyra::Propagation::Continue
+        });
+    });
+    ui.remove(group);
     let mut list = nativyra::VirtualList::new(&mut ui, 24., 3).unwrap();
     measure("scroll_one_row_of_million", |i| {
         use std::fmt::Write;

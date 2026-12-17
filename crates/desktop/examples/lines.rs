@@ -53,6 +53,7 @@ struct Lines {
     query: Id,
     bounds: Rect,
     header: Flow,
+    selected: Option<usize>,
 }
 impl Lines {
     fn show(&mut self, ui: &mut Ui, offset: f64) -> bool {
@@ -71,7 +72,23 @@ impl Lines {
                 )
                 .unwrap();
             });
+        if let Some(id) = self.selected.and_then(|i| self.list.row(i)) {
+            ui.set_style(id, Style::Accent);
+        }
         rows.is_some() && old != self.list.offset()
+    }
+    fn select(&mut self, ui: &mut Ui, index: usize) {
+        if let Some(old) = self.selected.and_then(|i| self.list.row(i)) {
+            ui.set_style(old, Style::Normal);
+        }
+        self.selected = Some(index);
+        if let Some(id) = self.list.row(index) {
+            ui.set_style(id, Style::Accent)
+        }
+        ui.set_text(
+            self.status,
+            &format!("Line {} of {}", index + 1, self.lines.len()),
+        );
     }
 }
 impl Application for Lines {
@@ -97,10 +114,7 @@ impl Application for Lines {
         };
         if let Some(i) = result {
             self.show(ui, i as f64 * 32.);
-            ui.set_text(
-                self.status,
-                &format!("Line {} of {}", i + 1, self.lines.len()),
-            );
+            self.select(ui, i);
         } else {
             ui.set_text(self.status, "No match");
         }
@@ -132,12 +146,21 @@ impl Application for Lines {
         self.bounds = Rect::new(r.x, y, r.w, r.y + r.h - y);
         self.show(ui, self.list.offset());
     }
+    fn route(&mut self, ui: &mut Ui, event: Activation) -> Propagation {
+        match event.phase {
+            Phase::Capture if event.current == self.list.group() => {
+                if let Some(worker) = self.search.as_mut() {
+                    worker.cancel();
+                }
+            }
+            Phase::Target => self.activate(ui, event.target),
+            _ => {}
+        }
+        Propagation::Continue
+    }
     fn activate(&mut self, ui: &mut Ui, id: Id) {
         if let Some(index) = self.list.index(id) {
-            ui.set_text(
-                self.status,
-                &format!("Line {} of {}", index + 1, self.lines.len()),
-            );
+            self.select(ui, index)
         }
     }
     fn scroll(&mut self, ui: &mut Ui, pixels: f64) -> bool {
@@ -202,6 +225,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         query,
         bounds: Rect::default(),
         header: Flow::default(),
+        selected: None,
     };
     run(
         WindowOptions {

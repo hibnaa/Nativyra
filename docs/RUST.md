@@ -70,3 +70,7 @@ Flow::arrange wraps tracks by their minima, then distributes remaining width sep
 ## Background dispatch
 
 Create a Worker in Application::connected using dispatcher.worker(target, closure). Store the worker in your application. Each worker uses one thread and a single pending slot. request replaces queued work, discards old results and signals cancellation to the running task. Check Cancellation::cancelled periodically. The desktop event loop wakes only for a published result. Application::wake receives the target ID if it is still live. Drain each associated worker with take, handle task panics through the returned Result, then return true if the UI changed. Drop workers when their targets go away. Drop cancels outstanding work without blocking the UI thread. Tasks should own their inputs and finish promptly on cancellation. See Lines for an example.
+
+## Routed activation
+
+Desktop activation follows the same target for pointer release, keyboard and AccessKit. Application::route visits ancestors in capture order, the target, then ancestors in bubble order. Its default calls activate at the target. When overriding route, call activate in Phase::Target to retain that behavior. Return Propagation::Stop to consume an event. Removing, disabling or reparenting the target stops the current route. Embedding hosts can pass Response::activated to Ui::route_activation.

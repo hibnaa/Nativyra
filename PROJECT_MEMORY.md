@@ -69,3 +69,5 @@ Added typed latest-request workers, target validation and event-loop wakeups. Te
 The .NET 10 binding uses generated LibraryImport stubs and explicit same-thread disposal. SDK 10.0.405 on Windows x64 passed debug and release native clients, invalid Unicode, short buffer, thread and stale handle tests. dotnet format passed. Desktop CI now runs the client.
 
 Inherited color and radius overrides now use nearest-per-property resolution. Group damage, clipping and recycling cleanup are covered by pixel and lifecycle tests. Lines uses a scoped background and corner radius.
+
+Activation now follows capture, target and bubble phases. Tests cover stopping and mutating the path in a handler. Lines cancels pending searches on row activation and restores the highlight by model index. Local tests covered 29 automatic Rust cases and both native applications. Worker dispatch also passed the three desktop CI jobs at 8796939.

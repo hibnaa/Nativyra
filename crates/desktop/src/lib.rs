@@ -3,7 +3,8 @@ pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Align, Edit, Id, Input, Response, Style, TextSignal, Theme, Tokens, Ui, VirtualList,
+    Activation, Align, Edit, Id, Input, Phase, Propagation, Response, Style, TextSignal, Theme,
+    Tokens, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
@@ -22,6 +23,14 @@ pub trait Application {
 
     fn layout(&mut self, ui: &mut Ui, bounds: Rect);
     fn activate(&mut self, ui: &mut Ui, id: Id);
+    /// Override to intercept ancestor capture or bubbling. The default
+    /// calls activate once at the target and permits further propagation.
+    fn route(&mut self, ui: &mut Ui, event: Activation) -> Propagation {
+        if event.phase == Phase::Target {
+            self.activate(ui, event.target)
+        }
+        Propagation::Continue
+    }
     /// Vertical scroll in logical pixels, positive towards later rows.
     fn scroll(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
         false
