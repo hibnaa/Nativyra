@@ -20,3 +20,6 @@ softbuffer = "0.4"
 [features]
 default = ["gpu"]
 gpu = ["nativyra-render/gpu"]
+
+[dev-dependencies]
+rust_decimal = { version = "1.43", default-features = false }
