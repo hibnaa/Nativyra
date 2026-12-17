@@ -347,7 +347,7 @@ impl Ui {
                 color[3] = 100
             }
             let size = (c.size * s).min(r.h / 1.4);
-            if let Some(image) = text.label(&c.text, size, color) {
+            if let Some(image) = text.fitted_label(&c.text, size, color, r.w) {
                 let (w, h) = image.size();
                 let offset = match c.align {
                     Align::Start => 0.,

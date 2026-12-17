@@ -26,6 +26,27 @@ impl Default for Text {
     }
 }
 impl Text {
+    /// Fit a single line by reshaping at a smaller size, preserving glyph detail.
+    pub fn fitted_label(
+        &mut self,
+        label: &str,
+        mut size: f32,
+        color: Rgba,
+        width: f32,
+    ) -> Option<Arc<Image>> {
+        if !width.is_finite() || width < 1. {
+            return None;
+        }
+        for _ in 0..4 {
+            let image = self.label(label, size, color)?;
+            if image.width as f32 <= width || size <= 1. {
+                return Some(image);
+            }
+            size = (size * width.floor() / image.width as f32 * 0.98).max(1.);
+        }
+        self.label(label, size, color)
+    }
+
     /// Render at the requested physical font size. Large labels are rejected
     /// before allocating the bitmap. Callers choose clipping and alignment.
     pub fn label(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
@@ -106,6 +127,10 @@ mod tests {
         let a = get();
         assert!(a.pixels.iter().any(|p| p[3] > 0));
         assert!(Arc::ptr_eq(&a, &get()));
+        let long = t
+            .fitted_label("0,3333333333333333333333333333", 50., rgb(0), 230.)
+            .unwrap();
+        assert!(long.width <= 230 && long.height < 70);
         assert!(t.label("x", f32::NAN, [0; 4]).is_none());
     }
 }
