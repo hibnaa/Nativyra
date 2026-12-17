@@ -11,6 +11,7 @@ license = "Apache-2.0"
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+nativyra-render = { path = "crates/render" }
 nativyra-core = { path = "crates/core" }
 
 [profile.dev]
