@@ -23,6 +23,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -30,6 +33,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev fonts-dejavu-core
       - run: cargo fmt --all --check
+      - run: cargo build --locked -p nativyra-ffi
+      - run: python -B bindings/python/test_layout.py
+      - if: runner.os == 'Linux'
+        run: |
+          cc -std=c11 -Wall -Werror -Iinclude tests/abi.c -Ltarget/debug -lnativyra_ffi -o target/debug/abi
+          c++ -x c++ -std=c++17 -Wall -Werror -Iinclude tests/abi.c -Ltarget/debug -lnativyra_ffi -o target/debug/abi_cpp
+          LD_LIBRARY_PATH=target/debug target/debug/abi
+          LD_LIBRARY_PATH=target/debug target/debug/abi_cpp
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets --all-features
       - run: cargo test --locked -p nativyra-render --no-default-features

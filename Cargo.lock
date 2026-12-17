@@ -1406,6 +1406,14 @@ name = "nativyra-core"
 version = "0.1.0-dev.1"
 
 [[package]]
+name = "nativyra-ffi"
+version = "0.1.0-dev.1"
+dependencies = [
+ "nativyra-core",
+ "nativyra-layout",
+]
+
+[[package]]
 name = "nativyra-layout"
 version = "0.1.0-dev.1"
 dependencies = [
