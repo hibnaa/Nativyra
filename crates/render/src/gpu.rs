@@ -16,9 +16,21 @@ pub struct Gpu {
     configured: bool,
 }
 
+fn native_instance() -> Result<Instance> {
+    let backends =
+        Backends::from_env().unwrap_or_else(Backends::all) & Instance::enabled_backend_features();
+    if backends.is_empty() {
+        return Err("no enabled backend matches WGPU_BACKEND".into());
+    }
+    Ok(Instance::new(&InstanceDescriptor {
+        backends,
+        ..Default::default()
+    }))
+}
+
 impl Gpu {
     pub fn new(window: impl Into<SurfaceTarget<'static>>) -> Result<Self> {
-        let instance = Instance::default();
+        let instance = native_instance()?;
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = select(&instance, Some(&surface))?;
         let mut config = surface
@@ -307,7 +319,7 @@ mod tests {
     #[test]
     #[ignore = "requires a native hardware GPU"]
     fn hardware_readback() {
-        let adapter = select(&Instance::default(), None).unwrap();
+        let adapter = select(&native_instance().unwrap(), None).unwrap();
         eprintln!("{:?}", adapter.get_info());
         let format = TextureFormat::Rgba8Unorm;
         let mut renderer = Renderer::new(adapter, format).unwrap();

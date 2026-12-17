@@ -17,3 +17,5 @@ Calculator uses checked decimal operations and live result semantics. Windows UI
 The opaque CPU span change initially failed for r=0.25 near a fractional top. Fixed the coverage guard and kept the regression test. Full synthetic 1,000-quad CPU median went from 5753.6 to 1728.8 microseconds on the same host. BENCHMARKS.md contains context. Fourteen Rust tests passed locally including the explicit Vulkan test.
 
 Stateless layout exports were moved forward to test cross-language struct layout and error handling without committing to a widget ABI. See ABI.md. Windows x64 GCC, G++, Python 3.11 ctypes and all 15 Rust tests passed. Full UI bindings are still pending.
+
+GitHub Actions at cb22483 passed Windows, Linux and macOS. Hardware readback passed on both Direct3D 12 and Vulkan after adding backend selection. Windows UI Automation passed three release paths including automatic fallback with an unavailable backend. Actual device-loss injection remains pending.
