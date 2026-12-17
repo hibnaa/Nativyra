@@ -37,7 +37,7 @@ Keep each Id with the Ui that issued it. IDs have process-wide generations. Use 
 
 The host owns one native window. Call run on the process main thread. Activation runs synchronously, so keep callbacks short. Shortcut returns true when the view changes. Tab and Shift+Tab navigate, Space activates focus and Enter goes to focus unless consumed by a shortcut. Set accessible names on icon buttons. Enable polite announcements on changing labels with set_live.
 
-Set ui.theme to a Theme value. Override public RGB fields or the logical corner radius. Runtime theme changes in activation callbacks are drawn on the next requested frame. Automatic OS theme tracking and inherited component tokens are pending.
+Set ui.theme to a Theme value. Override public RGB fields or the logical corner radius. Runtime theme changes in activation callbacks are drawn on the next requested frame. Use set_tokens on a group or control to override individual colors or corner radius. Each property uses the nearest ancestor declaration, then the window theme. Pass Tokens::default() to clear overrides. OS theme tracking is pending.
 
 ## Host-driven UI and rendering
 

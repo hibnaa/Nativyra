@@ -19,5 +19,6 @@
 - Added a header-only C++17 UI wrapper and CTest clients on all desktop CI targets.
 - Added cancellable background workers and compact indexed search in Lines.
 - Added .NET 10 bindings for layout, UI ownership, input and caller-provided pixel storage.
+- Added inherited style overrides for groups and individual controls.
 
 No stable ABI, public packages or supported production release yet.

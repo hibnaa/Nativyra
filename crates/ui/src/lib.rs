@@ -3,11 +3,13 @@ mod edit;
 mod list;
 pub use edit::Edit;
 mod state;
+mod style;
 use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::{Scene, Text, rgb};
 pub use state::TextSignal;
+pub use style::Tokens;
 
 use std::{
     collections::HashMap,
@@ -120,6 +122,7 @@ pub struct Response {
 }
 
 pub struct Ui {
+    tokens: HashMap<Id, Tokens>,
     signals: HashMap<TextSignal, state::State>,
     controls: HashMap<Id, Control>,
     order: Vec<Id>,
@@ -134,6 +137,7 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             signals: HashMap::new(),
+            tokens: HashMap::new(),
             controls: HashMap::new(),
             order: Vec::new(),
             damage: Rect::default(),
@@ -281,6 +285,7 @@ impl Ui {
             .collect();
         for child in removed {
             self.unbind_text(child);
+            self.tokens.remove(&child);
             self.controls.remove(&child);
         }
         self.order.retain(|child| self.controls.contains_key(child));
@@ -543,6 +548,7 @@ impl Ui {
                 self.draw_editor(key, text, &mut scene, s, clip);
                 continue;
             }
+            let t = self.theme_for(key).unwrap();
             let mut fg = t.foreground;
             if let Some(style) = c.button {
                 let bg = match style {

@@ -211,7 +211,7 @@ impl Ui {
     ) {
         let c = &self.controls[&key];
         let editor = c.editor.as_ref().unwrap();
-        let t = self.theme;
+        let t = self.theme_for(key).unwrap();
         let bounds = c.rect.scale(scale);
         let focused = self.focus == Some(key);
         scene.fill_clipped(

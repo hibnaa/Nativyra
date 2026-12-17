@@ -79,6 +79,7 @@ impl VirtualList {
             if !range.contains(&(self.first + i)) {
                 ui.set_enabled(id, false);
                 ui.unbind_text(id);
+                ui.tokens.remove(&id);
                 pool.push(id);
             }
         }
@@ -163,6 +164,13 @@ mod tests {
         );
         let first = list.row(4).unwrap();
         let survivor = list.row(6).unwrap();
+        ui.set_tokens(
+            first,
+            crate::Tokens {
+                surface: Some(1),
+                ..Default::default()
+            },
+        );
         let ptr = ui.text(first).unwrap().as_ptr();
         let mut calls = 0;
         list.show(&mut ui, bounds, 1_000_000, 120., |i, s| {
@@ -171,6 +179,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1);
+        assert!(ui.tokens.is_empty());
         assert_eq!(list.row(6), Some(survivor));
         assert!(ui.resolve(first.raw()).is_none());
         assert_eq!(ui.text(list.row(11).unwrap()).unwrap().as_ptr(), ptr);

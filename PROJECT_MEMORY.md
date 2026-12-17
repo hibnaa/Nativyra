@@ -67,3 +67,5 @@ Windows local checks covered 27 automatic Rust tests across the workspace, separ
 Added typed latest-request workers, target validation and event-loop wakeups. Tests cover in-flight cancellation, pending replacement, panic reporting and worker reuse. Lines searches a shared UTF-8 index on a worker. Native UIA verified both no-match and successful search. Release CI for main at e56c8e2 passed on all three desktops. GitHub cancelled the queued macOS job at c555a43 before any steps ran. Requested a rerun.
 
 The .NET 10 binding uses generated LibraryImport stubs and explicit same-thread disposal. SDK 10.0.405 on Windows x64 passed debug and release native clients, invalid Unicode, short buffer, thread and stale handle tests. dotnet format passed. Desktop CI now runs the client.
+
+Inherited color and radius overrides now use nearest-per-property resolution. Group damage, clipping and recycling cleanup are covered by pixel and lifecycle tests. Lines uses a scoped background and corner radius.

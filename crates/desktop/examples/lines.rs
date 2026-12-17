@@ -186,6 +186,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let query = ui.text_input("").unwrap();
     ui.set_name(query, "Find in lines");
     let list = VirtualList::new(&mut ui, 32., 2).unwrap();
+    ui.set_tokens(
+        list.group(),
+        Tokens {
+            radius: Some(4.),
+            surface: Some(0x192235),
+            ..Default::default()
+        },
+    );
     let app = Lines {
         lines,
         search: None,
