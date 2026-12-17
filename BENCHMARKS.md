@@ -66,3 +66,6 @@ Run with Python packages psutil, pywin32 and vulkan on an interactive Windows ma
 cargo build --locked --release --example calculator --features nativyra-render/startup-probe
 python tests/windows_memory.py target/release/examples/calculator.exe 3
 ```
+
+## Atlas turnover
+The explicit hardware_readback regression records unpadded image uploads. Both RTX 4060 backends queued 4,194,304 bytes, then 192 bytes for the small replacement, then zero for an unchanged draw. Retained texture request fell to 512 × 6 × 4 bytes. This measures requested sizes, excluding staging and driver residency. The previous loop wrote every image on every draw.

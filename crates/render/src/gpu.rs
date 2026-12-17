@@ -1,9 +1,10 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
-use super::Scene;
+use super::{Image, Scene};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::{collections::HashMap, sync::Weak};
 use wgpu::*;
 
 type Result<T> = std::result::Result<T, String>;
@@ -96,6 +97,10 @@ impl Gpu {
             profiling,
         })
     }
+    /// Unpadded atlas bytes queued by the most recent successful frame.
+    pub fn last_image_upload_bytes(&self) -> u64 {
+        self.renderer.uploaded
+    }
     pub fn present(&mut self, scene: &Scene) -> Result<()> {
         let (width, height) = scene.size();
         let device = &self.renderer.device;
@@ -154,6 +159,69 @@ fn select(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Adapter>
     Ok(a)
 }
 
+// Weak identities prevent address reuse without retaining image pixels.
+struct Placement {
+    image: Weak<Image>,
+    x: u32,
+    y: u32,
+}
+
+#[derive(Default)]
+struct AtlasLayout {
+    current: HashMap<usize, Placement>,
+    previous: HashMap<usize, Placement>,
+    x: u32,
+    y: u32,
+    row: u32,
+}
+impl AtlasLayout {
+    fn begin(&mut self) {
+        self.current.clear();
+        self.x = 0;
+        self.y = 0;
+        self.row = 1;
+    }
+    fn place(&mut self, im: &Arc<Image>, width: u32, max: u32) -> Result<(f32, f32, f32)> {
+        let key = Arc::as_ptr(im) as usize;
+        if let Some(p) = self.current.get(&key) {
+            return Ok((p.x as f32, p.y as f32, 1.));
+        }
+        if self.x + im.width > width {
+            self.x = 0;
+            self.y += self.row;
+            self.row = 0;
+        }
+        if im.height > max - self.y {
+            return Err("atlas full".into());
+        }
+        let (x, y) = (self.x, self.y);
+        self.row = self.row.max(im.height);
+        self.x += im.width;
+        self.current.insert(
+            key,
+            Placement {
+                image: Arc::downgrade(im),
+                x,
+                y,
+            },
+        );
+        Ok((x as f32, y as f32, 1.))
+    }
+    fn uploads(&self) -> impl Iterator<Item = &Placement> {
+        self.current.iter().filter_map(|(key, p)| {
+            let unchanged = self
+                .previous
+                .get(key)
+                .is_some_and(|old| old.x == p.x && old.y == p.y && old.image.ptr_eq(&p.image));
+            (!unchanged).then_some(p)
+        })
+    }
+    fn finish(&mut self) {
+        std::mem::swap(&mut self.current, &mut self.previous);
+        self.current.clear();
+    }
+}
+
 struct Renderer {
     device: Device,
     queue: Queue,
@@ -161,6 +229,8 @@ struct Renderer {
     lost: Arc<AtomicBool>,
     instances: Vec<InstanceData>,
     buffer: Option<Buffer>,
+    layout: AtlasLayout,
+    uploaded: u64,
     atlas: Option<(Texture, BindGroup)>,
 }
 
@@ -206,6 +276,8 @@ impl Renderer {
             instances: Vec::new(),
             buffer: None,
             atlas: None,
+            layout: AtlasLayout::default(),
+            uploaded: 0,
         })
     }
     fn failed(&self) -> bool {
@@ -228,23 +300,13 @@ impl Renderer {
             return Err("scene exceeds GPU budget".into());
         }
         self.instances.clear();
-        let (mut x, mut y, mut row) = (0, 0, 1);
+        self.layout.begin();
         for item in &scene.items {
             let r = item.rect;
             let c = item.clip;
             let [red, g, b, a] = item.color.map(|v| v as f32 / 255.);
             let (u, v, image) = if let Some(im) = &item.image {
-                if x + im.width > width {
-                    x = 0;
-                    y += row;
-                    row = 0
-                }
-                if im.height > max - y {
-                    return Err("atlas full".into());
-                }
-                row = row.max(im.height);
-                x += im.width;
-                ((x - im.width) as f32, y as f32, 1.)
+                self.layout.place(im, width, max)?
             } else {
                 (0., 0., 0.)
             };
@@ -269,12 +331,13 @@ impl Renderer {
                 scene.height as f32,
             ]);
         }
-        let height = y + row;
-        if self
-            .atlas
-            .as_ref()
-            .is_none_or(|(t, _)| t.width() < width || t.height() < height)
-        {
+        let height = self.layout.y + self.layout.row;
+        if self.atlas.as_ref().is_none_or(|(t, _)| {
+            t.width() < width
+                || t.height() < height
+                || (t.width() * t.height() >= 1024 * 1024
+                    && t.width() * t.height() > 4 * width * height)
+        }) {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("image atlas"),
                 size: Extent3d {
@@ -300,35 +363,38 @@ impl Renderer {
                 }],
             });
             self.atlas = Some((texture, group));
+            self.layout.previous.clear();
         }
         let (texture, group) = self.atlas.as_ref().unwrap();
-        for (item, data) in scene.items.iter().zip(&self.instances) {
-            if let Some(im) = &item.image {
-                self.queue.write_texture(
-                    TexelCopyTextureInfo {
-                        texture,
-                        mip_level: 0,
-                        origin: Origin3d {
-                            x: data[13] as u32,
-                            y: data[14] as u32,
-                            z: 0,
-                        },
-                        aspect: TextureAspect::All,
+        self.uploaded = 0;
+        for p in self.layout.uploads() {
+            let im = p.image.upgrade().expect("scene holds the image");
+            self.uploaded += im.pixels.len() as u64 * 4;
+            self.queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: p.x,
+                        y: p.y,
+                        z: 0,
                     },
-                    bytemuck::cast_slice(&im.pixels),
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(im.width * 4),
-                        rows_per_image: None,
-                    },
-                    Extent3d {
-                        width: im.width,
-                        height: im.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-            }
+                    aspect: TextureAspect::All,
+                },
+                bytemuck::cast_slice(&im.pixels),
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(im.width * 4),
+                    rows_per_image: None,
+                },
+                Extent3d {
+                    width: im.width,
+                    height: im.height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
+        self.layout.finish();
         let bytes: &[u8] = bytemuck::cast_slice(&self.instances);
         if self
             .buffer
@@ -380,6 +446,28 @@ mod tests {
     use nativyra_core::Rect;
 
     #[test]
+    fn repacking_invalidates_only_moved_images() {
+        let image = || Arc::new(Image::new(4, 4, vec![rgb(1); 16]).unwrap());
+        let (a, b, c) = (image(), image(), image());
+        let mut layout = AtlasLayout::default();
+        for (images, count) in [
+            (vec![&a, &a, &b], 2),
+            (vec![&a, &b], 0),
+            (vec![&a, &c], 1),
+            (vec![&c, &a], 2),
+        ] {
+            layout.begin();
+            for im in images {
+                layout.place(im, 8, 4).unwrap();
+            }
+            assert_eq!(layout.uploads().count(), count);
+            assert!(layout.place(&image(), 8, 4).is_err());
+            layout.finish();
+        }
+        assert_eq!(Arc::strong_count(&a), 1);
+    }
+
+    #[test]
     #[ignore = "requires a native hardware GPU"]
     fn hardware_readback() {
         let adapter = select(
@@ -419,9 +507,21 @@ mod tests {
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        renderer
-            .draw(&scene, &target.create_view(&Default::default()))
-            .unwrap();
+        let view = target.create_view(&Default::default());
+        let mut large = Scene::new(64, 32, 0);
+        large.blit(
+            0.,
+            0.,
+            Arc::new(Image::new(1024, 1024, vec![rgb(0); 1024 * 1024]).unwrap()),
+            large.bounds(),
+        );
+        renderer.draw(&large, &view).unwrap();
+        assert_eq!(renderer.uploaded, 4 * 1024 * 1024);
+        renderer.draw(&scene, &view).unwrap();
+        assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
+        assert_eq!(renderer.uploaded, 192);
+        renderer.draw(&scene, &view).unwrap();
+        assert_eq!(renderer.uploaded, 0);
         let device = &renderer.device;
         let buffer = device.create_buffer(&BufferDescriptor {
             label: None,
