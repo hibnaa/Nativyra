@@ -124,12 +124,33 @@ impl Scene {
                 continue;
             };
             let r = item.rect;
-            for y in c.y.floor() as usize..((c.y + c.h).ceil() as usize).min(y1) {
-                for x in c.x.floor() as usize..((c.x + c.w).ceil() as usize).min(x1) {
+            // Pixel centers use the same half-open rule as Rect::contains.
+            let edge = |v: f32| (v - 0.5).ceil() as usize;
+            let left = edge(c.x).max(x0);
+            let right = edge(c.x + c.w).min(x1);
+            if left >= right {
+                continue;
+            }
+            let opaque = item.image.is_none() && item.color[3] == 255;
+            let [red, green, blue, _] = item.color;
+            let packed = u32::from_be_bytes([0, red, green, blue]);
+            for y in edge(c.y).max(y0)..edge(c.y + c.h).min(y1) {
+                // The interior of an opaque rounded rectangle needs neither
+                // destination reads nor coverage calculations.
+                let py = y as f32 + 0.5;
+                let edge_distance = (py - r.y).min(r.y + r.h - py);
+                let flat = edge_distance >= item.radius;
+                let pad = if flat { 0.5 } else { item.radius.max(0.5) };
+                let start = edge(r.x + pad).clamp(left, right);
+                let end = edge(r.x + r.w - pad).clamp(left, right);
+                let (before, after) = if opaque && (flat || edge_distance >= 0.5) && end > start {
+                    pixels[y * stride + start..y * stride + end].fill(packed);
+                    (start, end)
+                } else {
+                    (right, right)
+                };
+                for x in (left..before).chain(after..right) {
                     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    if !item.clip.contains(px, py) {
-                        continue;
-                    }
                     let (color, coverage) = if let Some(image) = &item.image {
                         let ix = (px - r.x) as usize;
                         let iy = (py - r.y) as usize;
@@ -166,6 +187,36 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opaque_spans_match_reference_coverage() {
+        for radius in [0., 0.25, 1., 3.5, 20.] {
+            let mut scene = Scene::new(24, 16, 0);
+            let rect = Rect::new(-1.25, 1.4, 22.5, 12.75);
+            let clip = Rect::new(0.5, 0.5, 20., 14.);
+            scene.fill_clipped(rect, radius, rgb(0xffffff), clip);
+            let mut pixels = [0; 384];
+            scene.paint(&mut pixels, scene.bounds()).unwrap();
+            let rad = radius.min(rect.h / 2.);
+            for (i, pixel) in pixels.into_iter().enumerate() {
+                let x = (i % 24) as f32 + 0.5;
+                let y = (i / 24) as f32 + 0.5;
+                let dx = (x - rect.x).min(rect.x + rect.w - x);
+                let dy = (y - rect.y).min(rect.y + rect.h - y);
+                let dist = (rad - dx).max(0.).hypot((rad - dy).max(0.));
+                let coverage = if !rect.contains(x, y) || !clip.contains(x, y) {
+                    0.
+                } else if dist == 0. {
+                    1.
+                } else {
+                    (rad + 0.5 - dist).clamp(0., 1.)
+                };
+                assert!(
+                    (pixel & 255).abs_diff((255. * coverage).round() as u32) <= 1,
+                    "{x},{y} r={radius}"
+                );
+            }
+        }
+    }
     #[test]
     fn compositing_and_damage() {
         let mut s = Scene::new(4, 2, 0x0000ff);

@@ -15,3 +15,14 @@ Windows 11 Pro 10.0.26300 x64, Ryzen 5 5600, Rust 1.100.1 MSVC release, Nativyra
 Stack extent alternates by one logical pixel to invalidate layout on every iteration. Range queries measure arithmetic only. CPU runs reuse an allocated buffer, paint at scale 1 and do not include window copies. The desktop host currently requests full paints.
 
 Still needed are repeat runs with controlled power settings, native idle and frame time, startup, memory, allocations, GPU counters, application workloads and matched external comparisons. See ROADMAP.md.
+
+## Opaque span optimization
+
+Same harness and host after filling opaque row interiors directly. A regression test compares fractional edges with scalar coverage, including radii below one pixel.
+
+| Work per sample | p50 µs | p95 µs | p99 µs |
+|---|---:|---:|---:|
+| CPU full | 1728.8 | 2008.6 | 2543.4 |
+| CPU dirty | 4.2 | 4.2 | 6.5 |
+
+This comparison covers one synthetic workload. It cannot predict frame time for text-heavy or translucent applications.
