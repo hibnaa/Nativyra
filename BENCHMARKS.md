@@ -41,3 +41,28 @@ Windows host as above, RTX 4060, NVIDIA 621.47. Commit 55e7445, release calculat
 | WGPU_BACKEND=vulkan | 253.99 | 280.02 | 15.625 |
 
 These short observations include platform libraries, driver mappings and accessibility overhead. They cannot attribute bytes to an allocator or measure VRAM. Zero means no observable increase at the available counter resolution. An earlier automatic run recorded 46.875 ms in ten seconds. Repeat with longer intervals, control occlusion and capture allocation traces before choosing a backend policy.
+
+## GPU startup attribution
+
+Windows 11 x64, RTX 4060, driver 621.47, same release calculator, wgpu 27. Median MiB of three fresh processes per case at first present after device polling. Baseline is 7a7b151 plus checkpoints. The optimized build uses MemoryUsage and tries Vulkan alone first on Windows when WGPU_BACKEND is unset. Explicit modes isolate the hint change. No UI Automation client in this measurement.
+
+| Mode | Working set | Private | Dedicated | Shared | GPU committed |
+|---|---:|---:|---:|---:|---:|
+| Auto before | 263.41 | 277.95 | 35.77 | 167.86 | 203.69 |
+| Auto after | 132.26 | 160.31 | 33.23 | 45.70 | 78.99 |
+| DX12 before | 157.08 | 442.57 | 303.79 | 90.86 | 394.66 |
+| DX12 after | 96.81 | 144.80 | 55.68 | 30.83 | 86.51 |
+| Vulkan before | 253.22 | 269.09 | 33.46 | 165.73 | 199.26 |
+| Vulkan after | 132.14 | 160.83 | 33.23 | 45.70 | 78.99 |
+
+- Native runtime and driver controls without wgpu. D3D12CreateDevice raised median working set from 21.95 to 63.45 MiB and used 15.83 MiB GPU committed. Vulkan enumeration and a one-queue device went from 28.43 to 68.55 MiB with 16.15 MiB committed. These include loader and OS overhead. Check adapter order on hybrid machines. Different features and queues preclude exact subtraction.
+- DX12 at device creation already held 320 MiB in wgpu allocator blocks with 704 KiB live. MemoryUsage reduced the blocks to 12 MiB, matching wgpu-hal 27.0.4 suballocation sizes of 8 + 4 versus 256 + 64 MiB. First present used 896 KiB live in both runs. The remaining device cost includes unreported resources and driver work.
+- Vulkan device creation fell from 154.92 to 34.69 MiB committed under the hint. Vulkan exposes no allocator report here. Surface configuration still raised committed memory to 76.45 MiB before any scene upload. Investigate swapchain and driver traces next. DX12 used less RAM but more dedicated GPU memory, so auto keeps Vulkan first with other backends on initialization failure.
+- Nativyra requested 146,456 bytes total for the RGBA atlas and vertex buffer in every case. This excludes alignment, pipeline, staging and swapchain. Working set, private bytes, allocator reports and WDDM counts overlap. Never sum them. Results cover startup on one machine, without throughput or leak guarantees.
+
+Run with Python packages psutil, pywin32 and vulkan on an interactive Windows machine with English GPU Process Memory counter names. The optional startup-probe feature and NATIVYRA_PROFILE_STARTUP together pause the drawing thread for stdin synchronization. The script samples after 350 ms and emits CSV bytes with -1 for unavailable counters.
+
+```sh
+cargo build --locked --release --example calculator --features nativyra-render/startup-probe
+python tests/windows_memory.py target/release/examples/calculator.exe 3
+```

@@ -7,5 +7,6 @@
 - Implemented CPU dirty-region painting and optional GPU instancing over a shared scene with clipped images and shaped text.
 - Added a native calculator with keyboard, pointer and accessibility actions, checked decimal arithmetic and three themes.
 - Added a preview layout ABI, Python wrapper, C/C++ client tests, desktop CI and benchmark harness.
+- Reduced GPU startup reservations and added a Windows process and GPU memory profiler.
 
 No stable ABI, public packages or supported production release yet.

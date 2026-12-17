@@ -14,11 +14,24 @@ pub struct Gpu {
     config: SurfaceConfiguration,
     renderer: Renderer,
     configured: bool,
+    profiling: bool,
 }
 
-fn native_instance() -> Result<Instance> {
-    let backends =
-        Backends::from_env().unwrap_or_else(Backends::all) & Instance::enabled_backend_features();
+// The Windows profiler samples a stopped process at each startup boundary.
+fn checkpoint(stage: &str, device: Option<&Device>, owned: u64) {
+    let report = device.and_then(Device::generate_allocator_report);
+    let (allocated, reserved) = report.map_or((-1, -1), |r| {
+        (
+            r.total_allocated_bytes as i64,
+            r.total_reserved_bytes as i64,
+        )
+    });
+    eprintln!("NVPROBE,{stage},{allocated},{reserved},{owned}");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
+fn native_instance(requested: Backends) -> Result<Instance> {
+    let backends = requested & Instance::enabled_backend_features();
     if backends.is_empty() {
         return Err("no enabled backend matches WGPU_BACKEND".into());
     }
@@ -30,7 +43,31 @@ fn native_instance() -> Result<Instance> {
 
 impl Gpu {
     pub fn new(window: impl Into<SurfaceTarget<'static>>) -> Result<Self> {
-        let instance = native_instance()?;
+        Self::with_backends(window, Backends::from_env().unwrap_or_else(Backends::all))
+    }
+
+    /// Prefer the lower-VRAM Vulkan path on Windows, preserving explicit selection.
+    pub fn desktop(window: impl Into<SurfaceTarget<'static>> + Clone) -> Result<Self> {
+        if cfg!(windows) && Backends::from_env().is_none() {
+            return Self::with_backends(window.clone(), Backends::VULKAN)
+                .or_else(|_| Self::with_backends(window, Backends::all() - Backends::VULKAN));
+        }
+        Self::new(window)
+    }
+
+    fn with_backends(
+        window: impl Into<SurfaceTarget<'static>>,
+        backends: Backends,
+    ) -> Result<Self> {
+        let profiling = cfg!(feature = "startup-probe")
+            && std::env::var_os("NATIVYRA_PROFILE_STARTUP").is_some();
+        if profiling {
+            checkpoint("window", None, 0);
+        }
+        let instance = native_instance(backends)?;
+        if profiling {
+            checkpoint("instance", None, 0);
+        }
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = select(&instance, Some(&surface))?;
         let mut config = surface
@@ -43,12 +80,20 @@ impl Gpu {
             .into_iter()
             .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
             .ok_or("no compatible unorm surface")?;
-        let renderer = Renderer::new(adapter, config.format)?;
+        if profiling {
+            eprintln!("{:?}", adapter.get_info());
+            checkpoint("adapter", None, 0);
+        }
+        let renderer = Renderer::new(adapter, config.format, profiling)?;
+        if profiling {
+            checkpoint("pipeline", Some(&renderer.device), 0);
+        }
         Ok(Self {
             surface,
             config,
             renderer,
             configured: false,
+            profiling,
         })
     }
     pub fn present(&mut self, scene: &Scene) -> Result<()> {
@@ -66,6 +111,9 @@ impl Gpu {
             self.config.height = height;
             self.surface.configure(device, &self.config);
             self.configured = true;
+            if self.profiling {
+                checkpoint("surface", Some(device), 0);
+            }
         }
         let frame = match self.surface.get_current_texture() {
             Err(SurfaceError::Lost | SurfaceError::Outdated) => {
@@ -78,6 +126,17 @@ impl Gpu {
         let view = frame.texture.create_view(&Default::default());
         self.renderer.draw(scene, &view)?;
         frame.present();
+        if self.profiling {
+            let r = &self.renderer;
+            r.device
+                .poll(PollType::wait_indefinitely())
+                .map_err(|e| e.to_string())?;
+            let texture = &r.atlas.as_ref().unwrap().0;
+            let owned = u64::from(texture.width()) * u64::from(texture.height()) * 4
+                + r.buffer.as_ref().unwrap().size();
+            checkpoint("present", Some(&r.device), owned);
+            self.profiling = false;
+        }
         Ok(())
     }
 }
@@ -106,12 +165,16 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(adapter: Adapter, format: TextureFormat) -> Result<Self> {
+    fn new(adapter: Adapter, format: TextureFormat, profiling: bool) -> Result<Self> {
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            memory_hints: MemoryHints::MemoryUsage,
             required_limits: Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
         .map_err(|e| e.to_string())?;
+        if profiling {
+            checkpoint("device", Some(&device), 0);
+        }
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
@@ -319,10 +382,14 @@ mod tests {
     #[test]
     #[ignore = "requires a native hardware GPU"]
     fn hardware_readback() {
-        let adapter = select(&native_instance().unwrap(), None).unwrap();
+        let adapter = select(
+            &native_instance(Backends::from_env().unwrap_or_else(Backends::all)).unwrap(),
+            None,
+        )
+        .unwrap();
         eprintln!("{:?}", adapter.get_info());
         let format = TextureFormat::Rgba8Unorm;
-        let mut renderer = Renderer::new(adapter, format).unwrap();
+        let mut renderer = Renderer::new(adapter, format, false).unwrap();
         let mut scene = Scene::new(64, 32, 0x112233);
         scene.fill(Rect::new(5., 4., 48., 21.), 8., rgb(0x00adde));
         scene.fill_clipped(

@@ -22,7 +22,7 @@ impl Backend {
     fn new(window: &Arc<Window>, software: bool) -> Result<Self> {
         #[cfg(feature = "gpu")]
         if !software {
-            match nativyra_render::gpu::Gpu::new(window.clone()) {
+            match nativyra_render::gpu::Gpu::desktop(window.clone()) {
                 Ok(gpu) => return Ok(Self::Hardware(Box::new(gpu))),
                 Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
             }

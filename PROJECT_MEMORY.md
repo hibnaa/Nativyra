@@ -32,3 +32,6 @@ Key dependencies are pinned in Cargo.lock. Default desktop uses winit 0.30, soft
 4. Expand state and binding coverage after lifecycle tests. C and Python currently expose pure layout only. No production tag or public distribution has been made.
 
 The final code matrix at 55e7445 passed on Ubuntu, macOS and Windows (Actions run 50078524522). Documentation-only commits are excluded from topic CI.
+
+## GPU startup
+Measured native device controls, DX12 allocator blocks, WDDM and first-frame payloads in BENCHMARKS.md. Windows desktop now initializes Vulkan first unless explicitly overridden and tries remaining backends on initialization error. MemoryUsage cut automatic first-present working set from 263.41 to 132.26 MiB on this host. Both hardware readbacks and three release UIA paths passed. Profile swapchain and long-term churn separately. Continue with atlas reuse and dynamic control lifetimes.

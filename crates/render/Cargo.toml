@@ -17,6 +17,7 @@ pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", optional = true }
 
 [features]
+startup-probe = ["gpu"]
 gpu = ["dep:wgpu","dep:pollster","dep:bytemuck"]
 default = ["text"]
 text = ["dep:cosmic-text"]
