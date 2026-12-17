@@ -46,6 +46,16 @@ fn main() {
             ));
         }
     });
+    let mut ui = nativyra::Ui::default();
+    let signal = ui.text_signal("");
+    for i in 0..100 {
+        let id = ui.label("", 16., nativyra::Align::Start);
+        ui.set_bounds(id, Rect::new(0., 20. * i as f32, 100., 20.));
+        ui.bind_text(id, signal);
+    }
+    measure("signal_100_labels", |i| {
+        black_box(ui.publish([(signal, if i % 2 == 0 { "one" } else { "two" })]));
+    });
     let mut scene = Scene::new(1280, 720, 0x102030);
     for i in 0..1000 {
         let x = (i % 40) as f32 * 32.;

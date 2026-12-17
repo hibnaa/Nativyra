@@ -127,6 +127,7 @@ struct Calculator {
     stack: Stack,
     history: Id,
     result: Id,
+    display: [TextSignal; 2],
     keys: Vec<(Id, char)>,
     theme: Id,
     palette: usize,
@@ -138,6 +139,9 @@ impl Calculator {
         let history = ui.label("", 17., Align::End);
         let result = ui.label("0", 50., Align::End);
         ui.set_live(result, true);
+        let display = [ui.text_signal(""), ui.text_signal("0")];
+        ui.bind_text(history, display[0]);
+        ui.bind_text(result, display[1]);
         let mut keys = Vec::new();
         for c in "C⌫%÷789×456−123+±0.=".chars() {
             let style = match c {
@@ -169,6 +173,7 @@ impl Calculator {
             stack: Stack::default(),
             history,
             result,
+            display,
             keys,
             theme,
             palette: 0,
@@ -176,8 +181,11 @@ impl Calculator {
     }
     fn press(&mut self, ui: &mut Ui, k: char) {
         self.model.press(k);
-        ui.set_text(self.history, &self.model.history);
-        ui.set_text(self.result, &self.model.display());
+        ui.publish([
+            (self.display[0], self.model.history.as_str()),
+            (self.display[1], self.model.display().as_str()),
+        ])
+        .expect("calculator owns both signals");
     }
 }
 impl Application for Calculator {

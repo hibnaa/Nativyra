@@ -41,3 +41,5 @@ Atlas now tracks weak image identities, reuses unchanged placements and shrinks 
 ## Dynamic control ownership
 
 Added nested groups, removal, foreign and stale ID rejection, capture cancellation, focus recovery, style mutation and age-one CPU damage. Headless tests compared incremental and full pixels at 125% DPI. Release UIA passed all three modes. Current CPU microbenchmark p50 full 1733.3 µs and dirty 4.2 µs. Scene creation is still full. Follow with data binding and virtualized rows.
+
+Calculator history and live result now use transactional text signals. Rebinding, bidirectional propagation, teardown, invalid batches and native UIA passed on Windows. General computed signals and cross-thread dispatch remain open.

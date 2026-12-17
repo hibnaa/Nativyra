@@ -10,5 +10,6 @@
 - Reduced GPU startup reservations and added a Windows process and GPU memory profiler.
 - Deduplicated atlas images and skipped unchanged uploads while releasing oversized textures.
 - Added dynamic clipped groups, safe removal, focus recovery and incremental software painting.
+- Added transactional text signals, bidirectional binding and automatic listener cleanup.
 
 No stable ABI, public packages or supported production release yet.

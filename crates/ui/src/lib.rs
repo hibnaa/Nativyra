@@ -1,7 +1,9 @@
 //! Retained controls for the desktop driver or an embedding host.
+mod state;
 use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::{Scene, Text, rgb};
+pub use state::TextSignal;
 
 use std::{
     collections::HashMap,
@@ -83,6 +85,7 @@ pub enum Align {
     End,
 }
 struct Control {
+    signal: Option<TextSignal>,
     parent: Option<Id>,
     group: bool,
     text: String,
@@ -112,6 +115,7 @@ pub struct Response {
 }
 
 pub struct Ui {
+    signals: HashMap<TextSignal, state::State>,
     controls: HashMap<Id, Control>,
     order: Vec<Id>,
     damage: Rect,
@@ -124,6 +128,7 @@ pub struct Ui {
 impl Default for Ui {
     fn default() -> Self {
         Self {
+            signals: HashMap::new(),
             controls: HashMap::new(),
             order: Vec::new(),
             damage: Rect::default(),
@@ -142,6 +147,7 @@ impl Ui {
         self.controls.insert(
             id,
             Control {
+                signal: None,
                 group: false,
                 parent: None,
                 text: text.into(),
@@ -208,12 +214,14 @@ impl Ui {
         let Some(c) = self.controls.get(&id) else {
             return;
         };
-        let r = c.rect;
+        Self::include(&mut self.damage, c.rect);
+    }
+    fn include(damage: &mut Rect, r: Rect) {
         if !r.valid() {
             return;
         }
-        let d = self.damage;
-        self.damage = if d.valid() {
+        let d = *damage;
+        *damage = if d.valid() {
             let (x, y) = (d.x.min(r.x), d.y.min(r.y));
             Rect::new(
                 x,
@@ -265,6 +273,7 @@ impl Ui {
             .filter(|&child| self.path(child).any(|p| p == id))
             .collect();
         for child in removed {
+            self.unbind_text(child);
             self.controls.remove(&child);
         }
         self.order.retain(|child| self.controls.contains_key(child));
@@ -277,6 +286,9 @@ impl Ui {
         let Some(c) = self.controls.get_mut(&id) else {
             return false;
         };
+        if let Some(signal) = c.signal {
+            return self.publish([(signal, text)]).unwrap_or(false);
+        }
         if c.text == text {
             return false;
         }

@@ -46,3 +46,7 @@ An embedding host can depend on nativyra-ui without winit. Use Viewport::logical
 For custom graphics use nativyra-render directly. Rectangles and clip bounds in Scene are in physical pixels. Supply straight-alpha RGBA pixels to Image::new and share images with Arc. Scene::blit clips without resampling. Custom semantic widget registration and text editing remain future work.
 
 See [the calculator](../crates/desktop/examples/calculator.rs) for a complete example. Generate the current type and method index with `cargo doc --workspace --all-features --no-deps`.
+
+## Text signals
+
+Create a value with ui.text_signal("Ready") and pass its key to ui.bind_text(id, key). Widgets share the current string synchronously. Calling set_text on a bound control updates its peers. Use ui.publish([(key, "Done")]) for one or more writes. A batch with a foreign or dropped key returns None before applying any write. Duplicate keys use the final value. Removing a control unsubscribes it. Call drop_signal when the value is no longer needed. As with direct mutations, an embedding host schedules redraws.
