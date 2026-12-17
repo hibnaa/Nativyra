@@ -1,0 +1,16 @@
+# Delivery plan
+
+Each milestone requires a build, lint, targeted regression tests, a support record and review before proceeding. See PROJECT_MEMORY.md for the actual checkpoint. Sequence follows dependencies. A thin desktop application exercises input, semantics and CPU output early so GPU work has a reference. Bindings follow validated ownership.
+
+1. **Foundation** — geometry, logical / physical conversion, frame scheduling, independent layout crate, deterministic constraints and virtual range tests. Check zero sizes and fractional scale. Set up desktop CI.
+2. **Native host** — event-driven desktop window, resize, suspension, redraw, keyboard and pointer handling. Verify a real process and headless host API. Add multi-window ownership and embedding tests.
+3. **Rendering** — CPU reference and instanced GPU pipeline sharing primitives. Compare readback, test fallback, device loss and resume. Add damage, nested clipping, atlases, effects and resource budgets.
+4. **Layout and text** — nested stacks, flex, grid, intrinsic sizing, anchors, wrapping, scroll recycling and incremental invalidation. Validate bidi, shaping, fallback fonts, selection, IME and clipboard across target locales.
+5. **Controls and state** — calculator as first complete interaction path. Test focus, capture, accessible actions and themes. Extend to inputs, lists, menus, forms, dialogs and custom widgets. Add transactional signals, cancellation and host dispatch.
+6. **Design and motion** — inherited tokens, system preferences, high contrast, text scaling and time-based transitions including reduced motion tests.
+7. **Interop** — versioned C library, headers, ABI baselines, lifecycle fuzzing and generated bindings. Port the same application to C, C++, .NET, Python, Node/TypeScript, Go, Java/Kotlin alongside Rust. Validate native idioms, async dispatch and custom rendering.
+8. **Applications and OS services** — settings, files, dashboards, media gallery, text editor, downloads, chat and docking editor. Verify million-row recycling, editable grids, async assets, native dialogs and shell integration.
+9. **Platform qualification** — Windows 10/11, X11, Wayland, macOS, x64 and ARM64 first. Test multiple DPI, suspend, hardware and CPU-only paths. Android and iOS follow with safe areas, touch and soft keyboards.
+10. **Accessibility and tools** — manual UIA, AT-SPI and NSAccessibility audits, tree and frame inspectors, tracing, preview, hot reload and visual baselines.
+11. **Hardening** — automated benchmarks from empty windows through 4K, idle, repeated open/close, rich media, animation and large documents. Report percentiles, resource counters and matched comparisons. Run stress, fuzz, memory and dependency checks.
+12. **Release** — SemVer, deprecation window, compatibility suite, license inventory, signed/checksummed packages, guides and reproducible artifacts. No stable tag until support and security gates pass. Registry publication needs explicit approval.
