@@ -1,0 +1,33 @@
+cmake_minimum_required(VERSION 3.20)
+project(nativyra_clients LANGUAGES C CXX)
+enable_testing()
+
+get_filename_component(native "${CMAKE_CURRENT_SOURCE_DIR}/../target/debug" ABSOLUTE)
+add_library(nativyra SHARED IMPORTED)
+set_target_properties(nativyra PROPERTIES
+    IMPORTED_LOCATION "${native}/${CMAKE_SHARED_LIBRARY_PREFIX}nativyra_ffi${CMAKE_SHARED_LIBRARY_SUFFIX}"
+    INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+if(WIN32)
+    set_target_properties(nativyra PROPERTIES IMPORTED_IMPLIB "${native}/nativyra_ffi.dll.lib")
+endif()
+
+# Exercise the same C layout assertions under both language modes.
+configure_file(abi.c abi.cpp COPYONLY)
+add_executable(abi_c abi.c)
+add_executable(abi_cpp "${CMAKE_CURRENT_BINARY_DIR}/abi.cpp")
+add_executable(ui_cpp ui.cpp)
+target_compile_features(abi_c PRIVATE c_std_11)
+target_compile_features(abi_cpp PRIVATE cxx_std_17)
+target_compile_features(ui_cpp PRIVATE cxx_std_17)
+foreach(client abi_c abi_cpp ui_cpp)
+    target_link_libraries(${client} PRIVATE nativyra)
+    if(MSVC)
+        target_compile_options(${client} PRIVATE /W4 /WX /utf-8 /UNDEBUG)
+    else()
+        target_compile_options(${client} PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    endif()
+    add_test(NAME ${client} COMMAND ${client} WORKING_DIRECTORY "${native}")
+    if(APPLE)
+        set_tests_properties(${client} PROPERTIES ENVIRONMENT "DYLD_LIBRARY_PATH=${native}")
+    endif()
+endforeach()

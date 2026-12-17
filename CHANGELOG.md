@@ -16,5 +16,6 @@
 - Added Unicode single-line editing, native IME routing, text clipboard shortcuts and search in Lines.
 - Measured intrinsic text size and avoided rasterizing oversized intermediate labels.
 - Added wrapping flow layout with fractional gaps, track caps and responsive search controls.
+- Added a header-only C++17 UI wrapper and CTest clients on all desktop CI targets.
 
 No stable ABI, public packages or supported production release yet.

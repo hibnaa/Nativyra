@@ -35,12 +35,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo build --locked -p nativyra-ffi
       - run: python -B bindings/python/test_layout.py
-      - if: runner.os == 'Linux'
-        run: |
-          cc -std=c11 -Wall -Werror -Iinclude tests/abi.c -Ltarget/debug -lnativyra_ffi -o target/debug/abi
-          c++ -x c++ -std=c++17 -Wall -Werror -Iinclude tests/abi.c -Ltarget/debug -lnativyra_ffi -o target/debug/abi_cpp
-          LD_LIBRARY_PATH=target/debug target/debug/abi
-          LD_LIBRARY_PATH=target/debug target/debug/abi_cpp
+      - run: cmake -S tests -B target/clients
+      - run: cmake --build target/clients --config Debug --parallel
+      - run: ctest --test-dir target/clients -C Debug --output-on-failure
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets --all-features
       - run: cargo test --locked -p nativyra-render --no-default-features

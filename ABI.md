@@ -47,3 +47,17 @@ with Ui("target/debug/nativyra_ffi.dll") as ui:
 ```
 
 The caller drives input and presentation. Native windows, GPU, semantics, signals, queued events and list bindings remain open.
+
+## C++17 scoped UI
+
+Include nativyra.hpp and link the same native library. Keep the noncopyable Ui object on the creating thread. Its destructor releases the context. Exceptions expose the native status through nativyra::Error. Text arguments use UTF-8 string views, copied during each call.
+
+```cpp
+nativyra::Ui ui;
+auto run = ui.button("Run");
+ui.bounds(run, {5, 5, 110, 50});
+if (ui.input(NV_CLICK, run).activated == run) ui.set_text(run, "Done");
+auto pixels = ui.paint(120, 60);
+```
+
+Build the debug native library, then run `cmake -S tests -B target/clients`, `cmake --build target/clients --config Debug` and `ctest --test-dir target/clients -C Debug --output-on-failure`. Use a developer shell and -G Ninja on Windows if CMake lacks a generator for the installed Visual Studio version.
