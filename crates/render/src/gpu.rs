@@ -1,0 +1,385 @@
+//! Hardware backend. The same ordered scene remains available for CPU fallback.
+use super::Scene;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use wgpu::*;
+
+type Result<T> = std::result::Result<T, String>;
+type InstanceData = [f32; 18];
+
+pub struct Gpu {
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+    renderer: Renderer,
+    configured: bool,
+}
+
+impl Gpu {
+    pub fn new(window: impl Into<SurfaceTarget<'static>>) -> Result<Self> {
+        let instance = Instance::default();
+        let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
+        let adapter = select(&instance, Some(&surface))?;
+        let mut config = surface
+            .get_default_config(&adapter, 1, 1)
+            .ok_or("no surface configuration")?;
+        // Use the same byte-space compositing convention as the CPU path.
+        config.format = surface
+            .get_capabilities(&adapter)
+            .formats
+            .into_iter()
+            .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
+            .ok_or("no compatible unorm surface")?;
+        let renderer = Renderer::new(adapter, config.format)?;
+        Ok(Self {
+            surface,
+            config,
+            renderer,
+            configured: false,
+        })
+    }
+    pub fn present(&mut self, scene: &Scene) -> Result<()> {
+        let (width, height) = scene.size();
+        let device = &self.renderer.device;
+        if width == 0
+            || height == 0
+            || width.max(height) > device.limits().max_texture_dimension_2d
+            || self.renderer.failed()
+        {
+            return Err("device unavailable or unsupported surface size".into());
+        }
+        if !self.configured || (self.config.width, self.config.height) != (width, height) {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(device, &self.config);
+            self.configured = true;
+        }
+        let frame = match self.surface.get_current_texture() {
+            Err(SurfaceError::Lost | SurfaceError::Outdated) => {
+                self.surface.configure(device, &self.config);
+                self.surface.get_current_texture()
+            }
+            other => other,
+        }
+        .map_err(|e| e.to_string())?;
+        let view = frame.texture.create_view(&Default::default());
+        self.renderer.draw(scene, &view)?;
+        frame.present();
+        Ok(())
+    }
+}
+
+fn select(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Adapter> {
+    let a = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        power_preference: PowerPreference::LowPower,
+        compatible_surface: surface,
+        force_fallback_adapter: false,
+    }))
+    .map_err(|e| e.to_string())?;
+    if a.get_info().device_type == DeviceType::Cpu {
+        return Err("software adapter".into());
+    }
+    Ok(a)
+}
+
+struct Renderer {
+    device: Device,
+    queue: Queue,
+    pipeline: RenderPipeline,
+    lost: Arc<AtomicBool>,
+    instances: Vec<InstanceData>,
+    buffer: Option<Buffer>,
+    atlas: Option<(Texture, BindGroup)>,
+}
+
+impl Renderer {
+    fn new(adapter: Adapter, format: TextureFormat) -> Result<Self> {
+        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
+            required_limits: Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .map_err(|e| e.to_string())?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
+        let flag = lost.clone();
+        device.on_uncaptured_error(Arc::new(move |e| {
+            eprintln!("Nativyra GPU error: {e}");
+            flag.store(true, Ordering::Release)
+        }));
+        device.push_error_scope(ErrorFilter::Validation);
+        let shader = device.create_shader_module(include_wgsl!("scene.wgsl"));
+        let pipeline=device.create_render_pipeline(&RenderPipelineDescriptor{
+            label:Some("Nativyra"),layout:None,
+            vertex:VertexState{module:&shader,entry_point:Some("vertex"),compilation_options:Default::default(),
+            buffers:&[VertexBufferLayout{array_stride:size_of::<InstanceData>() as u64,step_mode:VertexStepMode::Instance,
+            attributes:&vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x2]}]},
+            primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+            fragment:Some(FragmentState{module:&shader,entry_point:Some("fragment"),compilation_options:Default::default(),
+            targets:&[Some(ColorTargetState{format,blend:Some(BlendState::ALPHA_BLENDING),write_mask:ColorWrites::ALL})]}),
+            multiview:None,cache:None
+        });
+        if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+            return Err(e.to_string());
+        }
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            lost,
+            instances: Vec::new(),
+            buffer: None,
+            atlas: None,
+        })
+    }
+    fn failed(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+    fn draw(&mut self, scene: &Scene, view: &TextureView) -> Result<()> {
+        let device = &self.device;
+        let max = device.limits().max_texture_dimension_2d.min(4096);
+        let width = scene
+            .items
+            .iter()
+            .filter_map(|i| i.image.as_ref().map(|im| im.width))
+            .max()
+            .unwrap_or(1)
+            .max(512);
+        if width > max
+            || scene.items.len() as u64
+                > device.limits().max_buffer_size / size_of::<InstanceData>() as u64
+        {
+            return Err("scene exceeds GPU budget".into());
+        }
+        self.instances.clear();
+        let (mut x, mut y, mut row) = (0, 0, 1);
+        for item in &scene.items {
+            let r = item.rect;
+            let c = item.clip;
+            let [red, g, b, a] = item.color.map(|v| v as f32 / 255.);
+            let (u, v, image) = if let Some(im) = &item.image {
+                if x + im.width > width {
+                    x = 0;
+                    y += row;
+                    row = 0
+                }
+                if im.height > max - y {
+                    return Err("atlas full".into());
+                }
+                row = row.max(im.height);
+                x += im.width;
+                ((x - im.width) as f32, y as f32, 1.)
+            } else {
+                (0., 0., 0.)
+            };
+            self.instances.push([
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                c.x,
+                c.y,
+                c.w,
+                c.h,
+                red,
+                g,
+                b,
+                a,
+                item.radius,
+                u,
+                v,
+                image,
+                scene.width as f32,
+                scene.height as f32,
+            ]);
+        }
+        let height = y + row;
+        if self
+            .atlas
+            .as_ref()
+            .is_none_or(|(t, _)| t.width() < width || t.height() < height)
+        {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("image atlas"),
+                size: Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let group = device.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                }],
+            });
+            self.atlas = Some((texture, group));
+        }
+        let (texture, group) = self.atlas.as_ref().unwrap();
+        for (item, data) in scene.items.iter().zip(&self.instances) {
+            if let Some(im) = &item.image {
+                self.queue.write_texture(
+                    TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: Origin3d {
+                            x: data[13] as u32,
+                            y: data[14] as u32,
+                            z: 0,
+                        },
+                        aspect: TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&im.pixels),
+                    TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(im.width * 4),
+                        rows_per_image: None,
+                    },
+                    Extent3d {
+                        width: im.width,
+                        height: im.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&self.instances);
+        if self
+            .buffer
+            .as_ref()
+            .is_none_or(|b| b.size() < bytes.len() as u64)
+        {
+            self.buffer = Some(device.create_buffer(&BufferDescriptor {
+                label: None,
+                size: bytes.len().max(256) as u64,
+                usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.buffer.as_ref().unwrap();
+        if !bytes.is_empty() {
+            self.queue.write_buffer(buffer, 0, bytes)
+        }
+        let mut enc = device.create_command_encoder(&Default::default());
+        let [r, g, b, a] = scene.clear.map(|v| v as f64 / 255.);
+        {
+            let mut pass = enc.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color { r, g, b, a }),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..6, 0..self.instances.len() as u32);
+        }
+        self.queue.submit([enc.finish()]);
+        if self.failed() {
+            return Err("GPU lost".into());
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Image, rgb};
+    use nativyra_core::Rect;
+
+    #[test]
+    #[ignore = "requires a native hardware GPU"]
+    fn hardware_readback() {
+        let adapter = select(&Instance::default(), None).unwrap();
+        eprintln!("{:?}", adapter.get_info());
+        let format = TextureFormat::Rgba8Unorm;
+        let mut renderer = Renderer::new(adapter, format).unwrap();
+        let mut scene = Scene::new(64, 32, 0x112233);
+        scene.fill(Rect::new(5., 4., 48., 21.), 8., rgb(0x00adde));
+        scene.fill_clipped(
+            Rect::new(0., 0., 50., 32.),
+            0.,
+            [255, 91, 23, 128],
+            Rect::new(20., 10., 33., 12.),
+        );
+        scene.blit(
+            10.,
+            8.,
+            Arc::new(Image::new(8, 6, vec![rgb(0xdeadbe); 48]).unwrap()),
+            scene.bounds(),
+        );
+        let size = Extent3d {
+            width: 64,
+            height: 32,
+            depth_or_array_layers: 1,
+        };
+        let target = renderer.device.create_texture(&TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        renderer
+            .draw(&scene, &target.create_view(&Default::default()))
+            .unwrap();
+        let device = &renderer.device;
+        let buffer = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 8192,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        renderer.queue.submit([enc.finish()]);
+        let (send, recv) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(MapMode::Read, move |r| send.send(r).unwrap());
+        device.poll(PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        let mut cpu = vec![0; 2048];
+        scene.paint(&mut cpu, scene.bounds()).unwrap();
+        let bytes = buffer.slice(..).get_mapped_range();
+        for (i, (gpu, expected)) in bytes.as_chunks::<4>().0.iter().zip(cpu).enumerate() {
+            for (actual, want) in gpu.iter().zip(rgb(expected)) {
+                assert!(
+                    actual.abs_diff(want) <= 2,
+                    "pixel {i}: {gpu:?} vs {expected:06x}"
+                );
+            }
+        }
+    }
+}

@@ -195,3 +195,6 @@ mod tests {
         assert!(buf[2] > 0 && buf[2] < 0xffffff);
     }
 }
+
+#[cfg(feature = "gpu")]
+pub mod gpu;

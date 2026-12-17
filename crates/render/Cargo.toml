@@ -12,6 +12,11 @@ workspace = true
 nativyra-core.workspace = true
 cosmic-text = { version = "0.19", optional = true }
 
+wgpu = { version = "27", default-features = false, features = ["std","dx12","vulkan","metal","gles","wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1", optional = true }
+
 [features]
+gpu = ["dep:wgpu","dep:pollster","dep:bytemuck"]
 default = ["text"]
 text = ["dep:cosmic-text"]
