@@ -308,7 +308,10 @@ struct Renderer {
     uploaded: u64,
     #[cfg(test)]
     retirement: Option<std::time::Duration>,
+    #[cfg(test)]
+    throttle: Option<std::time::Duration>,
     vulkan: bool,
+    pending: std::collections::VecDeque<SubmissionIndex>,
     spare: Option<SpareAtlas>,
     atlas: Option<(Texture, BindGroup)>,
 }
@@ -363,12 +366,15 @@ impl Renderer {
             instances: Vec::new(),
             buffer: None,
             policy: AtlasPolicy::default(),
+            pending: Default::default(),
             spare: None,
             atlas: None,
             layout: AtlasLayout::default(),
             uploaded: 0,
             #[cfg(test)]
             retirement: None,
+            #[cfg(test)]
+            throttle: None,
             vulkan: adapter.get_info().backend == Backend::Vulkan,
         })
     }
@@ -479,6 +485,22 @@ impl Renderer {
             {
                 self.retirement = Some(before.elapsed());
             }
+            self.pending.clear();
+        } else if self.pending.len() == 3 {
+            // Limit driver command pools even on cache hits without draining
+            // the two newer draws. Windowless targets have no present throttle.
+            #[cfg(test)]
+            let before = std::time::Instant::now();
+            device
+                .poll(PollType::Wait {
+                    submission_index: self.pending.pop_front(),
+                    timeout: None,
+                })
+                .map_err(|e| e.to_string())?;
+            #[cfg(test)]
+            {
+                self.throttle = Some(before.elapsed());
+            }
         }
         if resize {
             let texture = device.create_texture(&TextureDescriptor {
@@ -575,7 +597,10 @@ impl Renderer {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..self.instances.len() as u32);
         }
-        self.queue.submit([enc.finish()]);
+        let submitted = self.queue.submit([enc.finish()]);
+        if self.vulkan {
+            self.pending.push_back(submitted);
+        }
         if self.failed() {
             return Err("GPU lost".into());
         }
@@ -712,6 +737,7 @@ mod tests {
                 assert!(renderer.retirement.is_none());
                 assert_eq!(renderer.uploaded, 0);
                 assert!(renderer.spare.is_some());
+                assert!(renderer.pending.len() <= 3);
             } else {
                 assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 1024);
             }
@@ -747,18 +773,22 @@ mod tests {
             let burst = std::env::var_os("NV_SOAK_BURST").is_some();
             let trace = std::env::var_os("NV_SOAK_TRACE").is_some();
             let mut cycles = 0;
-            let mut timings = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let mut timings = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let mut peak = (0, 0, 0);
             loop {
                 for _ in 0..16 {
                     for (i, frame) in [&large, &scene, &scene].into_iter().enumerate() {
                         let before = (trace && cycles < 8192).then(std::time::Instant::now);
                         renderer.retirement = None;
+                        renderer.throttle = None;
                         renderer.draw(frame, &view).unwrap();
                         if let Some(before) = before {
                             timings[i].push(before.elapsed().as_nanos() as u64);
                             if let Some(wait) = renderer.retirement {
                                 timings[3].push(wait.as_nanos() as u64);
+                            }
+                            if let Some(wait) = renderer.throttle {
+                                timings[4].push(wait.as_nanos() as u64);
                             }
                         }
                         if trace {
@@ -800,7 +830,7 @@ mod tests {
                     );
                 }
                 if start.elapsed() >= duration {
-                    for (name, mut samples) in ["grow", "small1", "small2", "wait"]
+                    for (name, mut samples) in ["grow", "small1", "small2", "wait", "throttle"]
                         .into_iter()
                         .zip(timings)
                     {
