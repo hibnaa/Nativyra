@@ -299,6 +299,7 @@ struct Renderer {
     buffer: Option<Buffer>,
     layout: AtlasLayout,
     uploaded: u64,
+    vulkan: bool,
     atlas: Option<(Texture, BindGroup)>,
 }
 
@@ -355,6 +356,7 @@ impl Renderer {
             atlas: None,
             layout: AtlasLayout::default(),
             uploaded: 0,
+            vulkan: adapter.get_info().backend == Backend::Vulkan,
         })
     }
     fn failed(&self) -> bool {
@@ -414,6 +416,18 @@ impl Renderer {
             .as_ref()
             .is_none_or(|(t, _)| self.policy.resize((t.width(), t.height()), width, height))
         {
+            // Retire large Vulkan atlases only after their last use. Frequent
+            // replacements otherwise leave transient resources in flight.
+            if self.vulkan
+                && self
+                    .atlas
+                    .as_ref()
+                    .is_some_and(|(t, _)| t.width() * t.height() >= 1024 * 1024)
+            {
+                device
+                    .poll(PollType::wait_indefinitely())
+                    .map_err(|e| e.to_string())?;
+            }
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("image atlas"),
                 size: Extent3d {

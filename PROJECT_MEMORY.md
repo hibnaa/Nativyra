@@ -87,4 +87,6 @@ Windows DX12 atlas soak passed 4,768 cycles in 121.6 s. Vulkan lacks wgpu alloca
 
 Windows hardware recovery and pixel readback passed on DX12 and Vulkan. Explicit device destruction repeated three times per API, followed by offline recreation in software and hardware. Physical sleep, driver resets, and non-Windows hardware remain unverified. Native power notifications require Rust 1.98 or newer.
 
-Paced Windows memory checks passed for Vulkan (180 s) and DX12 (90 s). NV_SOAK_BURST=1 preserves the failing 48-frame Vulkan case. See docs/benchmarks/windows-gpu.md for values and limitations. Trace outstanding staging allocations before claiming stability.
+Paced Windows memory checks passed for Vulkan (180 s) and DX12 (90 s). NV_SOAK_BURST=1 preserves the failing 48-frame Vulkan case. See docs/benchmarks/windows-gpu.md for values and limitations. See the subsequent Vulkan follow-up below.
+
+Windows RTX 4060 Vulkan burst failed again after 41 s at a294755. Waiting on replacement of an atlas of at least 1,048,576 pixels reduced peak live buffers and textures by about 4 MiB each. Burst and paced Vulkan passed separate hours with 718 samples each. Private bytes still rose by 26 and 29 MB from warmup to last sample. See docs/benchmarks/windows-gpu.md for residual uncertainty. Next measure resize latency, capture driver heap traces for residual growth and qualify DX12 for an hour.

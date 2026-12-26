@@ -103,3 +103,18 @@ The Windows hardware recovery test destroyed and replaced three devices per back
 | DX12 | 3 | 90.79 s | Passed allocator and Windows limits |
 
 The 48-frame Vulkan run rose from a warmup private peak of 113.4 MB to 343–405 MB in the final three samples. A separate diagnostic run fell from 466 MB to 240 MB. Neither establishes a leak or rules one out. Offscreen submission lacks presentation throttling. Investigate staging and driver allocations with traces before qualifying burst workloads. The short runs included other build activity and partial overlap between paced backends. Repeat in isolation for an hour per configuration before release.
+
+### Vulkan atlas lifetime
+
+Windows x64, RTX 4060, driver 621.47, debug renderer tests. Repeating the 48-frame workload at a294755 failed at 41 s. Private bytes rose from a 104.4 MB warmup peak to 358.7 MB while WDDM committed rose only 2.1 MB.
+
+Separate 65 s Vulkan counter runs sampled after each draw. Peak buffer / texture bytes went from 8,915,104 / 8,413,184 to 4,719,888 / 4,218,880. Peak memory allocation count fell from three to two. Drained samples on both builds showed 525,088 / 24,576 bytes and two allocations. This implicates overlap between consecutive atlas generations and their uploads. The counters cannot attribute the much larger private allocation to a specific driver heap.
+
+The renderer now waits for submitted work before replacing a Vulkan atlas of at least 4 MiB RGBA8. This can increase resize latency. Reuse and smaller outgoing atlases skip this wait. Both workloads retained their original external waits and thresholds. Sequential runs passed device health and final CPU pixel comparison, with 718 samples each and zero budget excursions. Values below are decimal MB in warmup peak / overall peak / last order.
+
+| External wait interval | Duration | Private MB | WDDM committed MB |
+| --- | ---: | --- | --- |
+| 48 frames | 3600.34 s | 93.25 / 127.05 / 119.37 | 48.97 / 60.53 / 60.53 |
+| 3 frames | 3600.59 s | 114.23 / 151.20 / 143.52 | 49.56 / 61.12 / 61.12 |
+
+Both last private samples exceed warmup. These results qualify the one-hour budget on this machine only. Longer runs and driver heap traces are needed to characterize residual growth.
