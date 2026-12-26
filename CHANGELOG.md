@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-dev.1
 
+- Overlapped desktop font discovery with window creation and added separate first-presentation timing and GPU memory checkpoints.
+- Reduced GPU atlas reallocations when large and small scenes alternate.
+
 - Introduced a Rust workspace with independent geometry, layout, rendering, UI, desktop and foreign interface packages.
 - Added constrained stacks, uniform grids and fixed-height visibility queries.
 - Implemented CPU dirty-region painting and optional GPU instancing over a shared scene with clipped images and shaped text.

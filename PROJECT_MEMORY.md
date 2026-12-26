@@ -80,3 +80,5 @@ Final Windows package and measurement checkpoint at 270fc4d. Verified SHA-256, e
 
 Startup probe now separates fresh-process timing from paused WDDM samples. Seven release launches per GPU mode completed on Windows.
 Desktop font enumeration overlaps window and backend startup. See docs/benchmarks/windows-gpu.md for paired startup results and limitations.
+
+After immediate atlas shrink and regrowth, two consecutive oversized frames are required to shrink again. Alternating 1024×1024 and 512×6 requests produced two resize decisions in 40 frames. If rendering stops after one small frame, the larger allocation may persist until redraw or teardown. Uploads still depend on placement. Windows passed 30 automatic tests and explicit DX12 and Vulkan readbacks. Remaining GPU work includes driver allocation traces, long idle, suspend and loss recovery.

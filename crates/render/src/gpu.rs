@@ -236,7 +236,44 @@ impl AtlasLayout {
     }
 }
 
+// Keep immediate reclamation for one-off large scenes. If the very next
+// frame grows again, require two small frames before shrinking again.
+#[derive(Default)]
+enum AtlasPolicy {
+    #[default]
+    Stable,
+    JustShrank,
+    Alternating,
+    SmallOnce,
+}
+
+impl AtlasPolicy {
+    fn resize(&mut self, (w, h): (u32, u32), width: u32, height: u32) -> bool {
+        use AtlasPolicy::*;
+        if w < width || h < height {
+            if !matches!(self, Stable) {
+                *self = Alternating;
+            }
+            return true;
+        }
+        if w * h >= 1024 * 1024 && w * h > 4 * width * height {
+            if matches!(self, Alternating) {
+                *self = SmallOnce;
+                return false;
+            }
+            *self = JustShrank;
+            return true;
+        }
+        *self = match self {
+            SmallOnce | Alternating => Alternating,
+            _ => Stable,
+        };
+        false
+    }
+}
+
 struct Renderer {
+    policy: AtlasPolicy,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
@@ -289,6 +326,7 @@ impl Renderer {
             lost,
             instances: Vec::new(),
             buffer: None,
+            policy: AtlasPolicy::default(),
             atlas: None,
             layout: AtlasLayout::default(),
             uploaded: 0,
@@ -346,12 +384,11 @@ impl Renderer {
             ]);
         }
         let height = self.layout.y + self.layout.row;
-        if self.atlas.as_ref().is_none_or(|(t, _)| {
-            t.width() < width
-                || t.height() < height
-                || (t.width() * t.height() >= 1024 * 1024
-                    && t.width() * t.height() > 4 * width * height)
-        }) {
+        if self
+            .atlas
+            .as_ref()
+            .is_none_or(|(t, _)| self.policy.resize((t.width(), t.height()), width, height))
+        {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("image atlas"),
                 size: Extent3d {
@@ -460,6 +497,25 @@ mod tests {
     use nativyra_core::Rect;
 
     #[test]
+    fn alternating_sizes_stop_reallocating_until_demand_settles() {
+        let mut policy = AtlasPolicy::default();
+        let mut size = (1024, 1024);
+        let mut replacements = 0;
+        for next in [(512, 6), (1024, 1024)].into_iter().cycle().take(40) {
+            if policy.resize(size, next.0, next.1) {
+                size = next;
+                replacements += 1;
+            }
+            assert!(size.0 >= next.0 && size.1 >= next.1);
+        }
+        assert_eq!(replacements, 2);
+        assert!(!policy.resize(size, 512, 6));
+        assert!(policy.resize(size, 512, 6));
+        assert!(!policy.resize((512, 6), 512, 6));
+        assert!(policy.resize((512, 6), 513, 1));
+    }
+
+    #[test]
     fn repacking_invalidates_only_moved_images() {
         let image = || Arc::new(Image::new(4, 4, vec![rgb(1); 16]).unwrap());
         let (a, b, c) = (image(), image(), image());
@@ -536,6 +592,16 @@ mod tests {
         assert_eq!(renderer.uploaded, 192);
         renderer.draw(&scene, &view).unwrap();
         assert_eq!(renderer.uploaded, 0);
+        renderer.draw(&large, &view).unwrap();
+        renderer.draw(&scene, &view).unwrap();
+        for _ in 0..4 {
+            renderer.draw(&large, &view).unwrap();
+            renderer.draw(&scene, &view).unwrap();
+            assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 1024);
+        }
+        renderer.draw(&scene, &view).unwrap();
+        assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
+        assert_eq!(renderer.uploaded, 192);
         let device = &renderer.device;
         let buffer = device.create_buffer(&BufferDescriptor {
             label: None,
