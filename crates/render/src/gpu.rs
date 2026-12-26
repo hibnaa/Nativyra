@@ -20,6 +20,10 @@ pub struct Gpu {
 
 // The Windows profiler samples a stopped process at each startup boundary.
 fn checkpoint(stage: &str, device: Option<&Device>, owned: u64) {
+    if std::env::var_os("NATIVYRA_TIME_STARTUP").is_some() {
+        eprintln!("NVPROBE,{stage}");
+        return;
+    }
     let report = device.and_then(Device::generate_allocator_report);
     let (allocated, reserved) = report.map_or((-1, -1), |r| {
         (
@@ -128,9 +132,19 @@ impl Gpu {
             other => other,
         }
         .map_err(|e| e.to_string())?;
+        if self.profiling {
+            checkpoint("acquire", Some(device), 0);
+        }
         let view = frame.texture.create_view(&Default::default());
         self.renderer.draw(scene, &view)?;
+        if self.profiling {
+            checkpoint("submit", Some(&self.renderer.device), 0);
+        }
         frame.present();
+        if self.profiling && std::env::var_os("NATIVYRA_TIME_STARTUP").is_some() {
+            checkpoint("present", None, 0);
+            self.profiling = false;
+        }
         if self.profiling {
             let r = &self.renderer;
             r.device

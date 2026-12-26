@@ -77,3 +77,5 @@ FFI now exposes focused editing and committed UTF-8 reads in C, C++17, Python an
 The local Windows x64 preview builder includes C, C++, Python, .NET, GPU and CPU-only executables, SHA-256 manifests and an extracted client test. The script was verified on Windows with Python 3.11 and .NET 10. No package registry or public release was used.
 
 Final Windows package and measurement checkpoint at 270fc4d. Verified SHA-256, extracted C++, .NET and Python clients, both calculator binaries and Lines. The release applications passed UIA. See docs/benchmarks/windows-gpu.md for native, allocator, resource and idle counters. The ten-second idle observation showed no measurable process CPU time increase in any mode. Long-duration and cross-device checks remain necessary.
+
+Startup probe now separates fresh-process timing from paused WDDM samples. Seven release launches per GPU mode completed on Windows.

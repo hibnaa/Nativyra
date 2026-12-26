@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 from threading import Timer
-from time import sleep
+from time import perf_counter_ns, sleep
 from uuid import UUID
 
 import psutil
@@ -69,13 +69,17 @@ def native(api):
         vk.vkDestroyInstance(instance, None)
 
 
-def measure(binary, mode):
+def measure(binary, mode, timing=False):
     env = dict(os.environ, NATIVYRA_PROFILE_STARTUP="1")
     env.pop("WGPU_BACKEND", None)
+    env.pop("NATIVYRA_TIME_STARTUP", None)
+    if timing:
+        env["NATIVYRA_TIME_STARTUP"] = "1"
     control = mode.startswith("native-")
     if not control and mode != "auto":
         env["WGPU_BACKEND"] = mode
     cmd = [sys.executable, __file__, "--native", mode[7:]] if control else [binary]
+    start = perf_counter_ns()
     with subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, errors="replace") as proc:
         watchdog = Timer(40, proc.kill)
@@ -88,9 +92,12 @@ def measure(binary, mode):
                         raise RuntimeError("Unexpected CPU fallback")
                     continue
                 _, stage, *sizes = line.strip().split(",")
-                sample(proc.pid, mode, stage, *sizes)
-                proc.stdin.write("\n")
-                proc.stdin.flush()
+                if timing:
+                    print(mode, stage, perf_counter_ns() - start, sep=",")
+                else:
+                    sample(proc.pid, mode, stage, *sizes)
+                    proc.stdin.write("\n")
+                    proc.stdin.flush()
                 if stage == ("device" if control else "present"):
                     break
             else:
@@ -112,6 +119,11 @@ def measure(binary, mode):
 if __name__ == "__main__":
     if sys.argv[1] == "--native":
         native(sys.argv[2])
+    elif "--time" in sys.argv:
+        print("mode,stage,elapsed_ns")
+        for _ in range(int(sys.argv[2])):
+            for backend in ("dx12", "vulkan", "auto"):
+                measure(sys.argv[1], backend, timing=True)
     else:
         print("mode,stage,rss,private,dedicated,shared,committed,allocated,reserved,owned")
         for _ in range(int(sys.argv[2])):

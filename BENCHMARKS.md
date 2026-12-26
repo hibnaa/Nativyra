@@ -104,3 +104,5 @@ Python ctypes, release DLL, same Windows x64 machine. Inserting a woman-technolo
 ## Final Windows recheck
 
 See [stage-by-stage results and idle sampling](docs/benchmarks/windows-gpu.md) at 270fc4d. Automatic mode reached first present at 133.38 MiB working set, 149.21 MiB private, 33.23 MiB dedicated, 45.73 MiB shared and 79.02 MiB GPU committed. Relative to the instrumented baseline, most GPU savings came from shared memory. Dedicated usage fell from 35.77 to 33.23 MiB in automatic mode and from 303.79 to 55.68 MiB in explicit DX12 mode.
+
+With the same probe build, run `python tests/windows_memory.py target/release/examples/calculator.exe 7 --time` for cumulative nanoseconds from before process creation to receipt of each stderr marker. This skips native controls, memory samples, stdin waits and the final GPU poll. The present marker measures return from presentation, not scanout. OS and driver caches may be warm. Memory mode now samples after acquisition and submission too. These are process counters, not individual driver allocations.
