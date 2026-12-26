@@ -299,6 +299,8 @@ struct Renderer {
     buffer: Option<Buffer>,
     layout: AtlasLayout,
     uploaded: u64,
+    #[cfg(test)]
+    retirement: Option<std::time::Duration>,
     vulkan: bool,
     atlas: Option<(Texture, BindGroup)>,
 }
@@ -356,6 +358,8 @@ impl Renderer {
             atlas: None,
             layout: AtlasLayout::default(),
             uploaded: 0,
+            #[cfg(test)]
+            retirement: None,
             vulkan: adapter.get_info().backend == Backend::Vulkan,
         })
     }
@@ -424,9 +428,15 @@ impl Renderer {
                     .as_ref()
                     .is_some_and(|(t, _)| t.width() * t.height() >= 1024 * 1024)
             {
+                #[cfg(test)]
+                let before = std::time::Instant::now();
                 device
                     .poll(PollType::wait_indefinitely())
                     .map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                {
+                    self.retirement = Some(before.elapsed());
+                }
             }
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("image atlas"),
@@ -660,11 +670,20 @@ mod tests {
             let burst = std::env::var_os("NV_SOAK_BURST").is_some();
             let trace = std::env::var_os("NV_SOAK_TRACE").is_some();
             let mut cycles = 0;
+            let mut timings = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let mut peak = (0, 0, 0);
             loop {
                 for _ in 0..16 {
-                    for frame in [&large, &scene, &scene] {
+                    for (i, frame) in [&large, &scene, &scene].into_iter().enumerate() {
+                        let before = (trace && cycles < 8192).then(std::time::Instant::now);
+                        renderer.retirement = None;
                         renderer.draw(frame, &view).unwrap();
+                        if let Some(before) = before {
+                            timings[i].push(before.elapsed().as_nanos() as u64);
+                            if let Some(wait) = renderer.retirement {
+                                timings[3].push(wait.as_nanos() as u64);
+                            }
+                        }
                         if trace {
                             let c = renderer.device.get_internal_counters().hal;
                             peak.0 = peak.0.max(c.buffer_memory.read());
@@ -704,6 +723,24 @@ mod tests {
                     );
                 }
                 if start.elapsed() >= duration {
+                    for (name, mut samples) in ["grow", "small1", "small2", "wait"]
+                        .into_iter()
+                        .zip(timings)
+                    {
+                        if !samples.is_empty() {
+                            samples.sort_unstable();
+                            let n = samples.len();
+                            let percentile = |p: usize| samples[(n * p).div_ceil(100) - 1];
+                            eprintln!(
+                                "{name} n={n} ns p50={} p95={} p99={} max={} total={}",
+                                percentile(50),
+                                percentile(95),
+                                percentile(99),
+                                samples[n - 1],
+                                samples.iter().sum::<u64>()
+                            );
+                        }
+                    }
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
