@@ -101,6 +101,20 @@ impl Gpu {
             profiling,
         })
     }
+    /// Install a one-time wake hook for event loops that sleep between frames.
+    /// The hook may run on a driver thread and must only enqueue work.
+    pub fn on_device_lost(&self, wake: impl Fn() + Send + Sync + 'static) {
+        if self.renderer.wake.set(Box::new(wake)).is_ok() && self.renderer.failed() {
+            self.renderer.wake.get().unwrap()();
+        }
+    }
+
+    /// Explicitly retire this device. Subsequent presentations report loss.
+    pub fn destroy_device(&self) {
+        self.renderer.lost.store(true, Ordering::Release);
+        self.renderer.device.destroy();
+    }
+
     /// Unpadded atlas bytes queued by the most recent successful frame.
     pub fn last_image_upload_bytes(&self) -> u64 {
         self.renderer.uploaded
@@ -272,7 +286,10 @@ impl AtlasPolicy {
     }
 }
 
+type WakeHook = std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>;
+
 struct Renderer {
+    wake: Arc<WakeHook>,
     policy: AtlasPolicy,
     device: Device,
     queue: Queue,
@@ -298,7 +315,14 @@ impl Renderer {
         }
         let lost = Arc::new(AtomicBool::new(false));
         let flag = lost.clone();
-        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
+        let wake = Arc::new(WakeHook::new());
+        let notify = wake.clone();
+        device.set_device_lost_callback(move |_, _| {
+            flag.store(true, Ordering::Release);
+            if let Some(wake) = notify.get() {
+                wake();
+            }
+        });
         let flag = lost.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
             eprintln!("Nativyra GPU error: {e}");
@@ -324,6 +348,7 @@ impl Renderer {
             queue,
             pipeline,
             lost,
+            wake,
             instances: Vec::new(),
             buffer: None,
             policy: AtlasPolicy::default(),

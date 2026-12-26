@@ -84,3 +84,5 @@ Desktop font enumeration overlaps window and backend startup. See docs/benchmark
 After immediate atlas shrink and regrowth, two consecutive oversized frames are required to shrink again. Alternating 1024×1024 and 512×6 requests produced two resize decisions in 40 frames. If rendering stops after one small frame, the larger allocation may persist until redraw or teardown. Uploads still depend on placement. Windows passed 30 automatic tests and explicit DX12 and Vulkan readbacks. Remaining GPU work includes driver allocation traces, long idle, suspend and loss recovery.
 
 Windows DX12 atlas soak passed 4,768 cycles in 121.6 s. Vulkan lacks wgpu allocator reports. A diagnostic run showed private bytes falling from 466 MB to 240 MB, so Windows monitoring compares sustained growth against warmup peaks. Full hour runs pending.
+
+Windows hardware recovery and pixel readback passed on DX12 and Vulkan. Explicit device destruction repeated three times per API, followed by offline recreation in software and hardware. Physical sleep, driver resets, and non-Windows hardware remain unverified. Native power notifications require Rust 1.98 or newer.

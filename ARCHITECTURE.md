@@ -37,3 +37,9 @@ Use a process-wide checked u64 generation as the control and AccessKit key. Stor
 ## ADR 005 · UI state and foreign ownership
 
 Keep a reverse index of text signal subscribers. Validate a whole batch before propagation and merge damage across subscribers. Editing keeps preedit outside committed state. Recycled rows get new identities and detach from previous signals before reuse. The UI ABI uses an owner-thread registry and separate opaque context and control IDs. Copy borrowed UTF-8 inputs into Rust and copy completed CPU frames to caller storage. This keeps allocator ownership local and avoids retaining language-runtime callbacks. See ABI.md for limits.
+
+### Desktop GPU recovery
+
+The loss callback holds a weak window reference and requests a redraw. The host drops the old swapchain before retrying the same scene on one new device. A second failure forces a full software repaint. CPU mode is sticky until resume, which honors the original backend preference. Windows and macOS use rightkit-power notifications in addition to winit lifecycle events. Other hosts rely on winit and presentation failures. A power resume keeps the UI and window, clears transient input and defers recreation until a drawable viewport exists.
+
+On Windows run `cargo test -p nativyra --lib hardware_recovery -- --ignored` with WGPU_BACKEND set to dx12 and vulkan separately. For manual qualification suspend with an edited Lines search field, wake, verify a redraw without input, preserved search and working keyboard input. Repeat minimized, restore and resize, then repeat with software forced.

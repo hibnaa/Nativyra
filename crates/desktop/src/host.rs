@@ -13,6 +13,8 @@ use winit::{
 enum Event {
     Access(AccessKitEvent),
     Wake(Id),
+    #[cfg(any(windows, target_os = "macos"))]
+    Power,
 }
 impl From<AccessKitEvent> for Event {
     fn from(value: AccessKitEvent) -> Self {
@@ -23,6 +25,9 @@ impl From<AccessKitEvent> for Event {
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Cpu = softbuffer::Surface<Arc<Window>, Arc<Window>>;
 enum Backend {
+    Offline {
+        software: bool,
+    },
     #[cfg(feature = "gpu")]
     Hardware(Box<nativyra_render::gpu::Gpu>),
     Software(Cpu),
@@ -33,7 +38,15 @@ impl Backend {
         #[cfg(feature = "gpu")]
         if !software {
             match nativyra_render::gpu::Gpu::desktop(window.clone()) {
-                Ok(gpu) => return Ok(Self::Hardware(Box::new(gpu))),
+                Ok(gpu) => {
+                    let window = Arc::downgrade(window);
+                    gpu.on_device_lost(move || {
+                        if let Some(window) = window.upgrade() {
+                            window.request_redraw();
+                        }
+                    });
+                    return Ok(Self::Hardware(Box::new(gpu)));
+                }
                 Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
             }
         }
@@ -46,33 +59,48 @@ impl Backend {
         )?))
     }
     fn present(&mut self, window: &Arc<Window>, scene: &Scene, damage: Option<Rect>) -> Result<()> {
-        window.pre_present_notify();
-        match self {
-            #[cfg(feature = "gpu")]
-            Self::Hardware(gpu) => {
-                if let Err(e) = gpu.present(scene) {
-                    eprintln!("GPU presentation failed, switching to CPU: {e}");
-                    *self = Self::new(window, true)?;
-                    return self.present(window, scene, None);
+        let mut damage = damage;
+        #[cfg(feature = "gpu")]
+        let mut retried = false;
+        loop {
+            match self {
+                Self::Offline { software } => {
+                    *self = Self::new(window, *software)?;
+                    damage = None;
+                }
+                #[cfg(feature = "gpu")]
+                Self::Hardware(gpu) => {
+                    window.pre_present_notify();
+                    match gpu.present(scene) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            let next = if retried { "CPU" } else { "a fresh device" };
+                            eprintln!("GPU presentation failed, trying {next}: {e}");
+                            // Drop the swapchain before attaching another to this window.
+                            *self = Self::Offline { software: retried };
+                            retried = true;
+                        }
+                    }
+                }
+                Self::Software(surface) => {
+                    let (w, h) = scene.size();
+                    surface.resize(
+                        NonZeroU32::new(w).ok_or("empty width")?,
+                        NonZeroU32::new(h).ok_or("empty height")?,
+                    )?;
+                    let mut buffer = surface.buffer_mut()?;
+                    let region = if buffer.age() == 1 {
+                        damage.unwrap_or(scene.bounds())
+                    } else {
+                        scene.bounds()
+                    };
+                    scene.paint(&mut buffer, region)?;
+                    window.pre_present_notify();
+                    buffer.present()?;
+                    return Ok(());
                 }
             }
-            Self::Software(surface) => {
-                let (w, h) = scene.size();
-                surface.resize(
-                    NonZeroU32::new(w).ok_or("empty width")?,
-                    NonZeroU32::new(h).ok_or("empty height")?,
-                )?;
-                let mut buffer = surface.buffer_mut()?;
-                let region = if buffer.age() == 1 {
-                    damage.unwrap_or(scene.bounds())
-                } else {
-                    scene.bounds()
-                };
-                scene.paint(&mut buffer, region)?;
-                buffer.present()?;
-            }
         }
-        Ok(())
     }
 }
 struct Native {
@@ -82,6 +110,8 @@ struct Native {
 }
 struct Host<A> {
     native: Option<Native>,
+    #[cfg(any(windows, target_os = "macos"))]
+    power: rightkit_power::Power,
     proxy: EventLoopProxy<Event>,
     frames: Frames,
     modifiers: winit::keyboard::ModifiersState,
@@ -223,6 +253,18 @@ impl<A: Application> Host<A> {
         }
         true
     }
+    fn resume_surface(&mut self) {
+        if let Some(n) = &mut self.native {
+            n.backend = Backend::Offline {
+                software: self.options.software,
+            };
+            self.pointer = None;
+            self.modifiers = Default::default();
+            self.ui.input(Input::Cancel);
+            n.window.request_redraw();
+            self.resize();
+        }
+    }
     fn draw(&mut self) -> Result<()> {
         let (Some(v), Some(n)) = (self.frames.begin(), self.native.as_mut()) else {
             return Ok(());
@@ -249,9 +291,9 @@ impl<A: Application> Host<A> {
 
 impl<A: Application> ApplicationHandler<Event> for Host<A> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.native.is_none()
-            && let Err(e) = self.open(events)
-        {
+        if self.native.is_some() {
+            self.resume_surface();
+        } else if let Err(e) = self.open(events) {
             self.error = Some(e);
             events.exit()
         }
@@ -265,6 +307,18 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
     }
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
         let event = match event {
+            #[cfg(any(windows, target_os = "macos"))]
+            Event::Power => {
+                use rightkit_power::Event as PowerEvent;
+                for event in self.power.events() {
+                    match event {
+                        PowerEvent::Suspending(ack) | PowerEvent::EndingSession(ack) => ack.done(),
+                        PowerEvent::Resumed => self.resume_surface(),
+                        _ => {}
+                    }
+                }
+                return;
+            }
             Event::Access(event) => event,
             Event::Wake(id) => {
                 if self.ui.resolve(id.raw()).is_some() && self.app.wake(&mut self.ui, id) {
@@ -436,6 +490,13 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         native: None,
+        #[cfg(any(windows, target_os = "macos"))]
+        power: {
+            let proxy = events.create_proxy();
+            rightkit_power::Power::spawn(move || {
+                let _ = proxy.send_event(Event::Power);
+            })
+        },
         proxy: events.create_proxy(),
         frames: Frames::default(),
         modifiers: Default::default(),
@@ -491,6 +552,40 @@ fn clipboard_action(ui: &mut Ui, clipboard: &mut impl Clipboard, action: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(windows, feature = "gpu"))]
+    #[test]
+    #[ignore = "requires a Windows desktop and hardware GPU"]
+    fn hardware_recovery() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let events = EventLoop::builder().with_any_thread(true).build().unwrap();
+        #[allow(deprecated)]
+        let window = Arc::new(
+            events
+                .create_window(
+                    Window::default_attributes()
+                        .with_visible(false)
+                        .with_inner_size(LogicalSize::new(128, 128)),
+                )
+                .unwrap(),
+        );
+        let scene = Scene::new(128, 128, 0x123456);
+        let mut backend = Backend::new(&window, false).unwrap();
+        backend.present(&window, &scene, None).unwrap();
+        for _ in 0..3 {
+            let Backend::Hardware(gpu) = &backend else {
+                panic!("unexpected CPU fallback")
+            };
+            gpu.destroy_device();
+            backend.present(&window, &scene, None).unwrap();
+            assert!(matches!(backend, Backend::Hardware(_)));
+        }
+        for software in [true, false] {
+            backend = Backend::Offline { software };
+            backend.present(&window, &scene, None).unwrap();
+            assert_eq!(matches!(backend, Backend::Software(_)), software);
+        }
+    }
+
     #[test]
     fn cut_requires_successful_copy() {
         struct Local(Option<String>);

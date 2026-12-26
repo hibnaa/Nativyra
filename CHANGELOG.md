@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-dev.1
 
+- Retry GPU presentation once on a fresh device, rebuild surfaces on resume and add opt-in hardware recovery and memory tests.
 - Overlapped desktop font discovery with window creation and added separate first-presentation timing and GPU memory checkpoints.
 - Reduced GPU atlas reallocations when large and small scenes alternate.
 

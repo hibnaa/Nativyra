@@ -24,3 +24,6 @@ gpu = ["nativyra-render/gpu"]
 
 [dev-dependencies]
 rust_decimal = { version = "1.43", default-features = false }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rightkit-power = "0.2"

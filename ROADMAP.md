@@ -17,4 +17,4 @@ Each milestone requires a build, lint, targeted regression tests, a support reco
 
 ## Checkpoint after the desktop foundation
 
-The first GPU memory study, dynamic controls, wrapping layout, transactional text values, fixed-height recycling, single-line input and host-driven UI clients are implemented. See [project memory](PROJECT_MEMORY.md#current-handoff) for remaining work. Native composition, accessible editing, device loss, full foreign presentation, additional language ports and the remaining platform and release gates above are still open.
+The first GPU memory study, dynamic controls, wrapping layout, transactional text values, fixed-height recycling, single-line input and host-driven UI clients are implemented. See [project memory](PROJECT_MEMORY.md#current-handoff) for remaining work. Native composition, accessible editing, driver-reset and physical sleep qualification, full foreign presentation, additional language ports and the remaining platform and release gates above are still open.
