@@ -86,3 +86,5 @@ After immediate atlas shrink and regrowth, two consecutive oversized frames are 
 Windows DX12 atlas soak passed 4,768 cycles in 121.6 s. Vulkan lacks wgpu allocator reports. A diagnostic run showed private bytes falling from 466 MB to 240 MB, so Windows monitoring compares sustained growth against warmup peaks. Full hour runs pending.
 
 Windows hardware recovery and pixel readback passed on DX12 and Vulkan. Explicit device destruction repeated three times per API, followed by offline recreation in software and hardware. Physical sleep, driver resets, and non-Windows hardware remain unverified. Native power notifications require Rust 1.98 or newer.
+
+Paced Windows memory checks passed for Vulkan (180 s) and DX12 (90 s). NV_SOAK_BURST=1 preserves the failing 48-frame Vulkan case. See docs/benchmarks/windows-gpu.md for values and limitations. Trace outstanding staging allocations before claiming stability.

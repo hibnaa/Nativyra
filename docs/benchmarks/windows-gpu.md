@@ -90,3 +90,16 @@ Windows x64 RTX 4060 release calculator, 10 pairs of fresh launches per mode, al
 Window creation consistently finished earlier. First presentation varied substantially. An earlier unpaired seven-run comparison gave 422.6 → 553.5 ms on DX12, 536.9 → 668.1 ms on Vulkan and 528.3 → 528.6 ms on Auto. Avoid assuming a guaranteed first-frame gain. First text use still waits for unfinished discovery.
 
 One separate paused baseline run per mode showed GPU committed memory (MiB) at pipeline / surface / acquire / submit / present of 80.61 / 83.43 / 83.43 / 87.02 / 87.02 for DX12 and 35.68 / 77.96 / 77.96 / 77.96 / 80.49 for Vulkan. The largest Vulkan increase coincided with surface configuration. These counters cannot isolate swapchain resources from other driver costs.
+
+### Device recovery and atlas churn on Windows
+
+The Windows hardware recovery test destroyed and replaced three devices per backend on one hidden window. DX12 and Vulkan both presented again and passed the separate offscreen CPU pixel comparison. Recreating the backend from offline state honored both CPU and GPU selections. No driver reset or physical sleep was induced.
+
+| Backend | Submission group | Duration | Result |
+| --- | ---: | ---: | --- |
+| DX12 | 48 | 121.6 s | 4,768 cycles passed allocator checks |
+| Vulkan | 48 | 180 s | Failed private memory budget at samples 170, 175 and 180 s |
+| Vulkan | 3 | 180.45 s | Passed, last five private samples 136–138 MB and committed 69.5 MB |
+| DX12 | 3 | 90.79 s | Passed allocator and Windows limits |
+
+The 48-frame Vulkan run rose from a warmup private peak of 113.4 MB to 343–405 MB in the final three samples. A separate diagnostic run fell from 466 MB to 240 MB. Neither establishes a leak or rules one out. Offscreen submission lacks presentation throttling. Investigate staging and driver allocations with traces before qualifying burst workloads. The short runs included other build activity and partial overlap between paced backends. Repeat in isolation for an hour per configuration before release.
