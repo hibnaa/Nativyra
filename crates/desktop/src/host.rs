@@ -90,7 +90,7 @@ struct Host<A> {
     pointer: Option<(f32, f32)>,
     app: A,
     ui: Ui,
-    text: Text,
+    text: std::cell::LazyCell<Text, Box<dyn FnOnce() -> Text>>,
     options: WindowOptions,
     error: Option<Box<dyn Error>>,
 }
@@ -236,7 +236,9 @@ impl<A: Application> Host<A> {
             n.window
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
-        let scene = self.ui.scene(v, &mut self.text);
+        let scene = self
+            .ui
+            .scene(v, std::cell::LazyCell::force_mut(&mut self.text));
         n.backend
             .present(&n.window, &scene, self.ui.take_damage(v))?;
         n.adapter
@@ -322,7 +324,12 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                     self.pointer = Some((x, y));
                     let mut response = self.ui.input(Input::Move(x, y));
                     if self.ui.dragging_text() {
-                        self.ui.caret_at(&mut self.text, v, x, true);
+                        self.ui.caret_at(
+                            std::cell::LazyCell::force_mut(&mut self.text),
+                            v,
+                            x,
+                            true,
+                        );
                         response.changed = true;
                     }
                     if response.changed {
@@ -363,8 +370,12 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                     if self.ui.editing().is_some()
                         && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
                     {
-                        self.ui
-                            .caret_at(&mut self.text, v, x, self.modifiers.shift_key());
+                        self.ui.caret_at(
+                            std::cell::LazyCell::force_mut(&mut self.text),
+                            v,
+                            x,
+                            self.modifiers.shift_key(),
+                        );
                         response.changed = true;
                     }
                     self.dispatch(response)
@@ -417,6 +428,10 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
 
 /// Run a single desktop window on the process main thread.
 pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> {
+    // Overlap system font enumeration with window and device creation.
+    let fonts = std::thread::Builder::new()
+        .name("nativyra-fonts".into())
+        .spawn(Text::default);
     let events = EventLoop::<Event>::with_user_event().build()?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
@@ -429,7 +444,12 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         pointer: None,
         app,
         ui,
-        text: Text::default(),
+        text: std::cell::LazyCell::new(Box::new(move || match fonts {
+            Ok(worker) => worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => Text::default(),
+        })),
         options,
         error: None,
     };

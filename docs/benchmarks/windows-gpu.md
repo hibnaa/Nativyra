@@ -76,3 +76,17 @@ One uninstrumented release process per mode. Windows UI Automation waited for th
 | auto | 133.95 | 159.50 | 33.23 | 45.70 | 78.99 | 0.0 | 10.0 |
 | vulkan | 133.95 | 160.09 | 33.23 | 45.70 | 78.99 | 0.0 | 10.0 |
 | dx12 | 98.43 | 145.53 | 55.68 | 30.83 | 86.51 | 0.0 | 10.016 |
+
+## Concurrent font discovery
+
+Windows x64 RTX 4060 release calculator, 10 pairs of fresh launches per mode, alternating which build ran first. Baseline e390f94. Times in ms from process launch request, measured using the --time protocol in BENCHMARKS.md. Each column is a median. The final column takes differences within pairs before computing the median.
+
+| Mode | Window before | Window after | Present before | Present after | Paired present delta |
+|---|---:|---:|---:|---:|---:|
+| DX12 | 72.5 | 37.7 | 423.1 | 423.8 | -13.8 |
+| Vulkan | 69.7 | 35.7 | 518.8 | 485.9 | -17.4 |
+| Auto | 84.3 | 38.5 | 538.0 | 494.6 | -29.7 |
+
+Window creation consistently finished earlier. First presentation varied substantially. An earlier unpaired seven-run comparison gave 422.6 → 553.5 ms on DX12, 536.9 → 668.1 ms on Vulkan and 528.3 → 528.6 ms on Auto. Avoid assuming a guaranteed first-frame gain. First text use still waits for unfinished discovery.
+
+One separate paused baseline run per mode showed GPU committed memory (MiB) at pipeline / surface / acquire / submit / present of 80.61 / 83.43 / 83.43 / 87.02 / 87.02 for DX12 and 35.68 / 77.96 / 77.96 / 77.96 / 80.49 for Vulkan. The largest Vulkan increase coincided with surface configuration. These counters cannot isolate swapchain resources from other driver costs.

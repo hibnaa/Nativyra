@@ -79,3 +79,4 @@ The local Windows x64 preview builder includes C, C++, Python, .NET, GPU and CPU
 Final Windows package and measurement checkpoint at 270fc4d. Verified SHA-256, extracted C++, .NET and Python clients, both calculator binaries and Lines. The release applications passed UIA. See docs/benchmarks/windows-gpu.md for native, allocator, resource and idle counters. The ten-second idle observation showed no measurable process CPU time increase in any mode. Long-duration and cross-device checks remain necessary.
 
 Startup probe now separates fresh-process timing from paused WDDM samples. Seven release launches per GPU mode completed on Windows.
+Desktop font enumeration overlaps window and backend startup. See docs/benchmarks/windows-gpu.md for paired startup results and limitations.
