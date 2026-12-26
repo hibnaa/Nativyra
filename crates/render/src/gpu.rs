@@ -540,6 +540,18 @@ mod tests {
     #[test]
     #[ignore = "requires a native hardware GPU"]
     fn hardware_readback() {
+        exercise_gpu(None);
+    }
+
+    #[test]
+    #[ignore = "long-running hardware GPU memory test"]
+    fn hardware_soak() {
+        let seconds = std::env::var("NV_SOAK_SECONDS").map_or(3600, |s| s.parse().unwrap());
+        assert!(seconds > 0);
+        exercise_gpu(Some(std::time::Duration::from_secs(seconds)));
+    }
+
+    fn exercise_gpu(duration: Option<std::time::Duration>) {
         let adapter = select(
             &native_instance(Backends::from_env().unwrap_or_else(Backends::all)).unwrap(),
             None,
@@ -602,6 +614,38 @@ mod tests {
         renderer.draw(&scene, &view).unwrap();
         assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
         assert_eq!(renderer.uploaded, 192);
+        if let Some(duration) = duration {
+            let start = std::time::Instant::now();
+            let mut baseline = None;
+            let mut cycles = 0;
+            loop {
+                for _ in 0..16 {
+                    for frame in [&large, &scene, &scene] {
+                        renderer.draw(frame, &view).unwrap();
+                    }
+                    cycles += 1;
+                }
+                renderer.device.poll(PollType::wait_indefinitely()).unwrap();
+                assert!(!renderer.failed());
+                assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
+                if let Some(report) = renderer.device.generate_allocator_report() {
+                    let live = report.total_allocated_bytes;
+                    let reserved = report.total_reserved_bytes;
+                    let (a, b) = *baseline.get_or_insert((live, reserved));
+                    eprintln!("cycles={cycles} live={live} reserved={reserved}");
+                    assert!(live <= a + 8 * 1024 * 1024 && reserved <= b + 128 * 1024 * 1024);
+                } else {
+                    assert!(
+                        std::env::var_os("NV_EXTERNAL_MONITOR").is_some(),
+                        "backend lacks allocator telemetry, run tests/windows_soak.py"
+                    );
+                }
+                if start.elapsed() >= duration {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
         let device = &renderer.device;
         let buffer = device.create_buffer(&BufferDescriptor {
             label: None,
