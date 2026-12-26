@@ -288,6 +288,13 @@ impl AtlasPolicy {
 
 type WakeHook = std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>;
 
+// Keep placement history with its texture so swaps never skip a required upload.
+struct SpareAtlas {
+    atlas: (Texture, BindGroup),
+    previous: HashMap<usize, Placement>,
+    age: u8,
+}
+
 struct Renderer {
     wake: Arc<WakeHook>,
     policy: AtlasPolicy,
@@ -302,6 +309,7 @@ struct Renderer {
     #[cfg(test)]
     retirement: Option<std::time::Duration>,
     vulkan: bool,
+    spare: Option<SpareAtlas>,
     atlas: Option<(Texture, BindGroup)>,
 }
 
@@ -355,6 +363,7 @@ impl Renderer {
             instances: Vec::new(),
             buffer: None,
             policy: AtlasPolicy::default(),
+            spare: None,
             atlas: None,
             layout: AtlasLayout::default(),
             uploaded: 0,
@@ -415,29 +424,63 @@ impl Renderer {
             ]);
         }
         let height = self.layout.y + self.layout.row;
-        if self
-            .atlas
-            .as_ref()
-            .is_none_or(|(t, _)| self.policy.resize((t.width(), t.height()), width, height))
-        {
-            // Retire large Vulkan atlases only after their last use. Frequent
-            // replacements otherwise leave transient resources in flight.
-            if self.vulkan
-                && self
-                    .atlas
-                    .as_ref()
-                    .is_some_and(|(t, _)| t.width() * t.height() >= 1024 * 1024)
-            {
-                #[cfg(test)]
-                let before = std::time::Instant::now();
-                device
-                    .poll(PollType::wait_indefinitely())
-                    .map_err(|e| e.to_string())?;
-                #[cfg(test)]
-                {
-                    self.retirement = Some(before.elapsed());
+        // A rapid regrowth after reclamation identifies alternating scenes.
+        // Save the small atlas only for Vulkan pairs bounded to 8 + 1 MiB.
+        const LARGE: u32 = 1024 * 1024;
+        let mut retire = false;
+        if let Some(spare) = &mut self.spare {
+            let t = &spare.atlas.0;
+            if (t.width(), t.height()) == (width, height) {
+                std::mem::swap(self.atlas.as_mut().unwrap(), &mut spare.atlas);
+                std::mem::swap(&mut self.layout.previous, &mut spare.previous);
+                spare.age = 0;
+                // Changed content still needs staging space. Bound outstanding
+                // large uploads even when the texture itself can be reused.
+                retire = width * height >= LARGE && self.layout.uploads().next().is_some();
+            } else {
+                spare.age += 1;
+                if spare.age >= 2 {
+                    retire = t.width() * t.height() >= LARGE;
+                    self.spare = None;
                 }
             }
+        }
+        let resize = self
+            .atlas
+            .as_ref()
+            .is_none_or(|(t, _)| self.policy.resize((t.width(), t.height()), width, height));
+        if resize && self.vulkan {
+            if let Some(spare) = self.spare.take() {
+                let t = spare.atlas.0;
+                retire |= t.width() * t.height() >= LARGE;
+            }
+            if let Some((t, _)) = &self.atlas {
+                let pixels = t.width() * t.height();
+                retire |= pixels >= LARGE;
+                if matches!(self.policy, AtlasPolicy::Alternating)
+                    && pixels <= LARGE / 4
+                    && (LARGE..=2 * LARGE).contains(&(width * height))
+                {
+                    self.spare = Some(SpareAtlas {
+                        atlas: self.atlas.take().unwrap(),
+                        previous: std::mem::take(&mut self.layout.previous),
+                        age: 0,
+                    });
+                }
+            }
+        }
+        if retire {
+            #[cfg(test)]
+            let before = std::time::Instant::now();
+            device
+                .poll(PollType::wait_indefinitely())
+                .map_err(|e| e.to_string())?;
+            #[cfg(test)]
+            {
+                self.retirement = Some(before.elapsed());
+            }
+        }
+        if resize {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("image atlas"),
                 size: Extent3d {
@@ -655,14 +698,48 @@ mod tests {
         assert_eq!(renderer.uploaded, 0);
         renderer.draw(&large, &view).unwrap();
         renderer.draw(&scene, &view).unwrap();
-        for _ in 0..4 {
+        for cycle in 0..4 {
+            renderer.retirement = None;
             renderer.draw(&large, &view).unwrap();
+            if renderer.vulkan {
+                assert_eq!(
+                    renderer.uploaded,
+                    if cycle == 0 { 4 * 1024 * 1024 } else { 0 }
+                );
+            }
             renderer.draw(&scene, &view).unwrap();
-            assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 1024);
+            if renderer.vulkan {
+                assert!(renderer.retirement.is_none());
+                assert_eq!(renderer.uploaded, 0);
+                assert!(renderer.spare.is_some());
+            } else {
+                assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 1024);
+            }
         }
         renderer.draw(&scene, &view).unwrap();
         assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
-        assert_eq!(renderer.uploaded, 192);
+        if renderer.vulkan {
+            assert_eq!(renderer.uploaded, 0);
+            renderer.draw(&scene, &view).unwrap();
+            assert!(renderer.spare.is_none());
+            assert!(renderer.retirement.is_some());
+            renderer.draw(&large, &view).unwrap();
+            renderer.draw(&scene, &view).unwrap();
+            let mut changed = Scene::new(64, 32, 0);
+            changed.blit(
+                0.,
+                0.,
+                Arc::new(Image::new(1024, 1024, vec![rgb(1); 1024 * 1024]).unwrap()),
+                changed.bounds(),
+            );
+            renderer.retirement = None;
+            renderer.draw(&changed, &view).unwrap();
+            assert_eq!(renderer.uploaded, 4 * 1024 * 1024);
+            assert!(renderer.retirement.is_some());
+            renderer.draw(&scene, &view).unwrap();
+        } else {
+            assert_eq!(renderer.uploaded, 192);
+        }
         if let Some(duration) = duration {
             let start = std::time::Instant::now();
             let mut baseline = None;
