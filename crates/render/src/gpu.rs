@@ -644,11 +644,19 @@ mod tests {
             let mut baseline = None;
             // Offscreen draws have no swapchain to throttle outstanding uploads.
             let burst = std::env::var_os("NV_SOAK_BURST").is_some();
+            let trace = std::env::var_os("NV_SOAK_TRACE").is_some();
             let mut cycles = 0;
+            let mut peak = (0, 0, 0);
             loop {
                 for _ in 0..16 {
                     for frame in [&large, &scene, &scene] {
                         renderer.draw(frame, &view).unwrap();
+                        if trace {
+                            let c = renderer.device.get_internal_counters().hal;
+                            peak.0 = peak.0.max(c.buffer_memory.read());
+                            peak.1 = peak.1.max(c.texture_memory.read());
+                            peak.2 = peak.2.max(c.memory_allocations.read());
+                        }
                     }
                     if !burst {
                         renderer.device.poll(PollType::wait_indefinitely()).unwrap();
@@ -656,6 +664,17 @@ mod tests {
                     cycles += 1;
                 }
                 renderer.device.poll(PollType::wait_indefinitely()).unwrap();
+                if trace && (cycles == 16 || cycles % 256 == 0) {
+                    let c = renderer.device.get_internal_counters().hal;
+                    eprintln!(
+                        "cycles={cycles} peak={peak:?} drained={:?}",
+                        (
+                            c.buffer_memory.read(),
+                            c.texture_memory.read(),
+                            c.memory_allocations.read()
+                        )
+                    );
+                }
                 assert!(!renderer.failed());
                 assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
                 if let Some(report) = renderer.device.generate_allocator_report() {
