@@ -642,11 +642,16 @@ mod tests {
         if let Some(duration) = duration {
             let start = std::time::Instant::now();
             let mut baseline = None;
+            // Offscreen draws have no swapchain to throttle outstanding uploads.
+            let burst = std::env::var_os("NV_SOAK_BURST").is_some();
             let mut cycles = 0;
             loop {
                 for _ in 0..16 {
                     for frame in [&large, &scene, &scene] {
                         renderer.draw(frame, &view).unwrap();
+                    }
+                    if !burst {
+                        renderer.device.poll(PollType::wait_indefinitely()).unwrap();
                     }
                     cycles += 1;
                 }
