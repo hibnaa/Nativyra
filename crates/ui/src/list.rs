@@ -1,4 +1,4 @@
-use super::{Id, Style, Ui};
+use super::{Id, Kind, Style, Ui};
 use nativyra_core::Rect;
 use nativyra_layout::visible_rows;
 use std::ops::Range;
@@ -12,6 +12,7 @@ pub struct VirtualList {
     first: usize,
     rows: Vec<Id>,
     offset: f64,
+    style: Style,
 }
 
 impl VirtualList {
@@ -26,7 +27,21 @@ impl VirtualList {
             first: 0,
             rows: Vec::new(),
             offset: 0.,
+            style: Style::Normal,
         })
+    }
+    /// Style of rows created from now on. Flat rows are announced as list
+    /// items and skipped by Tab.
+    pub fn with_style(mut self, style: Style) -> Self {
+        self.style = style;
+        self
+    }
+    /// Rows that currently exist, including overscan.
+    pub fn rows(&self) -> impl Iterator<Item = (usize, Id)> + '_ {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (self.first + i, id))
     }
     pub fn group(&self) -> Id {
         self.group
@@ -108,17 +123,23 @@ impl VirtualList {
                 c.name = None;
                 c.live = false;
                 c.enabled = true;
-                c.button = Some(Style::Normal);
+                c.button = Some(self.style);
+                c.pieces.clear();
+                c.kind = None;
                 c.rect = Rect::default();
                 let fresh = Id::fresh();
                 ui.controls.insert(fresh, c);
                 fresh
             } else {
-                let id = ui.button("", Style::Normal);
+                let id = ui.button("", self.style);
+                ui.set_tab_stop(id, self.style != Style::Flat);
                 ui.order.pop();
                 ui.controls.get_mut(&id).unwrap().parent = Some(group);
                 id
             };
+            if self.style == Style::Flat && ui.controls[&id].kind.is_none() {
+                ui.set_kind(id, Kind::Row { selected: false });
+            }
             let y = bounds.y + (index as f64 * self.height - offset) as f32;
             ui.set_bounds(id, Rect::new(bounds.x, y, bounds.w, self.height as f32));
             next.push(id);

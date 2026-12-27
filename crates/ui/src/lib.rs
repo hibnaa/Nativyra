@@ -1,15 +1,21 @@
 //! Retained controls for the desktop driver or an embedding host.
 mod edit;
 mod list;
+mod menu;
+mod paint;
 pub use edit::Edit;
 mod route;
+mod scroll;
 mod state;
 mod style;
 use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
+pub use menu::{Menu, MenuItem};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::{Scene, Text, rgb};
+pub use paint::{Cursor, Ink, Kind, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
+pub use scroll::Scrollbar;
 pub use state::TextSignal;
 pub use style::Tokens;
 
@@ -42,6 +48,8 @@ pub enum Style {
     Normal,
     Secondary,
     Accent,
+    /// No background until hovered, focused or selected.
+    Flat,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub struct Theme {
@@ -105,14 +113,23 @@ struct Control {
     button: Option<Style>,
     enabled: bool,
     live: bool,
+    pieces: Vec<Piece>,
+    kind: Option<Kind>,
+    elide: bool,
+    tab_stop: bool,
+    panel: Option<(Paint, f32)>,
 }
 pub enum Input {
     Move(f32, f32),
     Leave,
     Down,
+    /// Press of the secondary button. Focuses without activating.
+    Secondary,
     Up,
     Cancel,
-    Tab { reverse: bool },
+    Tab {
+        reverse: bool,
+    },
     Activate,
     Focus(Id),
     Click(Id),
@@ -121,6 +138,10 @@ pub enum Input {
 pub struct Response {
     pub changed: bool,
     pub activated: Option<Id>,
+    /// Target of a secondary button press.
+    pub secondary: Option<Id>,
+    /// A button was pressed outside the open modal group.
+    pub outside: bool,
 }
 
 pub struct Ui {
@@ -133,6 +154,11 @@ pub struct Ui {
     hover: Option<Id>,
     pressed: Option<Id>,
     focus: Option<Id>,
+    /// Focus was last moved by keyboard, so show where it is.
+    keyboard: bool,
+    modal: Option<Id>,
+    pointer: Option<(f32, f32)>,
+    copied: Option<String>,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -147,6 +173,10 @@ impl Default for Ui {
             hover: None,
             pressed: None,
             focus: None,
+            keyboard: false,
+            modal: None,
+            pointer: None,
+            copied: None,
             theme: Theme::DARK,
         }
     }
@@ -170,6 +200,11 @@ impl Ui {
                 button: None,
                 enabled: true,
                 live: false,
+                pieces: Vec::new(),
+                kind: None,
+                elide: false,
+                tab_stop: true,
+                panel: None,
             },
         );
         id
@@ -291,6 +326,9 @@ impl Ui {
             self.controls.remove(&child);
         }
         self.order.retain(|child| self.controls.contains_key(child));
+        if self.modal.is_some_and(|m| !self.controls.contains_key(&m)) {
+            self.modal = None;
+        }
         true
     }
     pub fn text(&self, id: Id) -> Option<&str> {
@@ -362,6 +400,7 @@ impl Ui {
             .is_some_and(|c| c.button.is_some() || c.editor.is_some())
             && self.enabled(id)
             && self.clip(id).is_some()
+            && self.reachable(id)
     }
     fn next_focus(&self, reverse: bool) -> Option<Id> {
         let n = self.order.len();
@@ -377,7 +416,7 @@ impl Ui {
                     (start + d) % n
                 }]
             })
-            .find(|&id| self.interactive(id))
+            .find(|&id| self.controls[&id].tab_stop && self.interactive(id))
     }
     pub fn hovered(&self) -> Option<Id> {
         self.hover
@@ -386,18 +425,44 @@ impl Ui {
         let before = (self.focus, self.hover, self.pressed);
         let cancelled = matches!(input, Input::Cancel) && self.edit(Edit::Cancel, false);
         let mut activated = None;
+        let mut secondary = None;
+        let mut outside = false;
+        let shown = self.keyboard;
         match input {
             Input::Move(x, y) => {
-                self.hover = self.order.iter().rev().copied().find(|&id| {
-                    self.controls[&id].rect.contains(x, y)
-                        && self.interactive(id)
-                        && self.clip(id).is_some_and(|r| r.contains(x, y))
-                })
+                self.pointer = Some((x, y));
+                // A panel ends the search without being a target itself.
+                self.hover = self
+                    .order
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&id| {
+                        let c = &self.controls[&id];
+                        c.rect.contains(x, y)
+                            && (c.panel.is_some() || self.interactive(id))
+                            && self.clip(id).is_some_and(|r| r.contains(x, y))
+                    })
+                    .filter(|&id| self.interactive(id))
             }
-            Input::Leave => self.hover = None,
-            Input::Down => {
-                self.pressed = self.hover;
-                self.focus = self.hover
+            Input::Leave => {
+                self.hover = None;
+                self.pointer = None
+            }
+            Input::Down | Input::Secondary => {
+                outside = self.modal.is_some_and(|m| {
+                    let r = self.clip(m).unwrap_or_default();
+                    self.pointer.is_none_or(|(x, y)| !r.contains(x, y))
+                });
+                self.keyboard = false;
+                if !outside {
+                    self.focus = self.hover;
+                }
+                if matches!(input, Input::Down) {
+                    self.pressed = self.hover;
+                } else {
+                    secondary = self.hover;
+                }
             }
             Input::Up => {
                 if self.pressed == self.hover {
@@ -410,6 +475,7 @@ impl Ui {
                 self.pressed = None
             }
             Input::Tab { reverse } => {
+                self.keyboard = true;
                 self.focus = self.next_focus(reverse);
             }
             Input::Activate => activated = self.focus,
@@ -442,8 +508,17 @@ impl Ui {
                 }
             }
         }
+        if shown != self.keyboard
+            && let Some(id) = self.focus
+        {
+            self.mark(id);
+        }
         Response {
-            changed: cancelled || before != (self.focus, self.hover, self.pressed),
+            secondary,
+            outside,
+            changed: cancelled
+                || shown != self.keyboard
+                || before != (self.focus, self.hover, self.pressed),
             activated: activated
                 .filter(|&id| self.interactive(id) && self.controls[&id].button.is_some()),
         }
@@ -483,6 +558,34 @@ impl Ui {
             } else {
                 Role::Label
             });
+            match c.kind {
+                None => {}
+                Some(Kind::Heading) => node.set_role(Role::Heading),
+                Some(Kind::MenuItem) => node.set_role(Role::MenuItem),
+                Some(Kind::Image) => node.set_role(Role::Image),
+                Some(Kind::Tab { selected }) => {
+                    node.set_role(Role::Tab);
+                    node.set_selected(selected);
+                }
+                Some(Kind::Row { selected }) => {
+                    node.set_role(Role::ListItem);
+                    node.set_selected(selected);
+                }
+                Some(Kind::Toggle(on)) => {
+                    node.set_role(Role::CheckBox);
+                    node.set_toggled(on.into());
+                }
+                Some(Kind::Progress(v) | Kind::ScrollBar(v)) => {
+                    node.set_role(if matches!(c.kind, Some(Kind::Progress(_))) {
+                        Role::ProgressIndicator
+                    } else {
+                        Role::ScrollBar
+                    });
+                    node.set_min_numeric_value(0.);
+                    node.set_max_numeric_value(100.);
+                    node.set_numeric_value(v * 100.);
+                }
+            }
             if c.button.is_some() {
                 node.set_label(c.name.as_deref().unwrap_or(&c.text));
                 if self.interactive(key) {
@@ -535,7 +638,7 @@ impl Ui {
         let s = v.scale();
         for &key in &self.order {
             let c = &self.controls[&key];
-            if c.group {
+            if c.group && c.panel.is_none() {
                 continue;
             }
             let Some(clip) = self.clip(key).map(|r| r.scale(s)) else {
@@ -544,6 +647,11 @@ impl Ui {
             let id = Some(key);
             let r = c.rect.scale(s);
             if clip.intersect(scene.bounds()).is_none() {
+                continue;
+            }
+            if let Some((paint, radius)) = c.panel {
+                let color = paint.resolve(&self.theme_for(key).unwrap());
+                scene.fill_clipped(r, radius * s, color, clip);
                 continue;
             }
             if c.editor.is_some() {
@@ -560,15 +668,30 @@ impl Ui {
                         fg = t.on_accent;
                         t.accent
                     }
+                    Style::Flat => t.accent,
                 };
+                let mut bg = rgb(bg);
+                if style == Style::Flat {
+                    bg[3] = match c.kind {
+                        Some(Kind::Tab { selected: true } | Kind::Row { selected: true }) => 60,
+                        _ => 0,
+                    };
+                }
                 let mut rad = t.radius * s;
                 let mut face = r;
-                if self.focus == id {
-                    scene.fill_clipped(r, rad, rgb(t.focus), clip);
+                if self.focus == id && self.keyboard {
+                    let mut ring = rgb(t.focus);
+                    if style == Style::Flat {
+                        // Nothing opaque covers the inside of the ring.
+                        ring[3] = 110;
+                    }
+                    scene.fill_clipped(r, rad, ring, clip);
                     face = r.inset(2. * s);
                     rad -= 2. * s;
                 }
-                scene.fill_clipped(face, rad, rgb(bg), clip);
+                if bg[3] > 0 {
+                    scene.fill_clipped(face, rad, bg, clip);
+                }
                 if self.hover == id {
                     scene.fill_clipped(
                         face,
@@ -584,20 +707,31 @@ impl Ui {
                     );
                 }
             }
+            if !c.pieces.is_empty() {
+                self.draw_pieces(key, text, &mut scene, s, clip);
+                continue;
+            }
             let mut color = rgb(fg);
             if !self.enabled(key) {
                 color[3] = 100
             }
             let size = (c.size * s).min(r.h / 1.4);
-            if let Some(image) = text.fitted_label(&c.text, size, color, r.w) {
+            // Text beside a button's edge needs some distance from it.
+            let pad = if c.button.is_some() && c.align != Align::Center {
+                (10. * s).min(r.w * 0.25)
+            } else {
+                0.
+            };
+            let r = Rect::new(r.x + pad, r.y, r.w - 2. * pad, r.h);
+            let image = if c.elide {
+                text.elided_label(&c.text, size, color, r.w)
+            } else {
+                text.fitted_label(&c.text, size, color, r.w)
+            };
+            if let Some(image) = image {
                 let (w, h) = image.size();
-                let offset = match c.align {
-                    Align::Start => 0.,
-                    Align::Center => 0.5,
-                    Align::End => 1.,
-                };
                 scene.blit(
-                    r.x + (r.w - w as f32) * offset,
+                    r.x + (r.w - w as f32) * c.align.offset(),
                     r.y + (r.h - h as f32) * 0.5,
                     image,
                     clip,

@@ -1,0 +1,381 @@
+//! Theme-aware drawing inside a control, for rows with several columns,
+//! charts and icons. Pieces are clipped to their control and never receive
+//! input. The control's text stays its accessible name.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ink {
+    Background,
+    Foreground,
+    Surface,
+    Secondary,
+    Accent,
+    OnAccent,
+    Focus,
+    Rgb(u32),
+}
+/// A theme color with opacity, resolved when the frame is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint(pub Ink, pub u8);
+impl Paint {
+    pub const TEXT: Self = Self(Ink::Foreground, 255);
+    pub const MUTED: Self = Self(Ink::Foreground, 165);
+    pub const ACCENT: Self = Self(Ink::Accent, 255);
+    pub fn resolve(self, t: &Theme) -> [u8; 4] {
+        let mut c = rgb(match self.0 {
+            Ink::Background => t.background,
+            Ink::Foreground => t.foreground,
+            Ink::Surface => t.surface,
+            Ink::Secondary => t.secondary,
+            Ink::Accent => t.accent,
+            Ink::OnAccent => t.on_accent,
+            Ink::Focus => t.focus,
+            Ink::Rgb(v) => v,
+        });
+        c[3] = self.1;
+        c
+    }
+}
+/// Rectangles are relative to the control's top left corner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Fill {
+        rect: Rect,
+        radius: f32,
+        paint: Paint,
+    },
+    /// One line, shortened with an ellipsis when it does not fit.
+    Text {
+        rect: Rect,
+        text: String,
+        size: f32,
+        paint: Paint,
+        align: Align,
+        /// Byte ranges drawn on a tinted background.
+        marks: Vec<(u32, u32)>,
+    },
+}
+impl Piece {
+    pub fn fill(rect: Rect, radius: f32, paint: Paint) -> Self {
+        Self::Fill {
+            rect,
+            radius,
+            paint,
+        }
+    }
+    pub fn text(rect: Rect, text: impl Into<String>, size: f32, paint: Paint) -> Self {
+        Self::Text {
+            rect,
+            text: text.into(),
+            size,
+            paint,
+            align: Align::Start,
+            marks: Vec::new(),
+        }
+    }
+    pub fn aligned(mut self, to: Align) -> Self {
+        if let Self::Text { align, .. } = &mut self {
+            *align = to;
+        }
+        self
+    }
+    pub fn marked(mut self, ranges: impl Into<Vec<(u32, u32)>>) -> Self {
+        if let Self::Text { marks, .. } = &mut self {
+            *marks = ranges.into();
+        }
+        self
+    }
+}
+
+/// Accessible meaning of a control beyond label, button and text field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Heading,
+    Tab {
+        selected: bool,
+    },
+    Row {
+        selected: bool,
+    },
+    MenuItem,
+    Toggle(bool),
+    /// Fraction from zero to one.
+    Progress(f64),
+    ScrollBar(f64),
+    Image,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    Default,
+    Hand,
+    Text,
+}
+
+impl Ui {
+    /// Replace the drawn content. Returns false when nothing changed.
+    pub fn set_pieces(&mut self, id: Id, pieces: Vec<Piece>) -> bool {
+        let Some(c) = self.controls.get_mut(&id) else {
+            return false;
+        };
+        if c.pieces == pieces {
+            return false;
+        }
+        c.pieces = pieces;
+        self.mark(id);
+        true
+    }
+    pub fn set_kind(&mut self, id: Id, kind: Kind) {
+        if let Some(c) = self.controls.get_mut(&id)
+            && c.kind != Some(kind)
+        {
+            c.kind = Some(kind);
+            self.mark(id);
+        }
+    }
+    /// Text size, placement and whether long text ends in an ellipsis instead
+    /// of being set smaller.
+    pub fn set_font(&mut self, id: Id, size: f32, align: Align, elide: bool) {
+        if let Some(c) = self.controls.get_mut(&id)
+            && (c.size, c.align, c.elide) != (size, align, elide)
+        {
+            (c.size, c.align, c.elide) = (size, align, elide);
+            self.mark(id);
+        }
+    }
+    /// Leave a control out of Tab navigation, for example list rows that are
+    /// reached with arrow keys. Pointer and accessibility focus still work.
+    pub fn set_tab_stop(&mut self, id: Id, stop: bool) {
+        if let Some(c) = self.controls.get_mut(&id) {
+            c.tab_stop = stop
+        }
+    }
+    /// A group with a background that keeps pointer input from reaching
+    /// controls behind it.
+    pub fn panel(&mut self, bounds: Rect, paint: Paint, radius: f32) -> Id {
+        let id = self.group(bounds);
+        self.controls.get_mut(&id).unwrap().panel = Some((paint, radius));
+        self.mark(id);
+        id
+    }
+    /// Restrict all input to one group until it is removed or cleared.
+    pub fn set_modal(&mut self, group: Option<Id>) -> bool {
+        if group.is_some_and(|g| !self.controls.get(&g).is_some_and(|c| c.group)) {
+            return false;
+        }
+        self.modal = group;
+        self.hover = None;
+        self.pressed = None;
+        if let Some(old) = self.focus
+            && !self.interactive(old)
+        {
+            self.mark(old);
+            self.focus = None;
+        }
+        true
+    }
+    pub fn modal(&self) -> Option<Id> {
+        self.modal
+    }
+    pub(super) fn reachable(&self, id: Id) -> bool {
+        self.modal
+            .is_none_or(|m| self.path(id).any(|ancestor| ancestor == m))
+    }
+    /// Last pointer position in logical window coordinates.
+    pub fn pointer(&self) -> Option<(f32, f32)> {
+        self.pointer
+    }
+    /// The control that captured the primary button.
+    pub fn pressed(&self) -> Option<Id> {
+        self.pressed
+    }
+    pub fn bounds(&self, id: Id) -> Option<Rect> {
+        self.controls.get(&id).map(|c| c.rect)
+    }
+    pub fn cursor(&self) -> Cursor {
+        let Some(c) = self.hover.map(|id| &self.controls[&id]) else {
+            return Cursor::Default;
+        };
+        if c.editor.is_some() {
+            Cursor::Text
+        } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_))) {
+            Cursor::Default
+        } else {
+            Cursor::Hand
+        }
+    }
+    /// Ask the host to place text on the clipboard.
+    pub fn copy(&mut self, text: impl Into<String>) {
+        self.copied = Some(text.into());
+    }
+    /// For hosts: the latest clipboard request, delivered once.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    pub(super) fn draw_pieces(
+        &self,
+        key: Id,
+        text: &mut Text,
+        scene: &mut Scene,
+        scale: f32,
+        clip: Rect,
+    ) {
+        let c = &self.controls[&key];
+        let theme = self.theme_for(key).unwrap();
+        let dim = if self.enabled(key) { 255 } else { 100 };
+        let place = |r: Rect| Rect::new(c.rect.x + r.x, c.rect.y + r.y, r.w, r.h).scale(scale);
+        let fade = |mut color: [u8; 4]| {
+            color[3] = (u32::from(color[3]) * dim / 255) as u8;
+            color
+        };
+        for piece in &c.pieces {
+            match piece {
+                Piece::Fill {
+                    rect,
+                    radius,
+                    paint,
+                } => {
+                    let color = fade(paint.resolve(&theme));
+                    scene.fill_clipped(place(*rect), radius * scale, color, clip)
+                }
+                Piece::Text {
+                    rect,
+                    text: line,
+                    size,
+                    paint,
+                    align,
+                    marks,
+                } => {
+                    let r = place(*rect);
+                    let Some(clip) = clip.intersect(r) else {
+                        continue;
+                    };
+                    let size = size * scale;
+                    let mut tint = rgb(theme.accent);
+                    tint[3] = 80;
+                    if !marks.is_empty() {
+                        for (x, w) in text.spans(line, size, marks).iter() {
+                            let mark = Rect::new(r.x + x, r.y, *w, r.h);
+                            scene.fill_clipped(mark, 2. * scale, tint, clip);
+                        }
+                    }
+                    let color = fade(paint.resolve(&theme));
+                    let Some(image) = text.elided_label(line, size, color, r.w) else {
+                        continue;
+                    };
+                    let (w, h) = image.size();
+                    scene.blit(
+                        r.x + (r.w - w as f32) * align.offset(),
+                        r.y + (r.h - h as f32) * 0.5,
+                        image,
+                        clip,
+                    );
+                }
+            }
+        }
+    }
+}
+impl Align {
+    pub(super) fn offset(self) -> f32 {
+        match self {
+            Align::Start => 0.,
+            Align::Center => 0.5,
+            Align::End => 1.,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_follow_theme_clip_and_damage() {
+        let mut u = Ui::default();
+        let v = Viewport::new(100, 40, 1.).unwrap();
+        let id = u.button("Row", Style::Flat);
+        u.set_bounds(id, Rect::new(10., 10., 50., 20.));
+        u.take_damage(v);
+        let fill = |paint| vec![Piece::fill(Rect::new(40., 0., 50., 20.), 0., paint)];
+        assert!(u.set_pieces(id, fill(Paint::ACCENT)));
+        assert!(!u.set_pieces(id, fill(Paint::ACCENT)));
+        assert_eq!(u.take_damage(v), Some(Rect::new(10., 10., 50., 20.)));
+        let mut pixels = vec![0; 4000];
+        let mut text = Text::default();
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            u.theme = theme;
+            let scene = u.scene(v, &mut text);
+            scene.paint(&mut pixels, scene.bounds()).unwrap();
+            assert_eq!(pixels[15 * 100 + 55], theme.accent);
+            assert_eq!(pixels[15 * 100 + 65], theme.background);
+            assert_eq!(pixels[15 * 100 + 20], theme.background);
+        }
+        let tree = u.semantics(v, "");
+        assert_eq!(tree.nodes[0].1.label(), Some("Row"));
+    }
+
+    #[test]
+    fn panels_block_and_modals_capture() {
+        let mut u = Ui::default();
+        let all = Rect::new(0., 0., 100., 100.);
+        let behind = u.button("Behind", Style::Normal);
+        u.set_bounds(behind, all);
+        u.input(Input::Focus(behind));
+        let panel = u.panel(Rect::new(20., 20., 40., 40.), Paint(Ink::Surface, 255), 0.);
+        let item = u.button("Item", Style::Flat);
+        u.set_bounds(item, Rect::new(20., 20., 40., 20.));
+        u.set_parent(item, Some(panel));
+        u.input(Input::Move(30., 50.));
+        assert_eq!(u.hovered(), None);
+        u.input(Input::Move(30., 30.));
+        assert_eq!(u.hovered(), Some(item));
+        u.input(Input::Move(90., 90.));
+        assert_eq!(u.hovered(), Some(behind));
+
+        assert!(u.set_modal(Some(panel)) && !u.set_modal(Some(item)));
+        assert_eq!(u.focused(), None);
+        u.input(Input::Move(90., 90.));
+        assert_eq!(u.hovered(), None);
+        assert!(u.input(Input::Down).outside);
+        assert_eq!(u.input(Input::Click(behind)).activated, None);
+        u.input(Input::Tab { reverse: false });
+        u.input(Input::Tab { reverse: false });
+        assert_eq!(u.focused(), Some(item));
+        u.remove(panel);
+        assert_eq!(u.modal(), None);
+        u.input(Input::Move(30., 30.));
+        assert_eq!(u.input(Input::Secondary).secondary, Some(behind));
+        assert_eq!(u.pressed(), None);
+    }
+
+    #[test]
+    fn kinds_reach_assistive_technology() {
+        let mut u = Ui::default();
+        let bounds = Rect::new(0., 0., 20., 20.);
+        for (kind, role) in [
+            (Kind::Heading, Role::Heading),
+            (Kind::Tab { selected: true }, Role::Tab),
+            (Kind::Row { selected: true }, Role::ListItem),
+            (Kind::MenuItem, Role::MenuItem),
+            (Kind::Toggle(true), Role::CheckBox),
+            (Kind::Progress(0.5), Role::ProgressIndicator),
+            (Kind::ScrollBar(0.5), Role::ScrollBar),
+            (Kind::Image, Role::Image),
+        ] {
+            let id = u.button("x", Style::Flat);
+            u.set_bounds(id, bounds);
+            u.set_kind(id, kind);
+            let tree = u.semantics(Viewport::new(20, 20, 1.).unwrap(), "");
+            let node = &tree.nodes[tree.nodes.len() - 2].1;
+            assert_eq!(node.role(), role);
+            match kind {
+                Kind::Tab { .. } | Kind::Row { .. } => assert_eq!(node.is_selected(), Some(true)),
+                Kind::Toggle(_) => assert_eq!(node.toggled(), Some(accesskit::Toggled::True)),
+                Kind::Progress(_) | Kind::ScrollBar(_) => {
+                    assert_eq!(node.numeric_value(), Some(50.))
+                }
+                _ => {}
+            }
+        }
+    }
+}

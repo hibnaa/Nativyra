@@ -9,13 +9,20 @@ struct Key {
     size: u32,
     color: Rgba,
 }
+/// Line, size bits and byte ranges.
+type SpanKey = (String, u32, Vec<(u32, u32)>);
 pub struct Text {
     fonts: FontSystem,
     glyphs: SwashCache,
     cache: HashMap<Key, Arc<Image>>,
     bytes: usize,
     oversized: HashMap<Key, u32>,
+    family: Option<String>,
+    elided: HashMap<(String, u32, u32), String>,
+    spans: HashMap<SpanKey, Arc<[(f32, f32)]>>,
 }
+/// Entries kept in each cache of derived text.
+const DERIVED: usize = 1024;
 impl Default for Text {
     fn default() -> Self {
         Self {
@@ -24,6 +31,9 @@ impl Default for Text {
             cache: HashMap::new(),
             bytes: 0,
             oversized: HashMap::new(),
+            family: None,
+            elided: HashMap::new(),
+            spans: HashMap::new(),
         }
     }
 }
@@ -41,9 +51,93 @@ impl Text {
         let height = (size * 1.4).ceil();
         let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
         buf.set_wrap(Wrap::None);
-        buf.set_text(line, &Attrs::new(), Shaping::Advanced, None);
+        let attrs = match &self.family {
+            Some(name) => Attrs::new().family(cosmic_text::Family::Name(name)),
+            None => Attrs::new(),
+        };
+        buf.set_text(line, &attrs, Shaping::Advanced, None);
         buf.shape_until_scroll(&mut self.fonts, false);
         Some(buf)
+    }
+    /// Prefer an installed family. Missing glyphs use the usual fallbacks and
+    /// an unknown name has no effect.
+    pub fn set_family(&mut self, name: &str) {
+        self.family = self
+            .fonts
+            .db()
+            .faces()
+            .any(|f| f.families.iter().any(|(n, _)| n == name))
+            .then(|| name.to_owned());
+        self.cache.clear();
+        self.bytes = 0;
+        self.oversized.clear();
+        self.elided.clear();
+        self.spans.clear();
+    }
+    /// Horizontal extents of byte ranges, cached for repeated frames.
+    pub fn spans(&mut self, line: &str, size: f32, ranges: &[(u32, u32)]) -> Arc<[(f32, f32)]> {
+        let key = (line.to_owned(), size.to_bits(), ranges.to_vec());
+        if let Some(found) = self.spans.get(&key) {
+            return found.clone();
+        }
+        let mut out = Vec::new();
+        for &(a, b) in ranges {
+            let range = a as usize..b as usize;
+            if let Some(g) = self.line_geometry(line, size, 0, range, None) {
+                out.extend(g.highlights);
+            }
+        }
+        if self.spans.len() >= DERIVED {
+            self.spans.clear();
+        }
+        let out: Arc<[_]> = out.into();
+        self.spans.insert(key, out.clone());
+        out
+    }
+    /// Keep the size and replace the end with an ellipsis when too wide.
+    pub fn elided_label(
+        &mut self,
+        label: &str,
+        size: f32,
+        color: Rgba,
+        width: f32,
+    ) -> Option<Arc<Image>> {
+        if !width.is_finite() || width < 1. {
+            return None;
+        }
+        let limit = width as u32;
+        if let Ok(image) = self.raster(label, size, color, limit)? {
+            return Some(image);
+        }
+        let key = (label.to_owned(), size.to_bits(), limit);
+        if let Some(short) = self.elided.get(&key) {
+            let short = short.clone();
+            return self.label(&short, size, color);
+        }
+        let dots = self.measure("…", size)?.0;
+        let buf = self.shape(label, size)?;
+        let run = buf.layout_runs().next()?;
+        // Cut before the first cluster that ends beyond the free space. In
+        // right-to-left text this keeps the logical start as well.
+        let mut used = 0.;
+        let mut glyphs: Vec<_> = run.glyphs.iter().map(|g| (g.start, g.end, g.w)).collect();
+        glyphs.sort_by_key(|g| g.0);
+        let mut end = 0;
+        for (start, stop, w) in glyphs {
+            used += w;
+            if used + dots > width - 1. {
+                end = start;
+                break;
+            }
+            end = stop;
+        }
+        let mut short = label[..end].trim_end().to_owned();
+        short.push('…');
+        if self.elided.len() >= DERIVED {
+            self.elided.clear();
+        }
+        self.elided.insert(key, short.clone());
+        self.label(&short, size, color)
     }
     /// Physical line advance and line box height, without rasterizing.
     pub fn measure(&mut self, line: &str, size: f32) -> Option<(f32, f32)> {
@@ -208,6 +302,24 @@ mod tests {
         assert_eq!(t.cached_bytes(), image.pixels.len() * 4);
         let again = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
         assert!(Arc::ptr_eq(&image, &again));
+    }
+    #[test]
+    fn elision_keeps_size_and_fits() {
+        let mut t = Text::default();
+        let long = "C:\\Users\\İpek\\Belgeler\\çok uzun bir dosya adı.txt";
+        let full = t.label(long, 20., rgb(0)).unwrap();
+        for width in [40., 90., 200., 5000.] {
+            let image = t.elided_label(long, 20., rgb(0), width).unwrap();
+            assert_eq!(image.height, full.height);
+            assert!(image.width as f32 <= width, "{} {width}", image.width);
+            let again = t.elided_label(long, 20., rgb(0), width).unwrap();
+            assert!(Arc::ptr_eq(&image, &again));
+        }
+        let marks = t.spans(long, 20., &[(0, 2), (3, 8)]);
+        assert_eq!(marks.len(), 2);
+        assert!(marks[0].0 < marks[1].0 && marks[1].1 > 10.);
+        t.set_family("No such font family");
+        assert!(t.family.is_none());
     }
     #[test]
     fn system_font_and_cache() {
