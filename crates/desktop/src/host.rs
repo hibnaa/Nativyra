@@ -437,7 +437,11 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                             Cursor::Default => CursorIcon::Default,
                         })
                     }
-                    response.changed |= self.drag();
+                    response.changed |= if self.ui.pressed().is_some() {
+                        self.drag()
+                    } else {
+                        self.app.hover(&mut self.ui, x, y)
+                    };
                     self.dispatch(response)
                 }
             }

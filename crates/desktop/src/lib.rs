@@ -3,8 +3,9 @@ pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Activation, Align, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem, Paint, Phase, Piece,
-    Propagation, Response, Scrollbar, Style, TextSignal, Theme, Tokens, Ui, VirtualList,
+    Activation, Align, Column, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem, Paint, Phase,
+    Piece, Propagation, Response, RowContent, Scrollbar, Step, Style, Table, TableEvent,
+    TextSignal, Theme, Tokens, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
@@ -44,6 +45,10 @@ pub trait Application {
     }
     /// Secondary button press on a control. Return true to redraw.
     fn context(&mut self, _ui: &mut Ui, _id: Id) -> bool {
+        false
+    }
+    /// The pointer moved without a button. Return true to redraw.
+    fn hover(&mut self, _ui: &mut Ui, _x: f32, _y: f32) -> bool {
         false
     }
     /// Called on press and on every move while the primary button is held.

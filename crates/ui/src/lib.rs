@@ -8,6 +8,7 @@ mod route;
 mod scroll;
 mod state;
 mod style;
+mod table;
 use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
@@ -18,6 +19,7 @@ pub use route::{Activation, Phase, Propagation};
 pub use scroll::Scrollbar;
 pub use state::TextSignal;
 pub use style::Tokens;
+pub use table::{Column, RowContent, Step, Table, TableEvent};
 
 use std::{
     collections::HashMap,
@@ -118,6 +120,7 @@ struct Control {
     elide: bool,
     tab_stop: bool,
     panel: Option<(Paint, f32)>,
+    placeholder: Option<String>,
 }
 pub enum Input {
     Move(f32, f32),
@@ -205,6 +208,7 @@ impl Ui {
                 elide: false,
                 tab_stop: true,
                 panel: None,
+                placeholder: None,
             },
         );
         id
@@ -456,7 +460,9 @@ impl Ui {
                 });
                 self.keyboard = false;
                 if !outside {
-                    self.focus = self.hover;
+                    // List rows and scroll bars disappear while scrolling,
+                    // which would move the focus to an unrelated control.
+                    self.focus = self.hover.filter(|id| self.controls[id].tab_stop);
                 }
                 if matches!(input, Input::Down) {
                     self.pressed = self.hover;

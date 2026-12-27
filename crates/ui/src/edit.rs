@@ -76,6 +76,13 @@ impl Ui {
         self.controls.get_mut(&id).unwrap().editor = Some(Editor::end(value.len()));
         Some(id)
     }
+    /// Hint shown while the field is empty. Set an accessible name as well.
+    pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
+        if let Some(c) = self.controls.get_mut(&id) {
+            c.placeholder = Some(text.into());
+            self.mark(id);
+        }
+    }
     pub fn hovering_text(&self) -> bool {
         self.hover
             .is_some_and(|id| self.controls[&id].editor.is_some())
@@ -254,6 +261,15 @@ impl Ui {
                     (r.y + r.h - 2., 2.)
                 };
                 scene.fill_clipped(Rect::new(x + left, y, w, h), 0., tint, clip);
+            }
+        }
+        if line.is_empty()
+            && let Some(hint) = &c.placeholder
+        {
+            let color = Paint(Ink::Foreground, 130).resolve(&t);
+            if let Some(image) = text.elided_label(hint, size, color, r.w) {
+                let y = r.y + (r.h - image.size().1 as f32) * 0.5;
+                scene.blit(r.x, y, image, clip);
             }
         }
         let mut fg = rgb(t.foreground);
