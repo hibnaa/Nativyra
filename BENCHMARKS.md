@@ -1,6 +1,26 @@
 # Benchmarks
 
-The newest comparison, before and after the fixes of the technical audit, is in [its status report](docs/audits/full-technical-audit/25-implementation-status.md). The sections below are older.
+The next section is the newest. The sections after it are older.
+
+## Audit and optimization rounds
+
+Windows 11 Pro 26300, Ryzen 5 5600, RTX 4060 (621.47), 1080p at 240 Hz, 2026-12-27. Three states measured in turns on the same machine: 082bcc0 before the technical audit, 9aa89f0 after its fixes and the second optimization round. Medians. Differences below 10% can be noise.
+
+| Measurement | 082bcc0 | 9aa89f0 | Second round |
+|---|---:|---:|---:|
+| First correct content in a GPU window, p50 | 495 ms | 481 ms | 308 ms |
+| Key to screen on Vulkan, p50 / p99 | 4.51 / 4.71 ms | 4.52 / 4.73 ms | 4.50 / 4.71 ms |
+| Scene with 1,600 different labels, p50 | 23.6 ms | 0.266 ms | 0.212 ms |
+| Allocations for that scene | 54,535 | 1,621 | 12 |
+| CPU painting of 1,000 labels, 1080p | 18.0 ms | 2.66 ms | 1.28 ms |
+| Visible idle window, `Auto`: wakeups per second | 245.5 | 227.7 | 227.9 |
+| Visible idle window, `Auto`: private memory | 151.6 MiB | 136.6 MiB | 136.9 MiB |
+| Minimized window: private memory | 151.1 MiB | 137.8 MiB | 46.3 MiB |
+| Minimized window: video memory | 32.4 MiB | 23.1 MiB | 0 |
+
+A visible idle window with `Renderer::Adaptive` had 4.8 MiB private memory and 0.1 wakeups per second. The second round made two things slower: scrolling a virtual list by one row takes 1.8–2.1 instead of 1.5–1.6 µs, and building a tree of 1,000 to 10,000 controls takes 10–13% longer.
+
+Measure again with `python tools/bench/run.py`. The full reports with raw data were removed from the tree and remain in the history: `git show 049f5a6:docs/audits/optimization-round-2/README.md`.
 
 ## Headless baseline
 

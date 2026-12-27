@@ -21,8 +21,15 @@ The first GPU memory study, dynamic controls, wrapping layout, transactional tex
 
 ## Checkpoint after the technical audit
 
-Layout tree, form controls, pop-ups, multi-line editing, several windows, dialogs, motion, widget calls in the C interface and automated GPU tests are done. Open are native qualification on AMD, Intel, macOS and Wayland desktops, screen readers, physical sleep and touch, signing and installers, developer tools, further languages and a benchmark gate with thresholds. The [status report](docs/audits/full-technical-audit/25-implementation-status.md) lists every finding.
+Layout tree, form controls, pop-ups, multi-line editing, several windows, dialogs, motion, widget calls in the C interface and automated GPU tests are done. Open are native qualification on AMD, Intel, macOS and Wayland desktops, screen readers, physical sleep and touch, signing and installers, developer tools, further languages and a benchmark gate with thresholds.
 
 ## Checkpoint after the second optimization round
 
-Data grid, inspector, templates, a benchmark gate for allocations, visual baselines and release of the GPU while a window is hidden are done. Next are results from AMD and Intel hardware, the decision whether `Renderer::Adaptive` becomes the default, tables in the C interface, and coverage-guided fuzzing. See the [remaining problems](docs/audits/optimization-round-2/25-remaining-problems.md) and [next steps](docs/audits/optimization-round-2/26-future-roadmap.md).
+Data grid, inspector, templates, a benchmark gate for allocations, visual baselines and release of the GPU while a window is hidden are done. Next are results from AMD and Intel hardware, the decision whether `Renderer::Adaptive` becomes the default, tables in the C interface, and coverage-guided fuzzing. Smaller open items:
+
+- The first frame with 1,500 new labels takes 33 ms because text is shaped on one thread. Try several threads and keep the change only below 15 ms without more allocations.
+- Shadows are cut at the bounds of the parent.
+- Columns of a table cannot be moved by dragging.
+- 46 to 120 MiB of private memory remain after the GPU is released, because driver libraries stay loaded.
+- The GPU is given back, and windows appear before the driver is loaded, only on Windows.
+- Measure the cost per key in a text area with one MiB. Repeat runs of several hours.

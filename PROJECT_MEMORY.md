@@ -97,7 +97,7 @@ Controls for data-heavy applications were added for the Diskara file search and 
 
 ## Technical audit (2026-12-27)
 
-The current state. Older sections above are history, and several gaps they name are closed. docs/audits/full-technical-audit/25-implementation-status.md lists all 58 findings with what is left: 44 fixed, 12 partly, 2 not done with a reason.
+The current state. Older sections above are history, and several gaps they name are closed. Of 58 findings 44 were fixed, 12 partly, and 2 not done with a reason. ROADMAP.md and the list below name what is left.
 
 Evidence at c073be0 on Windows with an RTX 4060: 231 automatic tests, 13 GPU tests each on DX12 and Vulkan, 16 native window scenarios and the UI Automation scripts of calculator, lines, gallery and forms. CI passed on Windows and Linux (x64 and ARM64) and on macOS at 901eb02.
 
@@ -106,7 +106,6 @@ Worth knowing:
 - GPU tests hold a process-wide lock. Many instances created in parallel crash the Vulkan loader on Linux and WARP on ARM64, without our code being involved. Applications share one device through Gpu::share.
 - winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 before accesskit does, so third_party/zbus is 5.19.0 with the fix for RUSTSEC-2026-0724 carried back. cargo-deny does not match advisories against local copies: watch zbus releases for further fixes.
 - WSLg's compositor crashes with software presentation on Wayland (PLT-03). Judge Wayland on a real desktop.
-- The probe of the audit harness prints DEFECT only for texts in cells of a few pixels.
 - Partial redraw on the GPU was examined and left out: the swapchain dominates, not drawing.
 
 Next:
@@ -119,7 +118,7 @@ Next:
 
 ## Second optimization round (2026-12-27)
 
-The current state. Reports with all measurements are in docs/audits/optimization-round-2. Three states were measured in turns on one Windows machine with an RTX 4060: 082bcc0, 9aa89f0 and this round.
+The current state. BENCHMARKS.md has the main results. The reports, raw logs and comparison programs of both rounds (docs/audits, 210 files) were removed from the tree afterwards. They remain in the history at 049f5a6. Keep such output out of the repository: put results in BENCHMARKS.md and open work in ROADMAP.md. Three states were measured in turns on one Windows machine with an RTX 4060: 082bcc0, 9aa89f0 and this round.
 
 Evidence: 260 automatic tests, 13 GPU tests each on Vulkan, DX12 and GL, device recovery with 30 changes between GPU and CPU, 16 native window scenarios and two-minute memory checks. CI passed on Windows and Linux (x64 and ARM64) and macOS at 9fb4272.
 

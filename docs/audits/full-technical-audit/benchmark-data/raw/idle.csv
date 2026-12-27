@@ -1,9 +1,0 @@
-case,app,backend,cpu_ms_per_s,wakeups_per_s,gpu_ms_per_s,ws_mib,private_mib,threads,handles,vram_mib,shared_mib,committed_mib
-idle,controls 200,auto,1.1786,235.07,0.0,130.6,152.1,34,623,32.9,47.3,80.2
-idle,controls 200,dx12,0.3779,88.56,0.0,98.5,135.7,23,486,55.5,31.4,86.9
-idle,controls 200,cpu,0.0,0.0,0.0,22.9,4.8,12,237,0.0,0.0,0.0
-minimized,controls 200,auto,1.1586,227.82,0.0,170.3,174.2,34,627,32.9,47.3,80.2
-tick60_visible,tick 60,auto,53.1183,984.0,413.671,144.4,163.1,35,757,32.9,49.7,82.6
-tick60_minimized,tick 60,auto,8.4817,360.98,0.0,129.9,149.6,35,626,32.9,47.3,80.2
-tick60_visible,tick 60,cpu,21.1402,137.71,0.0,29.7,12.3,13,240,0.0,0.0,0.0
-tick60_hidden,tick 60,auto,7.6001,245.25,0.0,115.2,93.9,22,448,14.7,20.9,35.7

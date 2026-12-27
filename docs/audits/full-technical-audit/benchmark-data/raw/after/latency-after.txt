@@ -1,8 +1,0 @@
-probe_read_ms 4.179
-case,backend,n,mean,p50,p95,p99,min,max
-key_to_screen,vulkan,60,4.57,4.56,5.22,6.02,3.61,6.02
-key_to_screen,dx12,60,4.69,4.63,5.22,5.71,3.65,5.71
-key_to_screen,gl,60,4.49,4.55,5.16,5.39,2.95,5.39
-key_to_screen,cpu,60,4.21,4.14,5.01,6.26,3.25,6.26
-dense_labels 600 first press ms then repeats [28.4, 4.1, 4.5, 5.3] vram 51.5 []
-dense_labels 1500 first press ms then repeats [37.5, 8.0, 4.9, 4.3] vram 53.5 []

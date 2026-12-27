@@ -1,7 +1,0 @@
-mode,n,uia,cpu_ms_per_mouse_move,private_mib
-controls,200,0,0.399,7.2
-controls,200,1,0.52,7.8
-controls,2000,0,0.608,8.3
-controls,2000,1,1.942,13.8
-controls,10000,0,1.524,11.8
-controls,10000,1,9.039,35.5

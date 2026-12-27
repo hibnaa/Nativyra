@@ -1,6 +1,0 @@
-cmake_minimum_required(VERSION 3.20)
-project(cmp_qt CXX)
-set(CMAKE_CXX_STANDARD 17)
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
-qt_add_executable(cmp-qt WIN32 main.cpp)
-target_link_libraries(cmp-qt PRIVATE Qt6::Widgets)
