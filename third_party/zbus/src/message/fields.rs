@@ -1,6 +1,6 @@
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error, SeqAccess, Visitor},
+    de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor},
     ser::{SerializeSeq, SerializeStruct},
 };
 use std::{borrow::Cow, num::NonZeroU32};
@@ -104,6 +104,120 @@ impl<'de: 'f, 'f> Deserialize<'de> for Fields<'f> {
     }
 }
 
+/// A `(code, variant)` structure. The value of a field with an unknown code is only skipped.
+struct Field<'f>(Option<(FieldCode, Value<'f>)>);
+
+impl<'de: 'f, 'f> Deserialize<'de> for Field<'f> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_tuple(2, FieldVisitor)
+    }
+}
+
+struct FieldVisitor;
+
+impl<'de> Visitor<'de> for FieldVisitor {
+    type Value = Field<'de>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("D-Bus message header field")
+    }
+
+    fn visit_seq<V>(self, mut visitor: V) -> Result<Field<'de>, V::Error>
+    where
+        V: SeqAccess<'de>,
+    {
+        let code = visitor
+            .next_element::<FieldCode>()?
+            .ok_or_else(|| V::Error::invalid_length(0, &self))?;
+        let field = match code {
+            FieldCode::Invalid => return Err(V::Error::custom("invalid header field code 0")),
+            FieldCode::Unknown => visitor
+                .next_element_seed(Skip(&Signature::Variant))?
+                .map(|()| Field(None)),
+            code => visitor
+                .next_element::<Value<'de>>()?
+                .map(|value| Field(Some((code, value)))),
+        };
+        field.ok_or_else(|| V::Error::invalid_length(1, &self))
+    }
+}
+
+/// Skips a value of the given signature. Unlike with [`IgnoredAny`] alone, the index of a file
+/// descriptor doesn't have to be valid, as nobody asks for the descriptor.
+struct Skip<'s>(&'s Signature);
+
+impl<'de> DeserializeSeed<'de> for Skip<'_> {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match self.0 {
+            #[cfg(unix)]
+            Signature::Fd => deserializer.deserialize_u32(IgnoredAny).map(|_| ()),
+            Signature::Variant
+            | Signature::Array(_)
+            | Signature::Dict { .. }
+            | Signature::Structure(_) => deserializer.deserialize_any(self),
+            _ => deserializer.deserialize_ignored_any(IgnoredAny).map(|_| ()),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Skip<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the value of an unknown D-Bus message header field")
+    }
+
+    fn visit_seq<V>(self, mut visitor: V) -> Result<(), V::Error>
+    where
+        V: SeqAccess<'de>,
+    {
+        match self.0 {
+            Signature::Variant => {
+                let signature = visitor
+                    .next_element::<Signature>()?
+                    .ok_or_else(|| V::Error::invalid_length(0, &self))?;
+                visitor
+                    .next_element_seed(Skip(&signature))?
+                    .ok_or_else(|| V::Error::invalid_length(1, &self))
+            }
+            Signature::Structure(fields) => {
+                for (i, signature) in fields.iter().enumerate() {
+                    visitor
+                        .next_element_seed(Skip(signature))?
+                        .ok_or_else(|| V::Error::invalid_length(i, &self))?;
+                }
+                Ok(())
+            }
+            Signature::Array(child) => {
+                while visitor.next_element_seed(Skip(child.signature()))?.is_some() {}
+                Ok(())
+            }
+            _ => Err(V::Error::custom("not a sequence")),
+        }
+    }
+
+    fn visit_map<V>(self, mut visitor: V) -> Result<(), V::Error>
+    where
+        V: MapAccess<'de>,
+    {
+        let Signature::Dict { key, value } = self.0 else {
+            return Err(V::Error::custom("not a dictionary"));
+        };
+        while visitor.next_key_seed(Skip(key.signature()))?.is_some() {
+            visitor.next_value_seed(Skip(value.signature()))?;
+        }
+        Ok(())
+    }
+}
+
 struct FieldsVisitor;
 
 impl<'de> Visitor<'de> for FieldsVisitor {
@@ -118,8 +232,12 @@ impl<'de> Visitor<'de> for FieldsVisitor {
         V: SeqAccess<'de>,
     {
         let mut fields = Fields::new();
-        while let Some((code, value)) = visitor.next_element::<(FieldCode, Value<'de>)>()? {
+        while let Some(Field(field)) = visitor.next_element::<Field<'de>>()? {
+            let Some((code, value)) = field else {
+                continue;
+            };
             match code {
+                FieldCode::Invalid | FieldCode::Unknown => (),
                 FieldCode::Path => {
                     fields.path = Some(ObjectPath::try_from(value).map_err(V::Error::custom)?)
                 }

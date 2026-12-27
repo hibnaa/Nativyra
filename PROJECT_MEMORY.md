@@ -104,14 +104,14 @@ Evidence at c073be0 on Windows with an RTX 4060: 231 automatic tests, 13 GPU tes
 Worth knowing:
 
 - GPU tests hold a process-wide lock. Many instances created in parallel crash the Vulkan loader on Linux and WARP on ARM64, without our code being involved. Applications share one device through Gpu::share.
-- winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 (RUSTSEC-2026-0724) before accesskit does, so the audit workflow fails until then or until the owner accepts a documented exception.
+- winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 before accesskit does, so third_party/zbus is 5.19.0 with the fix for RUSTSEC-2026-0724 carried back. cargo-deny does not match advisories against local copies: watch zbus releases for further fixes.
 - WSLg's compositor crashes with software presentation on Wayland (PLT-03). Judge Wayland on a real desktop.
 - The probe of the audit harness prints DEFECT only for texts in cells of a few pixels.
 - Partial redraw on the GPU was examined and left out: the swapchain dominates, not drawing.
 
 Next:
 
-1. Decide on the zbus exception, and drop it once accesskit accepts zbus 6.9.
+1. Remove third_party/zbus as soon as accesskit_unix depends on zbus 6.9 or newer. third_party/README.md lists the steps.
 2. Qualify AMD, Intel, macOS and Wayland desktops, screen readers, touch and physical sleep.
 3. Signing, installer and package registries need the owner.
 4. Spans of a text area do not follow edits. Texts over 1500 lines reach assistive technology in part. Tooltips have one line. The older Menu type cannot open submenus.

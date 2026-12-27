@@ -27,6 +27,7 @@
 - Added several windows per application, message boxes, file dialogs, a notification area icon, animation frames, timers and transitions.
 - Applications can answer requests to close a window and to end the session, and save state after a panic.
 - Report system contrast, text size and motion preferences. Support touch, pens and the wheel settings of the system.
+- Linux: another program on D-Bus can no longer end the accessibility connection with an unknown header field (RUSTSEC-2026-0724).
 - Report clipboard failures and missing Linux libraries instead of ignoring them or panicking.
 - `WindowOptions::renderer` chooses between GPU and CPU drawing.
 
