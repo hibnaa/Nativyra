@@ -134,6 +134,8 @@ pub(crate) struct View<'a> {
     touch: Touch,
     clicks: Clicks,
     caret: Caret,
+    /// When to select further while the pointer is held outside a text area.
+    beyond: Option<Instant>,
     /// The window has the keyboard focus.
     active: bool,
     /// Shape of the pointer that the window has.
@@ -174,6 +176,7 @@ impl<'a> View<'a> {
             touch: Touch::default(),
             clicks: Clicks::default(),
             caret: Caret::default(),
+            beyond: None,
             active: false,
             cursor: CursorIcon::Default,
             retry: None,
@@ -472,7 +475,11 @@ impl<'a> View<'a> {
             .ui
             .pressed()
             .is_some_and(|id| self.ui.value(id).is_some());
-        dragged || valued || self.ui.dragging_text()
+        // A finger scrolls longer texts instead of selecting.
+        let line = self.ui.dragging_text()
+            && self.ui.accepts_insertion("")
+            && !self.ui.editing().is_some_and(|id| self.ui.is_text_area(id));
+        dragged || valued || line
     }
     fn release(&mut self) {
         self.end_drag();
@@ -539,12 +546,13 @@ impl<'a> View<'a> {
         changed
     }
     fn editing_key(&mut self, shared: &mut Shared, event: &KeyEvent) -> bool {
-        // An open menu of the field gets the keys.
-        if self.ui.editing().is_none_or(|id| self.ui.is_expanded(id)) {
+        // Nor while a menu is open, which gets the keys.
+        if self.ui.editing().is_none() {
             return false;
         }
         let mac = cfg!(target_os = "macos");
-        let Some(action) = Action::new(&event.logical_key, self.modifiers, mac) else {
+        let lines = self.ui.editing().is_some_and(|id| self.ui.is_text_area(id));
+        let Some(action) = Action::new(&event.logical_key, self.modifiers, mac, lines) else {
             return false;
         };
         match action {
@@ -671,10 +679,32 @@ impl<'a> View<'a> {
         self.ime_target = None;
         self.modifiers = Default::default();
     }
+    /// Selecting goes on in a text area while the pointer rests outside, which
+    /// scrolls it, faster with more distance.
+    fn select_beyond(&mut self, now: Instant, shared: &mut Shared) {
+        const PAUSE: Duration = Duration::from_millis(50);
+        let area = self.ui.pressed().filter(|&id| self.ui.is_text_area(id));
+        let bounds = area.and_then(|id| self.ui.bounds(id));
+        let (Some(r), Some((x, y)), Some(v)) = (bounds, self.pointer, self.frames.viewport())
+        else {
+            self.beyond = None;
+            return;
+        };
+        if !self.ui.dragging_text() || (r.y..r.y + r.h).contains(&y) {
+            self.beyond = None;
+        } else if *self.beyond.get_or_insert(now + PAUSE) <= now {
+            self.beyond = Some(now + PAUSE);
+            let text = LazyCell::force_mut(&mut shared.text);
+            self.ui.caret_at(text, v, x, true);
+            self.changed(true);
+        }
+    }
     /// Let the caret blink while the user can type.
     fn blink(&mut self, now: Instant) {
         let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
-        let shows = if self.active && visible && self.ui.editing().is_some() {
+        // Where nothing can be typed it would only keep the process awake.
+        let typing = self.ui.accepts_insertion("");
+        let shows = if self.active && visible && typing {
             self.caret.shows(now, Blink::system())
         } else {
             self.caret.restart();
@@ -692,7 +722,7 @@ impl<'a> View<'a> {
         }
     }
     /// Deliver timers that elapsed.
-    pub(crate) fn timers(&mut self, now: Instant) {
+    pub(crate) fn timers(&mut self, now: Instant, shared: &mut Shared) {
         loop {
             // The callback may start or cancel timers.
             let due = self.handle.local().schedule.borrow_mut().due(now);
@@ -705,6 +735,7 @@ impl<'a> View<'a> {
             changed,
             ..Default::default()
         });
+        self.select_beyond(now, shared);
         self.blink(now);
     }
     /// Request a frame that is due and return when to look again.
@@ -719,7 +750,7 @@ impl<'a> View<'a> {
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
         let timer = self.handle.local().schedule.borrow().next();
-        let own = [timer, self.caret.next, self.ui.deadline()];
+        let own = [timer, self.caret.next, self.beyond, self.ui.deadline()];
         let next = own.into_iter().flatten().min();
         let Some(at) = frame else { return next };
         if at > now {
@@ -868,6 +899,8 @@ impl<'a> View<'a> {
                 let (x, y) = sideways(scroll, self.modifiers.shift_key());
                 self.scroll(x, y);
             }
+            // A selection goes on outside, where the last position counts.
+            WindowEvent::CursorLeft { .. } if self.ui.dragging_text() => {}
             WindowEvent::CursorLeft { .. } => self.pointer_left(),
             WindowEvent::MouseInput {
                 state,

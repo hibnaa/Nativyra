@@ -235,7 +235,7 @@ impl ApplicationHandler<Message> for Host<'_> {
         let now = Instant::now();
         loop {
             for view in &mut self.views {
-                view.timers(now);
+                view.timers(now, &mut self.shared);
                 view.copy(&mut self.shared);
             }
             if !self.requests(events) {

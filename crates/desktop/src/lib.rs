@@ -11,9 +11,10 @@ pub use nativyra_platform::{
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
     Access, Activation, Added, Align, Builder, Check, Column, Cursor, Direction, Edit,
-    Event as ControlEvent, Id, Ink, Input, Kind, Menu, MenuItem, Overflow, Paint, Phase, Piece,
-    Press, Propagation, Response, RowContent, Scrollbar, Step, Strings, Style, Table, TableEvent,
-    TextSignal, Theme, Tokens, TreeItem, Ui, VirtualList,
+    Event as ControlEvent, Fit, Gradient, Id, Image, Ink, Input, Kind, Look, Menu, MenuItem,
+    Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, RowContent, Scrollbar,
+    Shadow, Span, Step, Strings, Style, Table, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui,
+    VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
