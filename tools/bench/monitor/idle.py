@@ -21,7 +21,8 @@ def measure(exe, seconds, cases=CASES):
             win32gui.SetWindowPos(h[0], 0, len(live) * 450, 30, 440, 500, win32con.SWP_NOACTIVATE)
             if show != 5: win32gui.ShowWindow(h[0], show)
             live.append((name, args, backend, p, h[0]))
-        sleep(3)
+        # A window that is not shown gives the GPU back after five seconds.
+        sleep(8 if any(c[3] != 5 for c in cases[i:i + 4]) else 3)
         a = [(cycles([psutil.Process(l[3].pid)]), switches([psutil.Process(l[3].pid)]), gpu_ms([psutil.Process(l[3].pid)]), now()) for l in live]
         sleep(seconds)
         for l, (c, s, g, t) in zip(live, a):
