@@ -19,6 +19,7 @@ use nativyra_render::{Scene, Text, rgb};
 pub use paint::{Cursor, Ink, Kind, Overflow, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
 pub use scroll::Scrollbar;
+pub use semantics::Access;
 pub use state::TextSignal;
 pub use style::Tokens;
 pub use table::{Column, RowContent, Step, Table, TableEvent};
@@ -29,15 +30,18 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// Process-wide generation, independent of storage and traversal order.
+/// Process-wide generation, independent of storage and traversal order. The
+/// upper 16 bits stay zero. Accessibility nodes inside a control use them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Id(u64);
 impl Id {
     fn fresh() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(
-            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .expect("exhausted control identities"),
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 1 << 48).then_some(n + 1)
+            })
+            .expect("exhausted control identities"),
         )
     }
     pub fn raw(self) -> u64 {
@@ -121,6 +125,8 @@ struct Control {
     placeholder: Option<String>,
     set_size: Option<usize>,
     set_position: Option<usize>,
+    /// Columns of a table row.
+    cells: Option<Box<semantics::Cells>>,
 }
 pub enum Input {
     Move(f32, f32),

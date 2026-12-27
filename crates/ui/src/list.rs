@@ -85,6 +85,10 @@ impl VirtualList {
         }
         let previous = self.first..self.first + self.rows.len();
         ui.set_bounds(self.group, bounds);
+        if self.style == Style::Flat && ui.controls.content(group).kind.is_none() {
+            ui.set_kind(self.group, Kind::List);
+        }
+        ui.set_size_of_set(self.group, count);
         let mut pool = Vec::new();
         let mut next = Vec::with_capacity(range.len());
         for (i, &id) in self.rows.iter().enumerate() {
@@ -122,6 +126,7 @@ impl VirtualList {
                 c.button = Some(self.style);
                 c.pieces.clear();
                 c.kind = None;
+                c.cells = None;
                 slot
             } else {
                 let id = ui.button("", self.style);
@@ -134,6 +139,7 @@ impl VirtualList {
             };
             before = slot;
             let id = ui.id(slot);
+            ui.set_position_in_set(id, index);
             if self.style == Style::Flat && ui.controls.content(slot).kind.is_none() {
                 ui.set_kind(id, Kind::Row { selected: false });
             }
@@ -217,6 +223,26 @@ mod tests {
         assert_eq!(ui.controls.len(), 1);
         ui.remove(list.group());
         assert!(list.show(&mut ui, bounds, 5, 0., label).is_none());
+    }
+    #[test]
+    fn rows_know_their_place_among_all() {
+        let mut ui = Ui::default();
+        let mut list = VirtualList::new(&mut ui, 20., 0)
+            .unwrap()
+            .with_style(Style::Flat);
+        let bounds = Rect::new(0., 0., 100., 100.);
+        list.show(&mut ui, bounds, 900, 0., |_, _| {}).unwrap();
+        list.show(&mut ui, bounds, 900, 2000., |_, _| {}).unwrap();
+        let tree = ui.semantics(Viewport::new(100, 100, 1.).unwrap(), "");
+        let (group, rows) = (&tree.nodes[0].1, &tree.nodes[1..6]);
+        assert_eq!(
+            (group.role(), group.size_of_set()),
+            (accesskit::Role::List, Some(900))
+        );
+        for (i, (_, row)) in rows.iter().enumerate() {
+            assert_eq!(row.role(), accesskit::Role::ListItem);
+            assert_eq!(row.position_in_set(), Some(100 + i));
+        }
     }
     #[test]
     fn recycled_rows_drop_their_content_and_repaint() {

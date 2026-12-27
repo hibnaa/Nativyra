@@ -143,6 +143,19 @@ impl Change {
     }
 }
 
+/// Bytes in each selectable character. AccessKit has one byte for a length,
+/// so graphemes beyond that are listed by code point.
+pub(super) fn characters(s: &str) -> Vec<u8> {
+    let mut lengths = Vec::with_capacity(s.len());
+    for g in s.graphemes(true) {
+        match u8::try_from(g.len()) {
+            Ok(length) => lengths.push(length),
+            Err(_) => lengths.extend(g.chars().map(|c| c.len_utf8() as u8)),
+        }
+    }
+    lengths
+}
+
 fn boundary(s: &str, i: usize) -> usize {
     s.grapheme_indices(true)
         .map(|(offset, _)| offset)
@@ -264,6 +277,24 @@ impl Editor {
             line = MASK.repeat(line.graphemes(true).count());
         }
         (line, caret, range)
+    }
+    /// Anchor and caret in the text of [`shown`](Self::shown).
+    pub fn shown_selection(&self, value: &str) -> (usize, usize) {
+        let place = |i: usize| {
+            if self.masked {
+                value[..i].graphemes(true).count() * MASK.len()
+            } else {
+                i
+            }
+        };
+        (place(self.anchor), place(self.caret))
+    }
+    /// Where word movement stops in the text of [`shown`](Self::shown).
+    pub fn word_starts(&self, shown: &str) -> Vec<usize> {
+        if self.masked {
+            return Vec::new();
+        }
+        word_starts(shown).map(|i| boundary(shown, i)).collect()
     }
     /// Position in the value for one in the displayed text.
     fn undisplay(&self, value: &str, i: usize) -> usize {
@@ -661,6 +692,35 @@ impl Ui {
             }
         }
         self.changed(self.id(slot));
+    }
+    /// Select between two of the displayed [`characters`].
+    pub(super) fn select_characters(&mut self, id: Id, anchor: usize, caret: usize) -> bool {
+        let Some(Control {
+            text,
+            editor: Some(e),
+            ..
+        }) = self.control_mut(id)
+        else {
+            return false;
+        };
+        let shown = e.shown(text);
+        let lengths = characters(&shown);
+        if anchor.max(caret) > lengths.len() {
+            return false;
+        }
+        let place = |n: usize| {
+            let offset: usize = lengths[..n].iter().map(|&l| usize::from(l)).sum();
+            e.undisplay(text, offset)
+        };
+        let selection = (place(anchor), place(caret));
+        if selection == (e.anchor, e.caret) {
+            return false;
+        }
+        e.cancel();
+        e.grain = Grain::Character;
+        (e.anchor, e.caret) = selection;
+        self.changed(id);
+        true
     }
     pub fn input_bounds(&self) -> Option<Rect> {
         self.clip(self.slot(self.editing()?)?)

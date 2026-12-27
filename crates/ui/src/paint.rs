@@ -105,6 +105,18 @@ pub enum Kind {
     MenuCheck(bool),
     /// Line between groups of items.
     Separator,
+    /// Group of rows in a list.
+    List,
+    /// Group of column headers and [`Kind::TableRows`].
+    Table {
+        rows: usize,
+        columns: usize,
+    },
+    TableRows,
+    /// Sorted ascending with false and descending with true.
+    ColumnHeader {
+        sorted: Option<bool>,
+    },
     Toggle(bool),
     /// Fraction from zero to one.
     Progress(f64),
@@ -143,6 +155,10 @@ impl Ui {
             return false;
         }
         c.pieces = pieces;
+        if c.cells.is_some() {
+            // The cells of a table row are read from its pieces.
+            self.changed(id);
+        }
         self.mark(id);
         true
     }

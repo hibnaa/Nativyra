@@ -2,14 +2,42 @@
 //! technology. Changes are tracked apart from pixels, because a name or live
 //! region is invisible and a hover highlight means nothing to a listener.
 use super::*;
-use accesskit::{Action, ActionData, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, ActionData, Live, Node, NodeId, Role, SortDirection, TextPosition, TextSelection,
+    TreeId, TreeInfo, TreeUpdate,
+};
+use std::sync::Arc;
 
 const WINDOW: NodeId = NodeId(0);
+/// Nodes inside a control carry their number above the bits of its Id.
+const PART: u32 = 48;
+/// Characters per text run. AccessKit counts words in them with one byte.
+const RUN: usize = 255;
 
 impl Id {
     pub(super) fn node(self) -> NodeId {
         NodeId(self.0)
     }
+    /// The nth node inside this control.
+    fn part(self, n: usize) -> NodeId {
+        NodeId(self.0 | (n as u64 + 1) << PART)
+    }
+}
+
+/// Columns of a table row for assistive technology.
+pub(super) struct Cells {
+    /// Text areas relative to the row.
+    areas: Arc<[Rect]>,
+    texts: Vec<String>,
+}
+
+/// Outcome of a request from assistive technology.
+#[derive(Default, Debug, PartialEq)]
+pub struct Access {
+    /// Handle it like the response to [`Ui::input`].
+    pub response: Response,
+    /// Text field with a new value.
+    pub edited: Option<Id>,
 }
 
 /// Changes since the last update. Without assistive technology nobody asks
@@ -41,6 +69,35 @@ impl Pending {
         self.all = true;
         self.changed = true;
         self.slots.clear();
+    }
+}
+
+fn physical(r: Rect) -> accesskit::Rect {
+    accesskit::Rect::new(
+        r.x as f64,
+        r.y as f64,
+        (r.x + r.w) as f64,
+        (r.y + r.h) as f64,
+    )
+}
+impl Cells {
+    fn text(&self, column: usize, pieces: &[Piece]) -> String {
+        if let Some(text) = self.texts.get(column).filter(|t| !t.is_empty()) {
+            return text.clone();
+        }
+        let area = self.areas[column];
+        let mut all = String::new();
+        for piece in pieces {
+            if let Piece::Text { rect, text, .. } = piece
+                && (area.x..area.x + area.w).contains(&(rect.x + rect.w * 0.5))
+            {
+                if !all.is_empty() {
+                    all.push(' ');
+                }
+                all.push_str(text);
+            }
+        }
+        all
     }
 }
 
@@ -130,10 +187,11 @@ impl Ui {
             found.sort_unstable_by_key(|f| f.0);
             found.dedup_by_key(|f| f.0);
         }
-        let mut nodes: Vec<_> = found
-            .into_iter()
-            .map(|(slot, clip, state)| self.semantic_node(slot, clip, state, scale))
-            .collect();
+        let (mut nodes, mut parts) = (Vec::with_capacity(found.len()), Vec::new());
+        for (slot, clip, state) in found {
+            nodes.push(self.semantic_node(slot, clip, state, scale, &mut parts));
+        }
+        nodes.append(&mut parts);
         if window {
             nodes.push(self.window_node(title));
         }
@@ -159,12 +217,15 @@ impl Ui {
                 Some(inner)
             });
         let mut nodes = Vec::with_capacity(self.controls.len() + 1);
+        let mut parts = Vec::new();
         let mut at = self.controls.node(ROOT).after;
         while at != ROOT {
             let (clip, state) = states[at as usize].expect("every control is in the tree");
-            nodes.push(self.semantic_node(at, clip, state, v.scale()));
+            nodes.push(self.semantic_node(at, clip, state, v.scale(), &mut parts));
             at = self.controls.node(at).after;
         }
+        // Controls come first, in the shared order.
+        nodes.append(&mut parts);
         nodes.push(self.window_node(title));
         TreeUpdate {
             tree: Some(TreeInfo::new(WINDOW)),
@@ -199,6 +260,7 @@ impl Ui {
         clip: Option<Rect>,
         state: Inherited,
         scale: f32,
+        parts: &mut Vec<(NodeId, Node)>,
     ) -> (NodeId, Node) {
         let entry = self.controls.node(slot);
         let c = self.controls.content(slot);
@@ -222,6 +284,23 @@ impl Ui {
                 node.set_toggled(on.into());
             }
             Some(Kind::Separator) => node.set_role(Role::Splitter),
+            Some(Kind::List) => node.set_role(Role::List),
+            Some(Kind::Table { rows, columns }) => {
+                node.set_role(Role::Table);
+                node.set_row_count(rows);
+                node.set_column_count(columns);
+            }
+            Some(Kind::TableRows) => node.set_role(Role::RowGroup),
+            Some(Kind::ColumnHeader { sorted }) => {
+                node.set_role(Role::ColumnHeader);
+                if let Some(descending) = sorted {
+                    node.set_sort_direction(if descending {
+                        SortDirection::Descending
+                    } else {
+                        SortDirection::Ascending
+                    });
+                }
+            }
             Some(Kind::Image) => node.set_role(Role::Image),
             Some(Kind::Tab { selected }) => {
                 node.set_role(Role::Tab);
@@ -262,12 +341,13 @@ impl Ui {
                     if editor.masked {
                         node.set_role(Role::PasswordInput);
                     }
-                    node.set_value(editor.shown(&c.text));
+                    self.text_runs(entry.id, editor, &c.text, &mut node, parts);
                     if editor.read_only {
                         node.set_read_only();
                     }
                     if interactive {
                         node.add_action(Action::Focus);
+                        node.add_action(Action::SetTextSelection);
                     }
                     if interactive && !editor.read_only {
                         node.add_action(Action::SetValue);
@@ -292,20 +372,157 @@ impl Ui {
         }
         match clip.map(|r| r.scale(scale)).filter(|r| r.valid()) {
             None => node.set_hidden(),
-            Some(r) => node.set_bounds(accesskit::Rect::new(
-                r.x as f64,
-                r.y as f64,
-                (r.x + r.w) as f64,
-                (r.y + r.h) as f64,
-            )),
+            Some(r) => node.set_bounds(physical(r)),
         }
-        if !entry.leaf() {
-            node.set_children(self.child_nodes(slot));
+        for child in self.controls.children(slot) {
+            node.push_child(self.id(child).node());
+        }
+        if let Some(cells) = &c.cells {
+            node.set_role(Role::Row);
+            if let Some(row) = c.set_position {
+                node.set_row_index(row);
+            }
+            for (i, area) in cells.areas.iter().enumerate() {
+                let mut cell = Node::new(Role::Cell);
+                cell.set_label(cells.text(i, &c.pieces));
+                cell.set_column_index(i);
+                if let Some(row) = c.set_position {
+                    cell.set_row_index(row);
+                }
+                let r = Rect::new(entry.rect.x + area.x, entry.rect.y + area.y, area.w, area.h);
+                match clip.and_then(|clip| r.intersect(clip)) {
+                    None => cell.set_hidden(),
+                    Some(r) => cell.set_bounds(physical(r.scale(scale))),
+                }
+                let id = entry.id.part(i);
+                node.push_child(id);
+                parts.push((id, cell));
+            }
         }
         (entry.id.node(), node)
     }
+    /// Describe the value and selection of a text field.
+    fn text_runs(
+        &self,
+        id: Id,
+        editor: &edit::Editor,
+        value: &str,
+        node: &mut Node,
+        parts: &mut Vec<(NodeId, Node)>,
+    ) {
+        let shown = editor.shown(value);
+        let lengths = edit::characters(&shown);
+        let words = editor.word_starts(&shown);
+        // An empty field still needs a run for its caret.
+        let count = lengths.len().div_ceil(RUN).max(1);
+        let (mut start, mut word) = (0, 0);
+        for n in 0..count {
+            let lengths = &lengths[n * RUN..lengths.len().min((n + 1) * RUN)];
+            let end = start + lengths.iter().map(|&l| usize::from(l)).sum::<usize>();
+            let mut run = Node::new(Role::TextRun);
+            run.set_value(&shown[start..end]);
+            let mut starts = Vec::new();
+            for (i, &length) in lengths.iter().enumerate() {
+                if words.get(word) == Some(&start) {
+                    starts.push(i as u8);
+                    word += 1;
+                }
+                start += usize::from(length);
+            }
+            run.set_character_lengths(lengths);
+            run.set_word_starts(starts);
+            if n > 0 {
+                run.set_previous_on_line(id.part(n - 1));
+            }
+            if n + 1 < count {
+                run.set_next_on_line(id.part(n + 1));
+            }
+            node.push_child(id.part(n));
+            parts.push((id.part(n), run));
+        }
+        let (anchor, caret) = editor.shown_selection(value);
+        let position = |offset: usize| {
+            let mut left = offset;
+            let index = lengths.iter().take_while(|&&length| {
+                let inside = left >= usize::from(length);
+                left = left.saturating_sub(length.into());
+                inside
+            });
+            let index = index.count();
+            // The end of a full run, as nothing follows the last one.
+            let run = (index / RUN).min(count - 1);
+            TextPosition {
+                node: id.part(run),
+                character_index: index - run * RUN,
+            }
+        };
+        node.set_text_selection(TextSelection {
+            anchor: position(anchor),
+            focus: position(caret),
+        });
+        node.set_value(shown);
+    }
+    /// Columns of a table row. Empty texts are taken from the row's pieces.
+    pub(super) fn set_cells(&mut self, id: Id, areas: &Arc<[Rect]>, texts: Vec<String>) {
+        let Some(slot) = self.slot(id) else { return };
+        let c = self.controls.content_mut(slot);
+        if c.cells
+            .as_ref()
+            .is_none_or(|old| old.areas != *areas || old.texts != texts)
+        {
+            let areas = areas.clone();
+            c.cells = Some(Box::new(Cells { areas, texts }));
+            self.touch(slot, Stale::Own);
+        }
+    }
+    /// Control that a node belongs to.
+    fn owner(&self, node: NodeId) -> Option<Id> {
+        self.resolve(node.0 & ((1 << PART) - 1))
+    }
+    /// Carry out any request from assistive technology. Covers
+    /// [`access`](Self::access), [`access_value`](Self::access_value) and
+    /// text selection.
+    pub fn perform(&mut self, action: Action, target: NodeId, data: Option<ActionData>) -> Access {
+        match (action, data) {
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => Access {
+                response: Response {
+                    changed: self.select(target, selection),
+                    ..Default::default()
+                },
+                edited: None,
+            },
+            (Action::SetValue, data) => {
+                let edited = self.access_value(target, data);
+                Access {
+                    response: Response {
+                        changed: edited.is_some(),
+                        ..Default::default()
+                    },
+                    edited,
+                }
+            }
+            (action, _) => Access {
+                response: self.access(target, action),
+                edited: None,
+            },
+        }
+    }
+    fn select(&mut self, target: NodeId, selection: TextSelection) -> bool {
+        let Some(id) = self.resolve(target.0).filter(|&id| self.interactive(id)) else {
+            return false;
+        };
+        let index = |p: TextPosition| {
+            let run = (p.node.0 >> PART).checked_sub(1)? as usize;
+            let inside = self.owner(p.node) == Some(id) && p.character_index <= RUN;
+            inside.then_some(run * RUN + p.character_index)
+        };
+        let (Some(anchor), Some(focus)) = (index(selection.anchor), index(selection.focus)) else {
+            return false;
+        };
+        self.select_characters(id, anchor, focus)
+    }
     pub fn access(&mut self, target: NodeId, action: Action) -> Response {
-        let Some(id) = self.resolve(target.0) else {
+        let Some(id) = self.owner(target) else {
             return Response::default();
         };
         match action {
@@ -377,6 +594,80 @@ mod tests {
         assert_eq!(ids(u.semantics_update(v, "B")).len(), 100);
         let zoomed = Viewport::new(100, 100, 2.).unwrap();
         assert_eq!(ids(u.semantics_update(zoomed, "B")).len(), 101);
+    }
+    #[test]
+    fn text_fields_expose_and_accept_a_selection() {
+        let mut u = Ui::default();
+        let v = Viewport::new(100, 100, 1.).unwrap();
+        let id = u.text_input("ab  c\u{301}d 👩‍💻").unwrap();
+        u.set_bounds(id, v.bounds());
+        u.input(Input::Focus(id));
+        u.edit(Edit::Left, true);
+        let tree = u.semantics(v, "");
+        let (field, run) = (&tree.nodes[0].1, &tree.nodes[1]);
+        assert_eq!(field.children(), [run.0]);
+        assert_eq!(run.1.role(), Role::TextRun);
+        assert_eq!(run.1.character_lengths(), [1, 1, 1, 1, 3, 1, 1, 11]);
+        assert_eq!(run.1.word_starts(), [0, 4, 7]);
+        let at = |node, character_index| TextPosition {
+            node,
+            character_index,
+        };
+        let selection = |a, b| TextSelection {
+            anchor: a,
+            focus: b,
+        };
+        assert_eq!(
+            field.text_selection(),
+            Some(&selection(at(run.0, 8), at(run.0, 7)))
+        );
+        let request = |u: &mut Ui, s| {
+            let data = Some(ActionData::SetTextSelection(s));
+            let done = u.perform(Action::SetTextSelection, id.node(), data);
+            assert_eq!(done.edited, None);
+            done.response.changed
+        };
+        assert!(request(&mut u, selection(at(run.0, 6), at(run.0, 4))));
+        assert_eq!(u.selected_text(), Some("c\u{301}d"));
+        assert!(!request(&mut u, selection(at(run.0, 6), at(run.0, 4))));
+        for wrong in [at(run.0, 9), at(id.node(), 0), at(NodeId(9 << PART), 0)] {
+            assert!(!request(&mut u, selection(wrong, wrong)));
+        }
+        let data = Some(ActionData::Value("new".into()));
+        let done = u.perform(Action::SetValue, id.node(), data);
+        assert!(done.edited == Some(id) && done.response.changed);
+
+        // Long values need several runs, and masked ones reveal nothing.
+        u.set_text(id, &"word ".repeat(153));
+        let tree = u.semantics(v, "");
+        let runs = &tree.nodes[1..4];
+        assert_eq!(tree.nodes.len(), 5);
+        assert_eq!(runs[1].1.next_on_line(), Some(runs[2].0));
+        assert_eq!(runs[2].1.previous_on_line(), Some(runs[1].0));
+        let end = at(runs[2].0, 255);
+        assert_eq!(tree.nodes[0].1.text_selection(), Some(&selection(end, end)));
+        assert!(request(
+            &mut u,
+            selection(at(runs[1].0, 0), at(runs[1].0, 4))
+        ));
+        assert_eq!(u.selected_text(), Some("word"));
+        u.set_text(id, "né");
+        u.set_masked(id, true);
+        let tree = u.semantics(v, "");
+        assert_eq!(tree.nodes[1].1.value(), Some("••"));
+        assert!(tree.nodes[1].1.word_starts().is_empty());
+        let end = at(run.0, 2);
+        assert_eq!(tree.nodes[0].1.text_selection(), Some(&selection(end, end)));
+
+        // The consumer behind every platform adapter agrees.
+        u.set_masked(id, false);
+        u.set_text(id, "two words");
+        let mut tree = u.semantics(v, "");
+        tree.focus = id.node();
+        let tree = accesskit_consumer::Tree::new(tree, true);
+        let field = tree.state().focus().unwrap();
+        assert!(field.supports_text_ranges() && field.has_text_selection());
+        assert_eq!(field.document_range().text(), "two words");
     }
     #[test]
     fn unread_changes_stay_bounded() {
