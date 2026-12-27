@@ -9,7 +9,7 @@ use std::{
 };
 
 type Scenario = (&'static str, fn());
-const SCENARIOS: &[Scenario] = &[("close", close), ("session", session)];
+const SCENARIOS: &[Scenario] = &[("close", close), ("session", session), ("pointer", pointer)];
 const CHILD: &str = "NATIVYRA_SCENARIO";
 
 pub fn main() {
@@ -169,4 +169,75 @@ fn session() {
     driver();
     assert_eq!(log.count("session ending"), 2);
     assert_eq!(log.count("close requested"), 0);
+}
+
+/// Records scrolling and activation of a button that fills the window.
+struct Pad {
+    log: Log,
+    button: Id,
+    scrolled: Arc<Mutex<(f64, f64)>>,
+}
+impl Application for Pad {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.button, bounds);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {
+        self.log.add("activate")
+    }
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn scroll(&mut self, _: &mut Ui, pixels: f64) -> bool {
+        self.scrolled.lock().unwrap().1 += pixels;
+        true
+    }
+    fn scroll_horizontal(&mut self, _: &mut Ui, pixels: f64) -> bool {
+        self.scrolled.lock().unwrap().0 += pixels;
+        true
+    }
+}
+
+fn pointer() {
+    let log = Log::default();
+    let scrolled = Arc::new(Mutex::new((0., 0.)));
+    let (seen, distance) = (log.clone(), scrolled.clone());
+    let driver = drive(move || {
+        let window = window("Nativyra pointer");
+        seen.wait("layout");
+        let take = || std::mem::take(&mut *distance.lock().unwrap());
+        let wheel = nativyra_platform::wheel();
+        simulate::send(window, System::Wheel(-2));
+        let (x, y) = take();
+        assert!(x == 0. && (y > 0.) == (wheel.lines > 0), "{x} {y}");
+        simulate::send(window, System::TiltWheel(1));
+        let (x, y) = take();
+        assert!(y == 0. && (x > 0.) == (wheel.characters > 0), "{x} {y}");
+        if simulate::touch(window, &[(100, 100), (101, 101)]) {
+            seen.wait("activate");
+            assert_eq!(take(), (0., 0.), "a tap does not scroll");
+            assert!(simulate::touch(
+                window,
+                &[(100, 150), (100, 140), (100, 120), (100, 90)]
+            ));
+            wait("touch scrolling", || {
+                (distance.lock().unwrap().1 > 30.).then_some(())
+            });
+            assert_eq!(take().0, 0.);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(seen.count("activate"), 1, "no emulated click");
+        } else {
+            println!("touch injection unavailable, skipped");
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let button = ui.button("Pad", Style::Normal);
+    let app = Pad {
+        log,
+        button,
+        scrolled,
+    };
+    run(options("Nativyra pointer"), ui, app).unwrap();
+    driver();
 }

@@ -90,7 +90,7 @@ impl ApplicationHandler<Event> for Host<'_> {
             #[cfg(windows)]
             Event::Notice(id, notice) => {
                 if let Some(i) = self.view(id) {
-                    self.views[i].notice(notice);
+                    self.views[i].notice(&mut self.shared, notice);
                 }
             }
             Event::Access(event) => {

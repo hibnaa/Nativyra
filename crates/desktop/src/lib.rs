@@ -53,6 +53,11 @@ pub trait Application {
     fn scroll(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
         false
     }
+    /// Horizontal scroll in logical pixels, positive towards later columns.
+    /// Comes from tilting wheels, touch and a wheel turned with Shift.
+    fn scroll_horizontal(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
+        false
+    }
     /// Return true when a shortcut changed the view.
     fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool;
     /// Keys not used by a focused text field, with modifiers. The default
@@ -126,7 +131,9 @@ mod clipboard;
 mod host;
 #[cfg(feature = "gpu")]
 mod recovery;
+mod touch;
 mod view;
+mod wheel;
 mod window;
 pub use host::run;
 pub use window::Window;

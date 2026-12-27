@@ -3,7 +3,11 @@
 //! A window is passed as its raw Win32 handle. Win32 rejects stale handles,
 //! so a wrong one makes a call fail without touching memory.
 #[cfg(windows)]
+mod input;
+#[cfg(windows)]
 mod watch;
+#[cfg(windows)]
+pub use input::*;
 #[cfg(windows)]
 pub use watch::*;
 #[cfg(all(windows, feature = "simulate"))]

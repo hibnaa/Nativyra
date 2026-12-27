@@ -5,14 +5,16 @@ use crate::{
     backend::Presenter,
     clipboard::clipboard_action,
     host::{Event, Result, Shared},
+    touch::{Contact, Step, Touch},
+    wheel::{Notch, sideways},
     window::Local,
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{cell::LazyCell, rc::Rc, sync::Arc, time::Instant};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
-    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoopProxy},
     window::{CursorIcon, Window, WindowId},
 };
@@ -43,6 +45,7 @@ pub(crate) struct View<'a> {
     ime_target: Option<Id>,
     dragging: bool,
     pointer: Option<(f32, f32)>,
+    touch: Touch,
     /// When to repeat a frame that could not be shown.
     retry: Option<Instant>,
     app: Box<dyn Application + 'a>,
@@ -60,6 +63,7 @@ impl<'a> View<'a> {
             ime_target: None,
             dragging: false,
             pointer: None,
+            touch: Touch::default(),
             retry: None,
             app,
             ui,
@@ -210,6 +214,85 @@ impl<'a> View<'a> {
         let response = self.ui.input(input);
         self.dispatch(response)
     }
+    fn pointer_moved(&mut self, shared: &mut Shared, x: f32, y: f32) {
+        let (Some(v), Some(n)) = (self.frames.viewport(), &self.native) else {
+            return;
+        };
+        self.pointer = Some((x, y));
+        let mut response = self.ui.input(Input::Move(x, y));
+        if self.ui.dragging_text() {
+            self.ui
+                .caret_at(LazyCell::force_mut(&mut shared.text), v, x, true);
+            response.changed = true;
+        }
+        if response.changed {
+            n.window.set_cursor(match self.ui.cursor() {
+                Cursor::Text => CursorIcon::Text,
+                Cursor::Hand => CursorIcon::Pointer,
+                Cursor::Default => CursorIcon::Default,
+            })
+        }
+        response.changed |= if self.ui.pressed().is_some() {
+            self.drag()
+        } else {
+            self.app.hover(&mut self.ui, x, y)
+        };
+        self.dispatch(response)
+    }
+    /// Returns whether the pressed control follows the pointer.
+    fn press(&mut self, shared: &mut Shared) -> bool {
+        let mut response = self.ui.input(Input::Down);
+        if self.ui.editing().is_some()
+            && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
+        {
+            let text = LazyCell::force_mut(&mut shared.text);
+            self.ui.caret_at(text, v, x, self.modifiers.shift_key());
+            response.changed = true;
+        }
+        let dragged = self.drag();
+        response.changed |= dragged;
+        self.dispatch(response);
+        dragged || self.ui.dragging_text()
+    }
+    fn release(&mut self) {
+        self.end_drag();
+        self.input(Input::Up)
+    }
+    fn pointer_left(&mut self) {
+        self.pointer = None;
+        self.input(Input::Leave)
+    }
+    fn scroll(&mut self, x: f64, y: f64) {
+        let mut changed = false;
+        if y.is_finite() && y != 0. {
+            changed |= self.app.scroll(&mut self.ui, y);
+        }
+        if x.is_finite() && x != 0. {
+            changed |= self.app.scroll_horizontal(&mut self.ui, x);
+        }
+        self.changed(changed);
+    }
+    fn touch(&mut self, shared: &mut Shared, steps: [Option<Step>; 3]) {
+        for step in steps.into_iter().flatten() {
+            match step {
+                Step::Move(x, y) => self.pointer_moved(shared, x, y),
+                Step::Down => {
+                    if self.press(shared) {
+                        self.touch.capture();
+                    }
+                }
+                Step::Up => self.release(),
+                Step::Cancel => {
+                    self.end_drag();
+                    // Rows moving below the finger are not hovered.
+                    self.pointer = None;
+                    self.input(Input::Cancel)
+                }
+                Step::Leave => self.pointer_left(),
+                Step::Scroll(x, y) => self.scroll(x.into(), y.into()),
+            }
+        }
+    }
     fn edit(&mut self, edit: Edit<'_>) {
         let field = self.ui.editing();
         let previous = field.and_then(|id| self.ui.text(id)).map(str::to_owned);
@@ -301,9 +384,7 @@ impl<'a> View<'a> {
             n.window
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
-        let scene = self
-            .ui
-            .scene(v, std::cell::LazyCell::force_mut(&mut shared.text));
+        let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
         let now = Instant::now();
         let delay = n
             .backend
@@ -343,8 +424,12 @@ impl<'a> View<'a> {
         self.changed(changed);
     }
     #[cfg(windows)]
-    pub(crate) fn notice(&mut self, notice: nativyra_platform::Notice) {
+    pub(crate) fn notice(&mut self, shared: &mut Shared, notice: nativyra_platform::Notice) {
         match notice {
+            nativyra_platform::Notice::PointerLost(id) => {
+                let steps = self.touch.cancel(id.into());
+                self.touch(shared, steps)
+            }
             nativyra_platform::Notice::Resumed => self.resume_surface(),
         }
     }
@@ -383,74 +468,65 @@ impl<'a> View<'a> {
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
                 self.pointer = None;
+                self.touch.reset();
                 self.end_drag();
                 self.input(Input::Cancel)
             }
+            // Some systems repeat a contact as mouse input.
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+                if self.touch.active() => {}
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(v) = self.frames.viewport() {
                     let (x, y) = v.logical(position.x as f32, position.y as f32);
-                    self.pointer = Some((x, y));
-                    let mut response = self.ui.input(Input::Move(x, y));
-                    if self.ui.dragging_text() {
-                        self.ui.caret_at(
-                            std::cell::LazyCell::force_mut(&mut shared.text),
-                            v,
-                            x,
-                            true,
-                        );
-                        response.changed = true;
-                    }
-                    if response.changed {
-                        n.window.set_cursor(match self.ui.cursor() {
-                            Cursor::Text => CursorIcon::Text,
-                            Cursor::Hand => CursorIcon::Pointer,
-                            Cursor::Default => CursorIcon::Default,
-                        })
-                    }
-                    response.changed |= if self.ui.pressed().is_some() {
-                        self.drag()
-                    } else {
-                        self.app.hover(&mut self.ui, x, y)
-                    };
-                    self.dispatch(response)
+                    self.pointer_moved(shared, x, y);
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                let contact = match touch.phase {
+                    TouchPhase::Started => Contact::Started,
+                    TouchPhase::Moved => Contact::Moved,
+                    TouchPhase::Ended => Contact::Ended,
+                    TouchPhase::Cancelled => Contact::Cancelled,
+                };
+                #[cfg(windows)]
+                let pen = nativyra_platform::is_pen(touch.id as u32);
+                #[cfg(not(windows))]
+                let pen = false;
+                if let Some(v) = self.frames.viewport() {
+                    let (x, y) = v.logical(touch.location.x as f32, touch.location.y as f32);
+                    let steps = self.touch.event(contact, touch.id, x, y, pen);
+                    self.touch(shared, steps);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -f64::from(y) * 40.,
-                    MouseScrollDelta::PixelDelta(p) => -p.y / n.window.scale_factor(),
+                let scroll = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        let page = self.frames.viewport().map_or((0., 0.), |v| {
+                            let r = v.bounds();
+                            (r.w, r.h)
+                        });
+                        Notch::system(page).scroll(x, y)
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let scale = n.window.scale_factor();
+                        (-p.x / scale, -p.y / scale)
+                    }
                 };
-                if dy.is_finite() && dy != 0. && self.app.scroll(&mut self.ui, dy) {
-                    self.changed(true);
-                }
+                let (x, y) = sideways(scroll, self.modifiers.shift_key());
+                self.scroll(x, y);
             }
-            WindowEvent::CursorLeft { .. } => {
-                self.pointer = None;
-                self.input(Input::Leave)
-            }
+            WindowEvent::CursorLeft { .. } => self.pointer_left(),
             WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
             } => {
                 if state.is_pressed() {
-                    let mut response = self.ui.input(Input::Down);
-                    if self.ui.editing().is_some()
-                        && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
-                    {
-                        self.ui.caret_at(
-                            std::cell::LazyCell::force_mut(&mut shared.text),
-                            v,
-                            x,
-                            self.modifiers.shift_key(),
-                        );
-                        response.changed = true;
-                    }
-                    response.changed |= self.drag();
-                    self.dispatch(response)
+                    self.press(shared);
                 } else {
-                    self.end_drag();
-                    self.input(Input::Up)
+                    self.release()
                 }
             }
             WindowEvent::MouseInput {

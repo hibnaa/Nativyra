@@ -11,7 +11,7 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, WM_CLOSE, WM_ENDSESSION,
-            WM_NCDESTROY, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+            WM_NCDESTROY, WM_POINTERCAPTURECHANGED, WM_POWERBROADCAST, WM_QUERYENDSESSION,
         },
     },
 };
@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 pub enum Notice {
     /// The computer woke up. Graphics surfaces may be stale.
     Resumed,
+    /// The system took over this touch or pen contact. It will not end.
+    PointerLost(u32),
 }
 
 /// A question or announcement about sign-out, restart or shutdown. The system
@@ -145,6 +147,7 @@ unsafe extern "system" fn procedure(
         WM_POWERBROADCAST if wide == PBT_APMRESUMEAUTOMATIC as usize => {
             (state.notify)(Notice::Resumed)
         }
+        WM_POINTERCAPTURECHANGED => (state.notify)(Notice::PointerLost(wide as u32 & 0xffff)),
         WM_QUERYENDSESSION => {
             state.refused.set(false);
             state.asking.set(true);
