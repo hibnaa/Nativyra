@@ -239,7 +239,12 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                     "set_tokens"
                 }
                 (14 | 15, _) => {
-                    let edit = match r.below(6) {
+                    let edit = match r.below(11) {
+                        6 => Edit::Undo,
+                        7 => Edit::Redo,
+                        8 => Edit::BackspaceWord,
+                        9 => Edit::Insert("two words\n"),
+                        10 => Edit::WordLeft,
                         0 => Edit::Insert("x"),
                         1 => Edit::Left,
                         2 => Edit::SelectAll,
@@ -303,11 +308,14 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                     "resize"
                 }
                 (23, _) => {
-                    ui.caret_at(&mut h.text, h.v, r.range(0., 190.), r.flip());
+                    let clicks = r.below(4) as u32;
+                    ui.click_at(&mut h.text, h.v, r.range(0., 190.), clicks, r.flip());
                     "caret_at"
                 }
                 (24, Some(i)) => {
-                    match r.below(4) {
+                    match r.below(6) {
+                        4 => ui.set_masked(i, r.flip()),
+                        5 => ui.set_read_only(i, r.flip()),
                         0 => ui.set_live(i, r.flip()),
                         1 => ui.set_kind(i, r.pick(&[Kind::Heading, Kind::Toggle(true)])),
                         2 => ui.set_placeholder(i, "Hint"),

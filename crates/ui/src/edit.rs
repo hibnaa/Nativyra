@@ -1,8 +1,13 @@
+//! Single-line text fields: selection, composition, history and drawing.
 use super::*;
-use std::ops::Range;
+use std::{borrow::Cow, collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+#[non_exhaustive]
 pub enum Edit<'a> {
+    /// Typed or pasted text. Line breaks and tabs become spaces, other control
+    /// characters and one trailing line break are dropped, and text beyond the
+    /// limit of the field is cut off, see [`Ui::truncated`].
     Insert(&'a str),
     Preedit(&'a str, Option<usize>),
     Backspace,
@@ -13,14 +18,129 @@ pub enum Edit<'a> {
     End,
     SelectAll,
     Cancel,
+    /// To the start of this or the previous word.
+    WordLeft,
+    /// To the start of the next word.
+    WordRight,
+    BackspaceWord,
+    DeleteWord,
+    Undo,
+    Redo,
 }
 
-#[derive(Default, Clone, PartialEq)]
+/// Bytes a field holds unless [`Ui::set_max_len`] changes it. The renderer
+/// does not shape longer lines.
+pub(super) const LIMIT: usize = 4096;
+const MASK: &str = "•";
+
 pub(super) struct Editor {
     anchor: usize,
     caret: usize,
     composition: String,
     ime_cursor: Option<usize>,
+    /// Largest value in bytes.
+    pub limit: usize,
+    pub masked: bool,
+    pub read_only: bool,
+    /// Bytes missing from the last insertion.
+    truncated: usize,
+    history: History,
+    grain: Grain,
+}
+/// What dragging selects, set by the number of clicks before it.
+#[derive(Clone, PartialEq)]
+enum Grain {
+    Character,
+    /// The word that was double-clicked always stays selected.
+    Word(Range<usize>),
+    All,
+}
+
+/// Which changes can join into one step.
+#[derive(Clone, Copy, PartialEq)]
+enum Merge {
+    Never,
+    Typing,
+    Backspace,
+    Delete,
+}
+struct Change {
+    at: usize,
+    removed: String,
+    inserted: String,
+    /// Anchor and caret to return to.
+    before: (usize, usize),
+    merge: Merge,
+}
+/// Undo steps of one field. Setting the value from outside clears them.
+#[derive(Default)]
+struct History {
+    done: VecDeque<Change>,
+    undone: Vec<Change>,
+    bytes: usize,
+    /// The last step still accepts more changes of its kind.
+    open: bool,
+}
+impl History {
+    const STEPS: usize = 100;
+    const BYTES: usize = 64 * 1024;
+    fn push(&mut self, change: Change) {
+        self.undone.clear();
+        self.bytes += change.bytes();
+        let open = std::mem::replace(&mut self.open, change.merge != Merge::Never);
+        let last = self.done.back_mut().filter(|_| open);
+        if !last.is_some_and(|last| last.absorb(&change)) {
+            self.done.push_back(change);
+        }
+        while self.done.len() > Self::STEPS || self.bytes > Self::BYTES {
+            let Some(old) = self.done.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes();
+        }
+        if self.done.is_empty() {
+            self.open = false;
+        }
+    }
+}
+impl Change {
+    fn bytes(&self) -> usize {
+        self.removed.len() + self.inserted.len()
+    }
+    /// Join a directly following change of the same kind.
+    fn absorb(&mut self, next: &Change) -> bool {
+        if self.merge != next.merge {
+            return false;
+        }
+        match self.merge {
+            Merge::Never => return false,
+            Merge::Typing => {
+                let space = |s: &str| s.ends_with(char::is_whitespace);
+                // Each step is a word with the space behind it.
+                if next.at != self.at + self.inserted.len()
+                    || !next.removed.is_empty()
+                    || space(&self.inserted) && !space(&next.inserted)
+                {
+                    return false;
+                }
+                self.inserted.push_str(&next.inserted);
+            }
+            Merge::Backspace => {
+                if next.at + next.removed.len() != self.at {
+                    return false;
+                }
+                self.at = next.at;
+                self.removed.insert_str(0, &next.removed);
+            }
+            Merge::Delete => {
+                if next.at != self.at {
+                    return false;
+                }
+                self.removed.push_str(&next.removed);
+            }
+        }
+        true
+    }
 }
 
 fn boundary(s: &str, i: usize) -> usize {
@@ -29,58 +149,174 @@ fn boundary(s: &str, i: usize) -> usize {
         .find(|&offset| offset >= i)
         .unwrap_or(s.len())
 }
-/// Text area of a field in physical pixels.
-fn interior(r: Rect, scale: f32) -> Rect {
-    let (x, y) = ((8. * scale).min(r.w * 0.1), 4. * scale);
-    Rect::new(r.x + x, r.y + y, r.w - 2. * x, r.h - 2. * y)
+/// Longest prefix of whole graphemes within `room` bytes.
+fn prefix(s: &str, room: usize) -> &str {
+    if s.len() <= room {
+        return s;
+    }
+    let ends = s.grapheme_indices(true).map(|(i, g)| i + g.len());
+    let end = ends.take_while(|&end| end <= room).last();
+    &s[..end.unwrap_or(0)]
 }
-pub(super) fn valid(s: &str) -> bool {
-    s.len() <= 512
-        && !s
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+/// The word, space or punctuation around a position.
+fn word_at(s: &str, i: usize) -> Range<usize> {
+    let words = s.split_word_bound_indices();
+    let found = words.take_while(|w| w.0 <= i).last();
+    found.map_or(0..0, |(start, word)| start..start + word.len())
+}
+fn word_starts(s: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    s.split_word_bound_indices()
+        .filter(|(_, word)| !word.starts_with(char::is_whitespace))
+        .map(|(start, _)| start)
+}
+fn line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+/// Values set by the application, a signal or assistive technology are taken
+/// as they are or not at all, so that they never differ from their source.
+pub(super) fn valid(s: &str, limit: usize) -> bool {
+    s.len() <= limit && !s.chars().any(|c| c.is_control() || line_break(c))
+}
+/// One line from arbitrary clipboard text.
+fn clean(s: &str) -> Cow<'_, str> {
+    if valid(s, usize::MAX) {
+        return s.into();
+    }
+    // Copying a whole line usually includes its end.
+    let s = s
+        .strip_suffix("\r\n")
+        .or_else(|| s.strip_suffix(line_break))
+        .unwrap_or(s);
+    let mut line = String::with_capacity(s.len());
+    let mut previous = ' ';
+    for c in s.chars() {
+        if line_break(c) || c == '\t' {
+            if (previous, c) != ('\r', '\n') {
+                line.push(' ');
+            }
+        } else if !c.is_control() {
+            line.push(c);
+        }
+        previous = c;
+    }
+    line.into()
 }
 
 impl Editor {
-    pub(super) fn end(len: usize) -> Self {
+    pub(super) fn new(len: usize) -> Self {
         Self {
             anchor: len,
             caret: len,
-            ..Default::default()
+            composition: String::new(),
+            ime_cursor: None,
+            limit: LIMIT,
+            masked: false,
+            read_only: false,
+            truncated: 0,
+            history: History::default(),
+            grain: Grain::Character,
         }
+    }
+    /// The value was replaced from outside. Settings remain.
+    pub(super) fn reset(&mut self, len: usize) {
+        *self = Self {
+            limit: self.limit,
+            masked: self.masked,
+            read_only: self.read_only,
+            ..Self::new(len)
+        };
     }
     fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
+    /// End a composition and the current undo step.
     pub(super) fn cancel(&mut self) {
         self.composition.clear();
         self.ime_cursor = None;
+        self.history.open = false;
     }
+    /// The committed value as it may be shown.
+    pub fn shown<'a>(&self, value: &'a str) -> Cow<'a, str> {
+        if self.masked {
+            Cow::Owned(MASK.repeat(value.graphemes(true).count()))
+        } else {
+            value.into()
+        }
+    }
+    /// Text on screen with its caret and highlighted range, which is the
+    /// composition if there is one.
     fn display(&self, value: &str) -> (String, usize, Range<usize>) {
         let mut line = value.to_owned();
         let selection = self.selection();
-        if self.composition.is_empty() {
-            return (line, self.caret, selection);
+        let (mut caret, mut range) = (self.caret, selection.clone());
+        if !self.composition.is_empty() {
+            let start = selection.start;
+            line.replace_range(selection, &self.composition);
+            caret = start + self.ime_cursor.unwrap_or(self.composition.len());
+            range = start..start + self.composition.len();
         }
-        let start = selection.start;
-        line.replace_range(selection, &self.composition);
-        (
-            line,
-            start + self.ime_cursor.unwrap_or(self.composition.len()),
-            start..start + self.composition.len(),
-        )
+        if self.masked {
+            let dots = |i: usize| line[..i].graphemes(true).count() * MASK.len();
+            (caret, range) = (dots(caret), dots(range.start)..dots(range.end));
+            line = MASK.repeat(line.graphemes(true).count());
+        }
+        (line, caret, range)
+    }
+    /// Position in the value for one in the displayed text.
+    fn undisplay(&self, value: &str, i: usize) -> usize {
+        if self.masked {
+            let mut starts = value.grapheme_indices(true).map(|(i, _)| i);
+            starts.nth(i / MASK.len()).unwrap_or(value.len())
+        } else {
+            boundary(value, i)
+        }
+    }
+    /// New caret for a movement, None for other commands.
+    fn motion(&self, s: &str, command: &Edit<'_>, extend: bool) -> Option<usize> {
+        let selection = self.selection();
+        let collapse = !extend && !selection.is_empty();
+        let caret = self.caret;
+        Some(match command {
+            Edit::Home => 0,
+            Edit::End => s.len(),
+            Edit::Left if collapse => selection.start,
+            Edit::Right if collapse => selection.end,
+            Edit::Left => s[..caret]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i),
+            Edit::Right => boundary(s, caret + 1),
+            // Words in a masked field would tell where its spaces are.
+            Edit::WordLeft if self.masked => 0,
+            Edit::WordRight if self.masked => s.len(),
+            Edit::WordLeft => {
+                let start = word_starts(s).rev().find(|&i| i < caret);
+                boundary(s, start.unwrap_or(0))
+            }
+            Edit::WordRight => {
+                let start = word_starts(s).find(|&i| i > caret);
+                boundary(s, start.unwrap_or(s.len()))
+            }
+            _ => return None,
+        })
     }
 }
 
 impl Ui {
     pub fn text_input(&mut self, value: &str) -> Option<Id> {
-        if !valid(value) {
+        if !valid(value, LIMIT) {
             return None;
         }
         let slot = self.insert(value.to_owned(), 18., Align::Start);
-        self.controls.content_mut(slot).editor = Some(Editor::end(value.len()));
+        self.controls.content_mut(slot).editor = Some(Box::new(Editor::new(value.len())));
         self.controls.node_mut(slot).target = true;
         Some(self.id(slot))
+    }
+    fn editor_mut(&mut self, id: Id) -> Option<&mut Editor> {
+        self.control_mut(id)?.editor.as_deref_mut()
     }
     /// Hint shown while the field is empty. Set an accessible name as well.
     pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
@@ -88,6 +324,47 @@ impl Ui {
             c.placeholder = Some(text.into());
             self.changed(id);
         }
+    }
+    /// Largest value in UTF-8 bytes, 4096 by default and at most. Insertions
+    /// are cut off there, other values beyond it are rejected. Returns false
+    /// when `id` is no text field, already holds more or `bytes` is too large.
+    pub fn set_max_len(&mut self, id: Id, bytes: usize) -> bool {
+        let Some(c) = self.control_mut(id) else {
+            return false;
+        };
+        let fits = c.text.len() <= bytes && bytes <= LIMIT;
+        match &mut c.editor {
+            Some(editor) if fits => {
+                editor.limit = bytes;
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Show dots instead of the value, for passwords. The value is also kept
+    /// from the clipboard and assistive technology. [`Ui::text`] returns it.
+    pub fn set_masked(&mut self, id: Id, masked: bool) {
+        if let Some(editor) = self.editor_mut(id)
+            && std::mem::replace(&mut editor.masked, masked) != masked
+        {
+            self.changed(id);
+        }
+    }
+    /// Refuse changes by the user but keep focus, selection and copying.
+    pub fn set_read_only(&mut self, id: Id, read_only: bool) {
+        if let Some(editor) = self.editor_mut(id)
+            && std::mem::replace(&mut editor.read_only, read_only) != read_only
+        {
+            editor.cancel();
+            self.changed(id);
+        }
+    }
+    /// Bytes that the last edit of this field left out because it was full.
+    pub fn truncated(&self, id: Id) -> usize {
+        let editor = self
+            .slot(id)
+            .and_then(|s| self.controls.content(s).editor.as_ref());
+        editor.map_or(0, |e| e.truncated)
     }
     pub fn hovering_text(&self) -> bool {
         self.hover
@@ -99,126 +376,291 @@ impl Ui {
     pub fn editing(&self) -> Option<Id> {
         self.focus.filter(|&id| self.control(id).editor.is_some())
     }
-    pub fn accepts_insertion(&self, text: &str) -> bool {
-        let Some(id) = self.editing() else {
-            return false;
-        };
-        let c = self.control(id);
-        valid(text)
-            && c.text.len() - c.editor.as_ref().unwrap().selection().len() + text.len() <= 512
-    }
-    pub fn selected_text(&self) -> Option<&str> {
+    fn active(&self) -> Option<(&str, &Editor)> {
         let c = self.control(self.editing()?);
-        c.text.get(c.editor.as_ref()?.selection())
+        Some((&c.text, c.editor.as_deref()?))
     }
+    /// Whether the focused field would take this text unchanged and in full.
+    pub fn accepts_insertion(&self, text: &str) -> bool {
+        self.active().is_some_and(|(value, e)| {
+            let kept = value.len() - e.selection().len();
+            !e.read_only && valid(text, e.limit) && kept + text.len() <= e.limit
+        })
+    }
+    /// Selection for the clipboard. None in a masked field.
+    pub fn selected_text(&self) -> Option<&str> {
+        let (value, e) = self.active()?;
+        value.get(e.selection()).filter(|_| !e.masked)
+    }
+    /// Whether [`Edit::Undo`] would change the focused field.
+    pub fn can_undo(&self) -> bool {
+        self.active()
+            .is_some_and(|(_, e)| !e.read_only && !e.history.done.is_empty())
+    }
+    pub fn can_redo(&self) -> bool {
+        self.active()
+            .is_some_and(|(_, e)| !e.read_only && !e.history.undone.is_empty())
+    }
+    /// Apply a command to the focused field. Returns whether it changed.
     pub fn edit(&mut self, command: Edit<'_>, extend: bool) -> bool {
         let Some(id) = self.editing() else {
             return false;
         };
-        let c = self.control(id);
-        let s = &c.text;
-        let old = c.editor.as_ref().unwrap();
-        let mut e = old.clone();
-        e.cancel();
-        let mut selection = e.selection();
-        let previous = || {
-            s[..e.caret]
-                .grapheme_indices(true)
-                .next_back()
-                .map_or(0, |(i, _)| i)
-        };
-        let next = || boundary(s, e.caret + 1);
-        match command {
-            Edit::Cancel => {}
-            Edit::Preedit(text, cursor) => {
-                if !self.accepts_insertion(text) {
-                    return false;
-                }
-                text.clone_into(&mut e.composition);
-                e.ime_cursor = cursor.filter(|&i| text.is_char_boundary(i));
-            }
-            Edit::SelectAll => {
-                e.anchor = 0;
-                e.caret = s.len();
-            }
-            Edit::Home | Edit::End | Edit::Left | Edit::Right => {
-                e.caret = match command {
-                    Edit::Home => 0,
-                    Edit::End => s.len(),
-                    Edit::Left if !extend && !selection.is_empty() => selection.start,
-                    Edit::Right if !extend && !selection.is_empty() => selection.end,
-                    Edit::Left => previous(),
-                    _ => next(),
-                };
-                if !extend {
-                    e.anchor = e.caret;
-                }
-            }
-            Edit::Insert(_) | Edit::Delete | Edit::Backspace => {
-                let insert = match command {
-                    Edit::Insert(text) => text,
-                    Edit::Backspace if selection.is_empty() => {
-                        selection.start = previous();
-                        ""
-                    }
-                    Edit::Delete if selection.is_empty() => {
-                        selection.end = next();
-                        ""
-                    }
-                    _ => "",
-                };
-                if !valid(insert) || s.len() - selection.len() + insert.len() > 512 {
-                    return false;
-                }
-                let mut value = s.clone();
-                let cursor = selection.start + insert.len();
-                value.replace_range(selection, insert);
-                e = Editor::end(boundary(&value, cursor));
-                if e == *old && value == *s {
-                    return false;
-                }
-                self.set_text(id, &value);
-                self.control_mut(id).unwrap().editor = Some(e);
-                self.mark(id);
-                return true;
-            }
-        }
-        if e == *old {
+        if let Edit::Preedit(text, _) = command
+            && !self.accepts_insertion(text)
+        {
             return false;
         }
-        self.control_mut(id).unwrap().editor = Some(e);
-        self.mark(id);
-        true
-    }
-    pub fn caret_at(&mut self, text: &mut Text, v: Viewport, x: f32, extend: bool) {
-        let Some(id) = self.editing() else { return };
-        let Some(slot) = self.slot(id) else { return };
-        let bounds = self.controls.node(slot).rect;
-        let c = self.controls.content_mut(slot);
-        let e = c.editor.as_mut().unwrap();
-        e.cancel();
-        let r = interior(bounds.scale(v.scale()), v.scale());
-        let size = (c.size * v.scale()).min(r.h / 1.4);
-        let Some(layout) = text.line_geometry(&c.text, size, e.caret, e.selection(), None) else {
-            return;
+        let Some(Control {
+            text: s,
+            editor: Some(e),
+            ..
+        }) = self.control_mut(id)
+        else {
+            return false;
         };
-        let scroll = (layout.caret - r.w + 2.).max(0.);
-        if let Some(i) = text
-            .line_geometry(
-                &c.text,
-                size,
-                e.caret,
-                e.selection(),
-                Some(x * v.scale() - r.x + scroll),
-            )
-            .and_then(|g| g.hit)
-        {
-            e.caret = boundary(&c.text, i);
-            if !extend {
-                e.anchor = e.caret
+        let composing = !e.composition.is_empty();
+        let old = (e.anchor, e.caret);
+        e.truncated = 0;
+        match command {
+            Edit::Cancel => {
+                e.cancel();
+                if composing {
+                    self.changed(id);
+                }
+                return composing;
+            }
+            Edit::Preedit(text, cursor) => {
+                let cursor = cursor.filter(|&i| text.is_char_boundary(i));
+                if e.composition == text && e.ime_cursor == cursor {
+                    return false;
+                }
+                e.cancel();
+                text.clone_into(&mut e.composition);
+                e.ime_cursor = cursor;
+                self.changed(id);
+                return true;
+            }
+            Edit::SelectAll => (e.anchor, e.caret) = (0, s.len()),
+            Edit::Undo | Edit::Redo => {
+                let redo = matches!(command, Edit::Redo);
+                if e.read_only {
+                    return false;
+                }
+                let step = if redo {
+                    e.history.undone.pop()
+                } else {
+                    e.history.done.pop_back()
+                };
+                return step.is_some_and(|step| self.replay(id, step, redo));
+            }
+            _ => {
+                if let Some(caret) = e.motion(s, &command, extend) {
+                    e.caret = caret;
+                    if !extend {
+                        e.anchor = caret;
+                    }
+                } else {
+                    return self.replace_selection(id, command);
+                }
             }
         }
-        self.mark(id);
+        e.cancel();
+        e.grain = Grain::Character;
+        let changed = composing || old != (e.anchor, e.caret);
+        if changed {
+            self.changed(id);
+        }
+        changed
+    }
+    /// Insert and delete commands.
+    fn replace_selection(&mut self, id: Id, command: Edit<'_>) -> bool {
+        let Some(Control {
+            text: s,
+            editor: Some(e),
+            ..
+        }) = self.control_mut(id)
+        else {
+            return false;
+        };
+        if e.read_only {
+            return false;
+        }
+        let mut range = e.selection();
+        let empty = range.is_empty();
+        let to = |command| {
+            let end = e.motion(s, &command, true).unwrap_or(e.caret);
+            e.caret.min(end)..e.caret.max(end)
+        };
+        let mut merge = Merge::Never;
+        let mut text = Cow::Borrowed("");
+        match command {
+            Edit::Insert(raw) => {
+                text = clean(raw);
+                if text.is_empty() && !raw.is_empty() {
+                    return false;
+                }
+                let room = e.limit.saturating_sub(s.len() - range.len());
+                let fitting = prefix(&text, room).len();
+                e.truncated = text.len() - fitting;
+                if fitting == 0 && !text.is_empty() {
+                    return false;
+                }
+                text = Cow::Owned(text[..fitting].to_owned());
+                if text.graphemes(true).count() == 1 {
+                    merge = Merge::Typing;
+                }
+            }
+            Edit::Backspace if empty => {
+                range = to(Edit::Left);
+                merge = Merge::Backspace;
+            }
+            Edit::Delete if empty => {
+                range = to(Edit::Right);
+                merge = Merge::Delete;
+            }
+            Edit::BackspaceWord if empty => range = to(Edit::WordLeft),
+            Edit::DeleteWord if empty => range = to(Edit::WordRight),
+            _ => {}
+        }
+        let composing = !e.composition.is_empty();
+        let change = Change {
+            at: range.start,
+            removed: s[range].to_owned(),
+            inserted: text.into_owned(),
+            before: (e.anchor, e.caret),
+            merge,
+        };
+        // Typing continues its undo step, so only the composition ends here.
+        e.composition.clear();
+        e.ime_cursor = None;
+        e.grain = Grain::Character;
+        let caret = change.at + change.inserted.len();
+        if change.removed == change.inserted {
+            let moved = e.caret != caret || e.anchor != caret;
+            (e.anchor, e.caret) = (caret, caret);
+            if moved || composing {
+                self.changed(id);
+            }
+            return moved || composing;
+        }
+        let (at, len, text) = (change.at, change.removed.len(), change.inserted.clone());
+        self.apply(id, at, len, &text, |e, caret| {
+            (e.anchor, e.caret) = (caret, caret);
+            e.history.push(change);
+        })
+    }
+    /// Move one step between the undo and redo stacks.
+    fn replay(&mut self, id: Id, step: Change, redo: bool) -> bool {
+        let (from, to) = if redo {
+            (&step.removed, &step.inserted)
+        } else {
+            (&step.inserted, &step.removed)
+        };
+        let (at, len, text) = (step.at, from.len(), to.clone());
+        let (bytes, before) = (step.bytes(), step.before);
+        let done = self.apply(id, at, len, &text, |e, caret| {
+            e.cancel();
+            e.grain = Grain::Character;
+            (e.anchor, e.caret) = if redo { (caret, caret) } else { before };
+        });
+        if let Some(e) = self.editor_mut(id) {
+            // A refused step stays where it was.
+            if redo == done {
+                e.history.done.push_back(step);
+            } else {
+                e.history.undone.push(step);
+            }
+            if done && redo {
+                e.history.bytes += bytes;
+            } else if done {
+                e.history.bytes -= bytes;
+            }
+        }
+        done
+    }
+    /// Replace `len` bytes at `at` and update the editor with the caret behind
+    /// the new text. False when another field on the same signal refuses the
+    /// value.
+    fn apply(
+        &mut self,
+        id: Id,
+        at: usize,
+        len: usize,
+        text: &str,
+        update: impl FnOnce(&mut Editor, usize),
+    ) -> bool {
+        let Some(c) = self.control_mut(id) else {
+            return false;
+        };
+        let mut value = c.text.clone();
+        value.replace_range(at..at + len, text);
+        // Setting the value resets every editor on it, except this one.
+        let editor = c.editor.take();
+        let done = self.set_text(id, &value);
+        if let (Some(c), Some(mut editor)) = (self.control_mut(id), editor) {
+            if done {
+                update(&mut editor, boundary(&value, at + text.len()));
+            }
+            c.editor = Some(editor);
+        }
+        self.changed(id);
+        done
+    }
+    /// Place the caret for a press or drag at a logical window position.
+    /// Extending after a double click goes on by words.
+    pub fn caret_at(&mut self, text: &mut Text, v: Viewport, x: f32, extend: bool) {
+        self.click_at(text, v, x, 1, extend);
+    }
+    /// Like [`caret_at`](Self::caret_at) with the number of clicks in quick
+    /// succession: two select a word and three everything.
+    pub fn click_at(&mut self, text: &mut Text, v: Viewport, x: f32, clicks: u32, extend: bool) {
+        let Some(slot) = self.editing().and_then(|id| self.slot(id)) else {
+            return;
+        };
+        let r = interior(self.controls.node(slot).rect.scale(v.scale()), v.scale());
+        let c = self.controls.content_mut(slot);
+        let Some(e) = c.editor.as_mut() else { return };
+        e.cancel();
+        let size = (c.size * v.scale()).min(r.h / 1.4);
+        let (line, caret, _) = e.display(&c.text);
+        let laid = Line::new(text, &line, size);
+        let scroll = laid.scroll(text, caret, r.w);
+        if let Some(hit) = laid.hit(text, x * v.scale() - r.x + scroll) {
+            let at = e.undisplay(&c.text, hit);
+            // Masked words would tell where the spaces are.
+            let word = if e.masked {
+                0..c.text.len()
+            } else {
+                word_at(&c.text, hit)
+            };
+            match (clicks, extend) {
+                (0 | 1, false) => {
+                    e.grain = Grain::Character;
+                    (e.anchor, e.caret) = (at, at);
+                }
+                (0 | 1, true) => match &e.grain {
+                    Grain::Character => e.caret = at,
+                    Grain::Word(first) => {
+                        (e.anchor, e.caret) = if word.start < first.start {
+                            (first.end, word.start)
+                        } else {
+                            (first.start, word.end.max(first.end))
+                        }
+                    }
+                    Grain::All => {}
+                },
+                (2, _) => {
+                    (e.anchor, e.caret) = (word.start, word.end);
+                    e.grain = Grain::Word(word);
+                }
+                _ => {
+                    (e.anchor, e.caret) = (0, c.text.len());
+                    e.grain = Grain::All;
+                }
+            }
+        }
+        self.changed(self.id(slot));
     }
     pub fn input_bounds(&self) -> Option<Rect> {
         self.clip(self.slot(self.editing()?)?)
@@ -235,7 +677,7 @@ impl Ui {
         let c = self.controls.content(item.slot);
         let node = self.controls.node(item.slot);
         let clip = item.clip;
-        let editor = c.editor.as_ref().unwrap();
+        let Some(editor) = &c.editor else { return };
         let bounds = node.rect.scale(scale);
         let focused = self.focus == Some(node.id);
         scene.fill_clipped(
@@ -251,11 +693,9 @@ impl Ui {
         };
         let size = (c.size * scale).min(r.h / 1.4);
         let (line, caret, selection) = editor.display(&c.text);
-        let Some(layout) = text.line_geometry(&line, size, caret, selection, None) else {
-            return;
-        };
+        let laid = Line::new(text, &line, size);
         let scroll = if focused {
-            (layout.caret - r.w + 2.).max(0.)
+            laid.scroll(text, caret, r.w)
         } else {
             0.
         };
@@ -263,7 +703,7 @@ impl Ui {
         if focused {
             let mut tint = rgb(t.accent);
             tint[3] = 90;
-            for (left, w) in layout.highlights {
+            for (left, w) in laid.spans(text, selection) {
                 let (y, h) = if editor.composition.is_empty() {
                     (r.y, r.h)
                 } else {
@@ -285,18 +725,149 @@ impl Ui {
         if !item.enabled {
             fg[3] = 100
         }
-        if let Some(image) = text.label(&line, size, fg) {
-            scene.blit(x, r.y + (r.h - image.size().1 as f32) * 0.5, image, clip);
+        for part in &laid.parts {
+            if x + part.x < clip.x + clip.w
+                && x + part.x + part.w > clip.x
+                && let Some(image) = text.label(&line[part.range.clone()], size, fg)
+            {
+                let y = r.y + (r.h - image.size().1 as f32) * 0.5;
+                scene.blit(x + part.x, y, image, clip);
+            }
         }
         if focused {
+            let caret = laid.position(text, caret);
             scene.fill_clipped(
-                Rect::new(x + layout.caret, r.y, scale.max(1.), r.h),
+                Rect::new(x + caret, r.y, scale.max(1.), r.h),
                 0.,
                 rgb(t.foreground),
                 clip,
             );
         }
     }
+}
+
+/// Text area of a field in physical pixels.
+fn interior(r: Rect, scale: f32) -> Rect {
+    let (x, y) = ((8. * scale).min(r.w * 0.1), 4. * scale);
+    Rect::new(r.x + x, r.y + y, r.w - 2. * x, r.h - 2. * y)
+}
+
+/// A shaped line in parts of bounded length, so that a long value costs only
+/// its visible bitmaps and an edit reshapes little. Extents come from the
+/// cache of [`Text::spans`].
+struct Line<'a> {
+    text: &'a str,
+    size: f32,
+    parts: Vec<Part>,
+    /// Visual and logical order differ, which needs the full layout.
+    bidirectional: bool,
+}
+struct Part {
+    range: Range<usize>,
+    x: f32,
+    w: f32,
+}
+const PART: usize = 128;
+
+fn right_to_left(c: char) -> bool {
+    matches!(c,
+        '\u{590}'..='\u{8ff}' | '\u{200f}' | '\u{202b}' | '\u{202e}' | '\u{2067}' |
+        '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}' |
+        '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+}
+/// Cut behind the last space that fits, where no glyphs join.
+fn cut(s: &str) -> usize {
+    let part = prefix(s, PART);
+    if part.len() == s.len() {
+        return s.len();
+    }
+    match part.rfind(' ') {
+        Some(space) => boundary(s, space + 1),
+        // A single grapheme can be longer than a part.
+        None if part.is_empty() => boundary(s, 1),
+        None => part.len(),
+    }
+}
+impl<'a> Line<'a> {
+    fn new(shaper: &mut Text, text: &'a str, size: f32) -> Self {
+        let bidirectional = text.chars().any(right_to_left);
+        let mut line = Self {
+            text,
+            size,
+            parts: Vec::new(),
+            bidirectional,
+        };
+        let (mut start, mut x) = (0, 0.);
+        while start < text.len() {
+            let end = if bidirectional {
+                text.len()
+            } else {
+                start + cut(&text[start..])
+            };
+            let w = extent(shaper, &text[start..end], size, 0..end - start)
+                .iter()
+                .map(|s| s.1)
+                .sum();
+            let range = start..end;
+            line.parts.push(Part { range, x, w });
+            x += w;
+            start = end;
+        }
+        line
+    }
+    /// Horizontal position of a byte offset.
+    fn position(&self, shaper: &mut Text, i: usize) -> f32 {
+        if self.bidirectional {
+            let g = shaper.line_geometry(self.text, self.size, i, i..i, None);
+            return g.map_or(0., |g| g.caret);
+        }
+        let Some(part) = self.parts.iter().find(|p| p.range.contains(&i)) else {
+            return self.parts.last().map_or(0., |p| p.x + p.w);
+        };
+        let before = part.range.start..i;
+        let line = &self.text[part.range.clone()];
+        let spans = extent(shaper, line, self.size, 0..before.len());
+        part.x + spans.iter().map(|s| s.1).sum::<f32>()
+    }
+    /// Offset that keeps the caret in view.
+    fn scroll(&self, shaper: &mut Text, caret: usize, width: f32) -> f32 {
+        (self.position(shaper, caret) - width + 2.).max(0.)
+    }
+    fn spans(&self, shaper: &mut Text, range: Range<usize>) -> Vec<(f32, f32)> {
+        let mut spans = Vec::new();
+        for part in &self.parts {
+            let (start, end) = (part.range.start, part.range.end);
+            let (a, b) = (range.start.max(start), range.end.min(end));
+            if a < b {
+                let line = &self.text[start..end];
+                let found = extent(shaper, line, self.size, a - start..b - start);
+                spans.extend(found.iter().map(|s| (part.x + s.0, s.1)));
+            }
+        }
+        spans
+    }
+    /// Byte offset nearest to a horizontal position. None for an empty line.
+    fn hit(&self, shaper: &mut Text, x: f32) -> Option<usize> {
+        let part = self
+            .parts
+            .iter()
+            .find(|p| x < p.x + p.w)
+            .or(self.parts.last())?;
+        let line = &self.text[part.range.clone()];
+        let hit = shaper.line_geometry(line, self.size, 0, 0..0, Some(x - part.x))?;
+        Some(part.range.start + hit.hit?)
+    }
+}
+fn extent(
+    shaper: &mut Text,
+    line: &str,
+    size: f32,
+    range: Range<usize>,
+) -> std::sync::Arc<[(f32, f32)]> {
+    if range.is_empty() {
+        return [].into();
+    }
+    shaper.spans(line, size, &[(range.start as u32, range.end as u32)])
 }
 
 #[cfg(test)]
@@ -341,5 +912,267 @@ mod tests {
                 .composition
                 .is_empty()
         );
+    }
+    fn field(value: &str) -> (Ui, Id) {
+        let mut u = Ui::default();
+        let id = u.text_input(value).unwrap();
+        u.set_bounds(id, Rect::new(0., 0., 220., 40.));
+        u.input(Input::Focus(id));
+        (u, id)
+    }
+    fn typed(u: &mut Ui, text: &str) {
+        for g in text.graphemes(true) {
+            assert!(u.edit(Edit::Insert(g), false));
+        }
+    }
+    #[test]
+    fn pasting_cleans_and_truncates() {
+        let (mut u, id) = field("");
+        assert!(u.edit(
+            Edit::Insert("two\r\nlines\tand\u{2028}more\u{7}\r\n"),
+            false
+        ));
+        assert_eq!(u.text(id), Some("two lines and more"));
+        assert_eq!(u.truncated(id), 0);
+        u.edit(Edit::SelectAll, false);
+        assert!(!u.edit(Edit::Insert("\n"), false), "nothing to insert");
+        assert_eq!(u.selected_text(), Some("two lines and more"));
+
+        assert!(!u.set_max_len(id, 5), "already longer");
+        assert!(!u.set_max_len(id, LIMIT + 1));
+        assert!(u.set_text(id, "ab") && u.set_max_len(id, 9));
+        // The family takes 11 bytes and must not be split.
+        assert!(!u.edit(Edit::Insert("👩‍💻"), false));
+        assert_eq!((u.text(id), u.truncated(id)), (Some("ab"), 11));
+        assert!(u.edit(Edit::Insert("ééé👩‍💻"), false));
+        assert_eq!((u.text(id), u.truncated(id)), (Some("abééé"), 11));
+        assert!(!u.accepts_insertion("xy") && u.accepts_insertion("x"));
+        u.edit(Edit::Left, false);
+        assert_eq!(u.truncated(id), 0);
+        // Values that must match a source are not altered.
+        assert!(!u.set_text(id, "0123456789") && !u.set_text(id, "a\tb"));
+        let long = u.text_signal("0123456789");
+        assert!(!u.bind_text(id, long));
+        assert_eq!(u.publish([(long, "x")]), Some(true));
+        assert!(u.bind_text(id, long));
+        assert_eq!(u.publish([(long, "0123456789")]), None);
+
+        let (mut u, id) = field("");
+        assert!(u.edit(Edit::Insert(&"x".repeat(5000)), false));
+        assert_eq!((u.text(id).unwrap().len(), u.truncated(id)), (4096, 904));
+    }
+    #[test]
+    fn undo_joins_typing_and_stays_bounded() {
+        let (mut u, id) = field("");
+        assert!(!u.can_undo() && !u.edit(Edit::Undo, false));
+        typed(&mut u, "one two");
+        u.edit(Edit::Insert("pasted text"), false);
+        u.edit(Edit::Backspace, false);
+        u.edit(Edit::Backspace, false);
+        u.edit(Edit::Home, false);
+        u.edit(Edit::Delete, false);
+        assert_eq!(u.text(id), Some("ne twopasted te"));
+        for expected in [
+            "one twopasted te",
+            "one twopasted text",
+            "one two",
+            "one ",
+            "",
+        ] {
+            assert!(u.edit(Edit::Undo, false));
+            assert_eq!(u.text(id), Some(expected));
+        }
+        assert!(!u.can_undo() && u.can_redo());
+        for _ in 0..4 {
+            assert!(u.edit(Edit::Redo, false));
+        }
+        assert_eq!(u.text(id), Some("one twopasted te"));
+        typed(&mut u, "!");
+        assert!(!u.can_redo(), "a new change replaces the undone ones");
+
+        // Undo restores a replaced selection, for every field on a signal.
+        let signal = u.text_signal("");
+        let label = u.label("", 10., Align::Start);
+        u.set_text(id, "abc");
+        assert!(!u.can_undo(), "the application replaced the value");
+        u.publish([(signal, "abc")]);
+        assert!(u.bind_text(id, signal) && u.bind_text(label, signal));
+        u.edit(Edit::Left, true);
+        typed(&mut u, "xy");
+        assert_eq!(u.text(label), Some("abxy"));
+        assert!(u.edit(Edit::Undo, false));
+        assert_eq!((u.text(label), u.selected_text()), (Some("abc"), Some("c")));
+
+        let big = "z".repeat(4000);
+        for _ in 0..300 {
+            u.edit(Edit::SelectAll, false);
+            u.edit(Edit::Insert(&big), false);
+            u.edit(Edit::SelectAll, false);
+            u.edit(Edit::Insert("-"), false);
+            let history = &u.active().unwrap().1.history;
+            assert!(history.done.len() <= History::STEPS && history.bytes <= History::BYTES);
+        }
+    }
+    #[test]
+    fn random_edits_undo_and_redo_exactly() {
+        let mut seed = 7u64;
+        let mut below = |n: u64| {
+            seed = seed.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(11);
+            (seed >> 33) % n
+        };
+        for _ in 0..200 {
+            let (mut u, id) = field("start here");
+            for _ in 0..25 {
+                let extend = below(3) == 0;
+                let command = match below(14) {
+                    0..=3 => Edit::Insert(["a", " ", "é", "👩‍💻"][below(4) as usize]),
+                    4 => Edit::Insert("some words"),
+                    5 => Edit::Backspace,
+                    6 => Edit::Delete,
+                    7 => Edit::BackspaceWord,
+                    8 => Edit::DeleteWord,
+                    9 => Edit::Left,
+                    10 => Edit::WordLeft,
+                    11 => Edit::WordRight,
+                    12 => Edit::Home,
+                    _ => Edit::Undo,
+                };
+                u.edit(command, extend);
+            }
+            // A last change makes this the newest state.
+            typed(&mut u, "!");
+            let end = u.text(id).unwrap().to_owned();
+            while u.edit(Edit::Undo, false) {}
+            assert_eq!(u.text(id), Some("start here"));
+            while u.edit(Edit::Redo, false) {}
+            assert_eq!(u.text(id), Some(&*end));
+        }
+    }
+    #[test]
+    fn words_move_select_and_delete() {
+        let (mut u, id) = field("one, two  üç");
+        let caret = |u: &Ui| u.active().unwrap().1.caret;
+        let mut stops = Vec::new();
+        while u.edit(Edit::WordLeft, false) {
+            stops.push(caret(&u));
+        }
+        assert_eq!(stops, [10, 5, 3, 0]);
+        u.edit(Edit::WordRight, false);
+        u.edit(Edit::WordRight, true);
+        assert_eq!(u.selected_text(), Some(", "));
+        u.edit(Edit::End, false);
+        assert!(u.edit(Edit::BackspaceWord, false));
+        assert_eq!(u.text(id), Some("one, two  "));
+        u.edit(Edit::Home, false);
+        assert!(u.edit(Edit::DeleteWord, false));
+        assert_eq!(u.text(id), Some(", two  "));
+
+        let (mut u, _) = field("one two three");
+        let v = Viewport::new(220, 40, 1.).unwrap();
+        let mut text = Text::default();
+        let mut x = |s: &str| 8. + text.measure(s, 18.).unwrap().0;
+        let (one, two, three) = (x("o"), x("one t"), x("one two th"));
+        u.click_at(&mut text, v, two, 2, false);
+        assert_eq!(u.selected_text(), Some("two"));
+        u.caret_at(&mut text, v, three, true);
+        assert_eq!(u.selected_text(), Some("two three"));
+        u.caret_at(&mut text, v, one, true);
+        assert_eq!(u.selected_text(), Some("one two"));
+        u.click_at(&mut text, v, two, 3, false);
+        u.caret_at(&mut text, v, one, true);
+        assert_eq!(u.selected_text(), Some("one two three"));
+        u.caret_at(&mut text, v, two, false);
+        assert_eq!((u.selected_text(), caret(&u)), (Some(""), 5));
+    }
+    #[test]
+    fn masked_and_read_only_fields_keep_their_value() {
+        let (mut u, id) = field("pass wörd");
+        let v = Viewport::new(220, 40, 1.).unwrap();
+        let mut text = Text::default();
+        let mut drawn = |u: &Ui| {
+            let mut pixels = vec![0; 8800];
+            u.scene(v, &mut text)
+                .paint(&mut pixels, v.bounds())
+                .unwrap();
+            pixels
+        };
+        let open = drawn(&u);
+        u.set_masked(id, true);
+        let hidden = drawn(&u);
+        assert!(hidden != open);
+        u.set_text(id, "nine char");
+        assert!(drawn(&u) == hidden, "same number of dots");
+        u.edit(Edit::SelectAll, false);
+        assert_eq!(u.selected_text(), None);
+        let tree = u.semantics(v, "");
+        assert_eq!(tree.nodes[0].1.role(), accesskit::Role::PasswordInput);
+        assert_eq!(tree.nodes[0].1.value(), Some("•••••••••"));
+        u.edit(Edit::End, false);
+        u.edit(Edit::WordLeft, true);
+        assert_eq!(u.active().unwrap().1.selection(), 0..9);
+        u.click_at(&mut Text::default(), v, 30., 2, false);
+        assert_eq!(u.active().unwrap().1.selection(), 0..9);
+        typed(&mut u, "éx");
+        assert_eq!(u.text(id), Some("éx"));
+        // Two dots are far narrower than this position.
+        u.caret_at(&mut Text::default(), v, 200., false);
+        assert_eq!(u.active().unwrap().1.caret, 3);
+        u.set_masked(id, false);
+
+        u.set_read_only(id, true);
+        for command in [
+            Edit::Insert("x"),
+            Edit::Backspace,
+            Edit::DeleteWord,
+            Edit::Undo,
+            Edit::Preedit("x", None),
+        ] {
+            assert!(!u.edit(command, false));
+        }
+        assert!(!u.accepts_insertion("x") && !u.can_undo());
+        assert!(u.edit(Edit::SelectAll, false));
+        assert_eq!(u.selected_text(), Some("éx"));
+        let node = u.semantics(v, "").nodes[0].1.clone();
+        assert!(node.is_read_only() && !node.supports_action(accesskit::Action::SetValue));
+        let value = Some(accesskit::ActionData::Value("y".into()));
+        assert_eq!(u.access_value(accesskit::NodeId(id.raw()), value), None);
+        assert!(u.set_text(id, "by the application"));
+    }
+    #[test]
+    fn long_lines_are_drawn_in_parts_that_match_the_whole() {
+        let mut text = Text::default();
+        let prose = "The quick brown fox jumps over the lazy dog. ".repeat(9);
+        let line = Line::new(&mut text, &prose, 18.);
+        assert!(line.parts.len() > 2);
+        for i in [0, 1, 100, 128, 200, prose.len()] {
+            let whole = text.line_geometry(&prose, 18., i, i..i, None).unwrap();
+            assert!((line.position(&mut text, i) - whole.caret).abs() < 0.5);
+            let hit = line.hit(&mut text, whole.caret + 0.1);
+            assert_eq!(hit, Some(i));
+        }
+        let spans = line.spans(&mut text, 100..300);
+        let (first, last) = (spans[0], spans[spans.len() - 1]);
+        let whole = line.position(&mut text, 300) - line.position(&mut text, 100);
+        assert!((last.0 + last.1 - first.0 - whole).abs() < 0.5);
+        // Visual order is not known in parts.
+        let arabic = "مرحبا بالعالم ".repeat(20);
+        assert_eq!(Line::new(&mut text, &arabic, 18.).parts.len(), 1);
+        let endless = format!("e{}", "\u{301}".repeat(200));
+        assert_eq!(Line::new(&mut text, &endless, 18.).parts.len(), 1);
+
+        // Text far beyond the largest bitmap is still visible at the caret.
+        let (mut u, _) = field(&"W".repeat(4096));
+        let v = Viewport::new(220, 40, 1.).unwrap();
+        for command in [Edit::End, Edit::Home] {
+            u.edit(command, false);
+            let mut pixels = vec![0; 8800];
+            u.scene(v, &mut text)
+                .paint(&mut pixels, v.bounds())
+                .unwrap();
+            let ink = pixels[20 * 220 + 10..20 * 220 + 205]
+                .iter()
+                .filter(|&&p| p != u.theme.surface);
+            assert!(ink.count() > 50);
+        }
     }
 }

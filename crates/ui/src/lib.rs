@@ -106,7 +106,7 @@ pub enum Align {
 /// Content of a control. Geometry and links are in [`tree::Node`].
 #[derive(Default)]
 struct Control {
-    editor: Option<edit::Editor>,
+    editor: Option<Box<edit::Editor>>,
     signal: Option<TextSignal>,
     text: String,
     name: Option<String>,
@@ -393,11 +393,18 @@ impl Ui {
         self.slot(id)
             .map(|s| self.controls.content(s).text.as_str())
     }
+    /// Replace the text of a control and of everything on the same signal. A
+    /// text field takes one line without control characters up to its limit,
+    /// see [`set_max_len`](Self::set_max_len). Other values are rejected
+    /// whole, unlike pasted ones. Returns false when nothing changed.
     pub fn set_text(&mut self, id: Id, text: &str) -> bool {
         let Some(c) = self.control_mut(id) else {
             return false;
         };
-        if c.editor.is_some() && !edit::valid(text) {
+        if c.editor
+            .as_ref()
+            .is_some_and(|e| !edit::valid(text, e.limit))
+        {
             return false;
         }
         if let Some(signal) = c.signal {
@@ -407,8 +414,8 @@ impl Ui {
             return false;
         }
         text.clone_into(&mut c.text);
-        if c.editor.is_some() {
-            c.editor = Some(edit::Editor::end(text.len()))
+        if let Some(editor) = &mut c.editor {
+            editor.reset(text.len())
         }
         self.changed(id);
         true

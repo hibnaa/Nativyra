@@ -256,10 +256,23 @@ impl Ui {
             // Only plain labels are read through their value.
             node.set_label(c.name.as_deref().unwrap_or(&c.text));
         } else {
-            node.set_value(c.text.as_str());
-            if c.editor.is_some() && interactive {
-                node.add_action(Action::Focus);
-                node.add_action(Action::SetValue);
+            match &c.editor {
+                None => node.set_value(c.text.as_str()),
+                Some(editor) => {
+                    if editor.masked {
+                        node.set_role(Role::PasswordInput);
+                    }
+                    node.set_value(editor.shown(&c.text));
+                    if editor.read_only {
+                        node.set_read_only();
+                    }
+                    if interactive {
+                        node.add_action(Action::Focus);
+                    }
+                    if interactive && !editor.read_only {
+                        node.add_action(Action::SetValue);
+                    }
+                }
             }
             if let Some(name) = &c.name {
                 node.set_label(name.as_str())
@@ -308,7 +321,8 @@ impl Ui {
         let Some(ActionData::Value(text)) = data else {
             return None;
         };
-        let field = self.control(id).editor.is_some() && self.interactive(id);
+        let editor = self.control(id).editor.as_ref();
+        let field = editor.is_some_and(|e| !e.read_only) && self.interactive(id);
         (field && self.set_text(id, &text)).then_some(id)
     }
 }
