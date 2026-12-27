@@ -34,7 +34,7 @@ struct Native {
     window: Arc<Window>,
 }
 #[cfg(windows)]
-fn win32_handle(window: &Window) -> Option<isize> {
+pub(crate) fn win32_handle(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -318,6 +318,12 @@ impl<'a> View<'a> {
         let attributes = match owner {
             Some(owner) => owned_by(attributes, owner),
             None => attributes,
+        };
+        // The CPU draws below the canvas of the GPU before that is removed.
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_clip_children(false)
         };
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
@@ -726,7 +732,7 @@ impl<'a> View<'a> {
     }
     /// Let the caret blink while the user can type.
     fn blink(&mut self, now: Instant) {
-        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let visible = self.visible();
         // Where nothing can be typed it would only keep the process awake.
         let typing = self.ui.accepts_insertion("");
         let shows = if self.active && visible && typing {
@@ -762,10 +768,19 @@ impl<'a> View<'a> {
         });
         self.select_beyond(now, shared);
         self.blink(now);
+        let visible = self.visible();
+        if let Some(n) = &mut self.native
+            && n.backend.tick(now, visible)
+        {
+            self.redraw();
+        }
+    }
+    fn visible(&self) -> bool {
+        self.frames.viewport().is_some() && !self.occlusion.hidden
     }
     /// Request a frame that is due and return when to look again.
     pub(crate) fn deadline(&mut self, now: Instant) -> Option<Instant> {
-        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let visible = self.visible();
         let frame = if !visible {
             None
         } else if self.retry.is_some() {
@@ -775,7 +790,14 @@ impl<'a> View<'a> {
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
         let timer = self.handle.local().schedule.borrow().next();
-        let own = [timer, self.caret.next, self.beyond, self.ui.deadline()];
+        let device = self.native.as_ref().and_then(|n| n.backend.deadline());
+        let own = [
+            timer,
+            self.caret.next,
+            self.beyond,
+            self.ui.deadline(),
+            device,
+        ];
         let next = own.into_iter().flatten().min();
         let Some(at) = frame else { return next };
         if at > now {

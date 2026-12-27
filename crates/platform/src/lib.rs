@@ -9,6 +9,10 @@ mod libraries;
 #[cfg(target_os = "linux")]
 pub use libraries::missing_library;
 #[cfg(windows)]
+mod canvas;
+#[cfg(windows)]
+pub use canvas::Canvas;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 pub use dialog::{DIALOGS, message, pick};

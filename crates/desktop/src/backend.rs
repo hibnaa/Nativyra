@@ -3,11 +3,12 @@
 use crate::recovery::{Action, Fault, Recovery};
 use crate::{Rect, Renderer, Scene};
 #[cfg(feature = "gpu")]
-use nativyra_render::gpu::{Gpu, Prepared, PresentError, prepare};
+use nativyra_render::gpu::{Gpu, Prepared, PresentError, prepare_then};
 #[cfg(feature = "gpu")]
 use std::{
     cell::{Cell, RefCell},
     rc::Weak,
+    sync::{Mutex, PoisonError},
 };
 use std::{
     collections::VecDeque,
@@ -122,9 +123,12 @@ fn pixels(r: Rect, (w, h): (u32, u32)) -> Option<softbuffer::Rect> {
 /// than 100 MiB with its driver.
 #[derive(Default)]
 pub(crate) struct Devices {
-    /// Loaded in advance for the first window.
+    /// Being loaded for the next window that needs one.
     #[cfg(feature = "gpu")]
-    prepared: Cell<Option<Prepared>>,
+    prepared: RefCell<Option<Prepared>>,
+    /// Windows to draw again once it is loaded.
+    #[cfg(feature = "gpu")]
+    waiting: Arc<Mutex<Vec<std::sync::Weak<Window>>>>,
     #[cfg(feature = "gpu")]
     last: Cell<u64>,
     #[cfg(feature = "gpu")]
@@ -132,11 +136,11 @@ pub(crate) struct Devices {
 }
 impl Devices {
     /// Start loading the driver on another thread if the renderer needs it.
-    pub(crate) fn prepare(renderer: Renderer) -> Self {
+    pub(crate) fn new(renderer: Renderer) -> Self {
         let devices = Self::default();
         #[cfg(feature = "gpu")]
-        if renderer != Renderer::Cpu {
-            devices.prepared.set(Some(prepare()));
+        if matches!(renderer, Renderer::Auto | Renderer::Gpu) {
+            devices.prepare();
         }
         #[cfg(not(feature = "gpu"))]
         let _ = renderer;
@@ -145,46 +149,105 @@ impl Devices {
 }
 #[cfg(feature = "gpu")]
 impl Devices {
+    fn prepare(&self) {
+        self.prepared.borrow_mut().get_or_insert_with(|| {
+            let waiting = self.waiting.clone();
+            prepare_then(move || {
+                let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                for window in waiting.drain(..).filter_map(|w| w.upgrade()) {
+                    window.request_redraw();
+                }
+            })
+        });
+    }
+    /// Whether opening would not wait for the driver. If it would, that is
+    /// loaded in the background, and the window is drawn again afterwards.
+    fn ready(&self, window: &Arc<Window>) -> bool {
+        let works = |g: &(u64, Weak<RefCell<Gpu>>)| g.1.strong_count() > 0;
+        if self.open.borrow().iter().any(works) {
+            return true;
+        }
+        self.prepare();
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        // Asked under the lock, so the notification cannot be missed.
+        if self.prepared.borrow().as_ref().is_some_and(Prepared::ready) {
+            return true;
+        }
+        let known = |w: &std::sync::Weak<Window>| w.as_ptr() == Arc::as_ptr(window);
+        if !waiting.iter().any(known) {
+            waiting.push(Arc::downgrade(window));
+        }
+        false
+    }
     /// Draw a window on a device that works, or on a new one.
     fn open(&self, window: &Arc<Window>) -> Result<Hardware> {
         let mut open = self.open.borrow_mut();
         open.retain(|(_, gpu)| gpu.strong_count() > 0);
+        let target = target(window)?;
         let shared = open.iter().find_map(|(device, gpu)| {
             // Fails after a loss, until all windows have noticed it.
             let gpu = gpu.upgrade()?;
-            let shared = gpu.borrow().share(window.clone()).ok()?;
+            let shared = gpu.borrow().share(target.clone()).ok()?;
             Some((*device, shared))
         });
         let (device, gpu) = match shared {
             Some(shared) => shared,
             None => {
                 let gpu = match self.prepared.take() {
-                    Some(prepared) => Gpu::desktop_prepared(prepared, window.clone())?,
-                    None => Gpu::desktop(window.clone())?,
+                    Some(prepared) => Gpu::desktop_prepared(prepared, target.clone())?,
+                    None => Gpu::desktop(target.clone())?,
                 };
                 self.last.set(self.last.get() + 1);
                 (self.last.get(), gpu)
             }
         };
-        let target = Arc::downgrade(window);
+        let wake = Arc::downgrade(window);
         gpu.on_device_lost(move || {
-            if let Some(window) = target.upgrade() {
+            if let Some(window) = wake.upgrade() {
                 window.request_redraw();
             }
         });
         let gpu = Rc::new(RefCell::new(gpu));
         open.push((device, Rc::downgrade(&gpu)));
-        Ok(Hardware { device, gpu })
+        Ok(Hardware {
+            device,
+            gpu,
+            #[cfg(windows)]
+            canvas: target,
+        })
     }
     /// No further window may use this device.
     fn retire(&self, device: u64) {
         self.open.borrow_mut().retain(|(d, _)| *d != device);
     }
 }
+/// What the device draws on. Only on Windows a window cannot go back to the
+/// CPU after it.
+#[cfg(all(feature = "gpu", windows))]
+fn target(window: &Window) -> Result<Arc<nativyra_platform::Canvas>> {
+    let parent = crate::view::win32_handle(window).ok_or("no native window")?;
+    let canvas = nativyra_platform::Canvas::new(parent, window.inner_size().into());
+    Ok(Arc::new(canvas.ok_or("no child window")?))
+}
+#[cfg(all(feature = "gpu", not(windows)))]
+fn target(window: &Arc<Window>) -> Result<Arc<Window>> {
+    Ok(window.clone())
+}
 #[cfg(feature = "gpu")]
 struct Hardware {
     device: u64,
+    // Fields drop in order, and the canvas has to go last.
     gpu: Rc<RefCell<Gpu>>,
+    #[cfg(windows)]
+    canvas: Arc<nativyra_platform::Canvas>,
+}
+#[cfg(feature = "gpu")]
+impl Hardware {
+    fn present(&self, scene: &Scene) -> std::result::Result<(), PresentError> {
+        #[cfg(windows)]
+        self.canvas.resize(scene.size().0, scene.size().1);
+        self.gpu.borrow_mut().present(scene)
+    }
 }
 
 enum Backend {
@@ -193,66 +256,104 @@ enum Backend {
     Hardware(Hardware),
     Software(Cpu),
 }
-impl Backend {
-    fn open(window: &Arc<Window>, hardware: bool, devices: &Devices) -> Result<Self> {
-        if hardware {
-            match Self::hardware(window, devices) {
-                Ok(backend) => return Ok(backend),
-                #[cfg(feature = "gpu")]
-                Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
-                #[cfg(not(feature = "gpu"))]
-                Err(_) => {}
-            }
+
+/// Decides for `Renderer::Adaptive` who draws.
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct Load {
+    /// Start of the period and what was drawn since.
+    start: Option<Instant>,
+    spent: Duration,
+    frames: u32,
+}
+#[cfg(feature = "gpu")]
+impl Load {
+    /// The CPU gives up after drawing for this part of a period.
+    const BUSY: (Duration, Duration) = (Duration::from_millis(100), Duration::from_millis(500));
+    /// The GPU is released after a period with at most this many frames, which
+    /// leaves room for a caret and a clock.
+    const CALM: (u32, Duration) = (20, Duration::from_secs(5));
+    /// The CPU drew a frame. Returns whether the GPU should take over.
+    fn drawn(&mut self, now: Instant, spent: Duration) -> bool {
+        if (self.start).is_none_or(|start| now.duration_since(start) > Self::BUSY.1) {
+            self.start = Some(now);
+            self.spent = Duration::ZERO;
         }
-        Ok(Self::Software(Cpu::new(window)?))
+        self.spent += spent;
+        self.spent > Self::BUSY.0
     }
-    #[cfg(feature = "gpu")]
-    fn hardware(window: &Arc<Window>, devices: &Devices) -> Result<Self> {
-        Ok(Self::Hardware(devices.open(window)?))
+    /// When to ask whether the GPU is still needed.
+    fn due(&self) -> Option<Instant> {
+        Some(self.start? + Self::CALM.1)
     }
-    #[cfg(not(feature = "gpu"))]
-    fn hardware(_: &Arc<Window>, _: &Devices) -> Result<Self> {
-        Err("built without the gpu feature".into())
+    /// Whether the GPU had little to do.
+    fn calm(&mut self, now: Instant) -> bool {
+        if self.due().is_none_or(|due| now < due) {
+            return false;
+        }
+        self.start = Some(now);
+        std::mem::take(&mut self.frames) <= Self::CALM.0
     }
 }
 
 /// Owns the backend of one window and replaces it when it fails.
 pub(crate) struct Presenter {
     backend: Backend,
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     devices: Rc<Devices>,
-    hardware: bool,
+    renderer: Renderer,
     #[cfg(feature = "gpu")]
     recovery: Recovery,
     /// Scene size when the CPU took over from working hardware.
     #[cfg(feature = "gpu")]
     fallback: Option<(u32, u32)>,
+    /// The CPU only draws until the GPU is ready.
+    #[cfg(feature = "gpu")]
+    bridging: bool,
+    #[cfg(feature = "gpu")]
+    load: Load,
+    /// The CPU shall draw the next frame and release the GPU.
+    #[cfg(feature = "gpu")]
+    leaving: bool,
+    #[cfg(feature = "gpu")]
+    hidden: Option<Instant>,
 }
+/// Returning to a window soon should not wait for the GPU.
+#[cfg(feature = "gpu")]
+const HIDDEN: Duration = Duration::from_secs(5);
 impl Presenter {
     pub(crate) fn new(
         window: &Arc<Window>,
         renderer: Renderer,
         devices: &Rc<Devices>,
     ) -> Result<Self> {
-        let software = renderer == Renderer::Cpu;
-        let backend = match renderer {
-            Renderer::Gpu => Backend::hardware(window, devices)
-                .map_err(|e| format!("the GPU cannot draw this window: {e}"))?,
-            _ => Backend::open(window, !software, devices)?,
-        };
-        Ok(Self {
-            backend,
-            ..Self::offline(software, devices.clone())
-        })
+        let mut new = Self::offline(renderer, devices.clone());
+        if renderer == Renderer::Gpu {
+            #[cfg(feature = "gpu")]
+            let opened = devices.open(window).map(Backend::Hardware);
+            #[cfg(not(feature = "gpu"))]
+            let opened: Result<Backend> = Err("built without the gpu feature".into());
+            new.backend = opened.map_err(|e| format!("the GPU cannot draw this window: {e}"))?;
+        }
+        Ok(new)
     }
-    fn offline(software: bool, devices: Rc<Devices>) -> Self {
+    fn offline(renderer: Renderer, devices: Rc<Devices>) -> Self {
         Self {
             backend: Backend::Offline,
             devices,
-            hardware: !software,
+            renderer,
             #[cfg(feature = "gpu")]
             recovery: Recovery::default(),
             #[cfg(feature = "gpu")]
             fallback: None,
+            #[cfg(feature = "gpu")]
+            bridging: false,
+            #[cfg(feature = "gpu")]
+            load: Load::default(),
+            #[cfg(feature = "gpu")]
+            leaving: false,
+            #[cfg(feature = "gpu")]
+            hidden: None,
         }
     }
     /// Release the surface and start over with the next frame. Windows that
@@ -263,7 +364,7 @@ impl Presenter {
             self.devices.retire(h.device);
         }
         // Drop the swapchain before attaching another to this window.
-        *self = Self::offline(!self.hardware, self.devices.clone());
+        *self = Self::offline(self.renderer, self.devices.clone());
     }
     /// Presentation waits for the display. The CPU path returns at once.
     pub(crate) fn synchronized(&self) -> bool {
@@ -276,14 +377,82 @@ impl Presenter {
             cpu.kept = false;
         }
     }
+    /// Give back a GPU that is not needed. Returns whether that takes a frame.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn tick(&mut self, now: Instant, visible: bool) -> bool {
+        // Elsewhere a window keeps the backend it started with.
+        let movable = matches!(self.renderer, Renderer::Auto | Renderer::Adaptive);
+        let used = matches!(self.backend, Backend::Hardware(_));
+        if !used || !movable || !cfg!(windows) {
+            self.hidden = None;
+            return false;
+        }
+        if visible {
+            self.hidden = None;
+            if self.renderer == Renderer::Adaptive && self.load.calm(now) {
+                self.leaving = true;
+            }
+            return self.leaving;
+        }
+        if now.duration_since(*self.hidden.get_or_insert(now)) >= HIDDEN {
+            self.backend = Backend::Offline;
+            self.hidden = None;
+        }
+        false
+    }
+    #[cfg(not(feature = "gpu"))]
+    pub(crate) fn tick(&mut self, _: Instant, _: bool) -> bool {
+        false
+    }
+    /// When to call `tick` again.
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        #[cfg(feature = "gpu")]
+        if cfg!(windows) && matches!(self.backend, Backend::Hardware(_)) {
+            if let Some(hidden) = self.hidden {
+                return Some(hidden + HIDDEN);
+            }
+            if self.renderer == Renderer::Adaptive && !self.leaving {
+                return self.load.due();
+            }
+        }
+        None
+    }
     /// Show the last frame again, because the system may have lost it. Returns
     /// false if that takes the scene. Hardware always draws, which also finds
     /// a lost device.
-    pub(crate) fn repeat(&mut self, window: &Window) -> Result<bool> {
+    pub(crate) fn repeat(&mut self, window: &Arc<Window>) -> Result<bool> {
+        #[cfg(feature = "gpu")]
+        if self.bridging && self.devices.ready(window) {
+            return Ok(false);
+        }
         match &mut self.backend {
             Backend::Software(cpu) => cpu.repeat(window),
             _ => Ok(false),
         }
+    }
+    /// Choose who draws this frame when nobody does.
+    #[cfg(feature = "gpu")]
+    fn choose(&mut self, window: &Arc<Window>, scene: &Scene, now: Instant) -> Result<Backend> {
+        let hardware = self.renderer != Renderer::Cpu && self.fallback.is_none();
+        if hardware && self.renderer != Renderer::Adaptive {
+            // Only Windows changes over without a visible gap.
+            let wait = self.renderer == Renderer::Gpu || !cfg!(windows);
+            if wait || self.devices.ready(window) {
+                match self.devices.open(window) {
+                    Ok(h) => return Ok(Backend::Hardware(h)),
+                    Err(e) => self.unusable(now, scene, &*e),
+                }
+            } else {
+                self.bridging = true;
+            }
+        }
+        Ok(Backend::Software(Cpu::new(window)?))
+    }
+    #[cfg(feature = "gpu")]
+    fn unusable(&mut self, now: Instant, scene: &Scene, e: &dyn std::error::Error) {
+        eprintln!("GPU initialization failed, switching to CPU: {e}");
+        self.recovery.fall_back(now);
+        self.fallback = Some(scene.size());
     }
     /// Show the scene, which changed in the damaged regions. A returned delay means that nothing was drawn and that
     /// the frame should be tried again after it.
@@ -295,33 +464,55 @@ impl Presenter {
         #[cfg_attr(not(feature = "gpu"), allow(unused_variables))] now: Instant,
     ) -> Result<Option<Duration>> {
         #[cfg(feature = "gpu")]
-        if let Some(size) = self.fallback
-            && self.recovery.retry(now, size != scene.size())
         {
-            self.fallback = None;
-            self.backend = Backend::Offline;
+            if let Some(size) = self.fallback
+                && self.recovery.retry(now, size != scene.size())
+            {
+                self.fallback = None;
+                // The CPU goes on until the driver is loaded.
+                self.bridging = cfg!(windows) && self.renderer != Renderer::Gpu;
+                if !self.bridging {
+                    self.backend = Backend::Offline;
+                }
+            }
+            if self.bridging && self.devices.ready(window) {
+                self.bridging = false;
+                match self.devices.open(window) {
+                    // The last picture stays until the first frame covers it.
+                    Ok(h) => {
+                        self.backend = Backend::Hardware(h);
+                        self.load = Load::default();
+                    }
+                    Err(e) => self.unusable(now, scene, &*e),
+                }
+            }
+            if std::mem::take(&mut self.leaving) {
+                // Drawn below the canvas, which goes away afterwards.
+                let mut cpu = Cpu::new(window)?;
+                cpu.present(window, scene, vec![scene.bounds()])?;
+                self.backend = Backend::Software(cpu);
+                self.load = Load::default();
+                return Ok(None);
+            }
         }
         loop {
             match &mut self.backend {
                 Backend::Offline => {
                     #[cfg(feature = "gpu")]
-                    let hardware = self.hardware && self.fallback.is_none();
+                    let next = self.choose(window, scene, now)?;
                     #[cfg(not(feature = "gpu"))]
-                    let hardware = self.hardware;
-                    self.backend = Backend::open(window, hardware, &self.devices)?;
+                    let next = Backend::Software(Cpu::new(window)?);
+                    self.backend = next;
                     damage = vec![scene.bounds()];
-                    #[cfg(feature = "gpu")]
-                    if hardware && matches!(self.backend, Backend::Software(_)) {
-                        self.recovery.fall_back(now);
-                        self.fallback = Some(scene.size());
-                    }
                 }
                 #[cfg(feature = "gpu")]
                 Backend::Hardware(h) => {
                     window.pre_present_notify();
-                    let result = h.gpu.borrow_mut().present(scene);
+                    let result = h.present(scene);
                     let Err(error) = result else {
                         self.recovery.presented();
+                        self.load.start.get_or_insert(now);
+                        self.load.frames += 1;
                         return Ok(None);
                     };
                     let fault = match error {
@@ -342,7 +533,21 @@ impl Presenter {
                     self.backend = Backend::Offline;
                 }
                 Backend::Software(cpu) => {
+                    #[cfg(feature = "gpu")]
+                    let start = Instant::now();
                     cpu.present(window, scene, damage)?;
+                    #[cfg(feature = "gpu")]
+                    if self.renderer == Renderer::Adaptive
+                        && self.fallback.is_none()
+                        && !self.bridging
+                        && self.load.drawn(now, start.elapsed())
+                    {
+                        self.bridging = true;
+                        // Loads the driver, and the next frame uses it.
+                        if self.devices.ready(window) {
+                            window.request_redraw();
+                        }
+                    }
                     return Ok(None);
                 }
             }
@@ -378,6 +583,34 @@ mod software_tests {
     }
 }
 
+#[cfg(all(test, feature = "gpu"))]
+mod load_tests {
+    use super::*;
+    #[test]
+    fn the_gpu_is_used_for_much_work_only() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        // A clock, and a small animation at 60 Hz.
+        for (every, spent) in [(1000, 20), (16, 1)] {
+            let mut load = Load::default();
+            let drawn = |i: u64| load.drawn(start + ms(every * i), ms(spent));
+            assert!(!(0..500).any(drawn), "{every}");
+        }
+        let mut load = Load::default();
+        let busy = (0..100).position(|i| load.drawn(start + ms(16 * i), ms(5)));
+        assert_eq!(busy, Some(20), "after a third of a second");
+        // It stays while it has work, and leaves after a period without.
+        let mut load = Load {
+            start: Some(start),
+            frames: 21,
+            ..Default::default()
+        };
+        let due = load.due().unwrap();
+        assert!(!load.calm(due - ms(1)) && !load.calm(due));
+        load.frames = 20;
+        assert!(load.calm(load.due().unwrap()));
+    }
+}
 #[cfg(all(test, windows, feature = "gpu"))]
 mod tests {
     use super::*;
@@ -396,6 +629,7 @@ mod tests {
             Arc::new(events.create_window(attributes).unwrap())
         };
         one_window(&open(128));
+        coming_and_going(&open(300));
         several_windows([64, 200, 333].map(|size| (open(size), size)));
     }
     /// Id of the device that draws the window.
@@ -406,7 +640,7 @@ mod tests {
         }
     }
     fn several_windows(windows: [(Arc<Window>, u32); 3]) {
-        let devices = Rc::new(Devices::prepare(Renderer::Gpu));
+        let devices = Rc::new(Devices::new(Renderer::Gpu));
         let now = Instant::now();
         let mut open: Vec<_> = windows
             .into_iter()
@@ -449,10 +683,48 @@ mod tests {
             .retain(|(_, g)| g.strong_count() > 0);
         assert!(devices.open.borrow().is_empty(), "nothing keeps a device");
     }
+    /// The CPU draws while the driver loads, and again after a quiet period.
+    fn coming_and_going(window: &Arc<Window>) {
+        let devices = Rc::new(Devices::new(Renderer::Cpu));
+        let scene = Scene::new(300, 300, 0x123456);
+        let mut p = Presenter::new(window, Renderer::Adaptive, &devices).unwrap();
+        let mut now = Instant::now();
+        let mut slowest = Duration::ZERO;
+        for round in 0..30 {
+            p.present(window, &scene, Vec::new(), now).unwrap();
+            assert!(matches!(p.backend, Backend::Software(_)), "round {round}");
+            p.bridging = true;
+            let limit = Instant::now() + Duration::from_secs(20);
+            while !matches!(p.backend, Backend::Hardware(_)) {
+                assert!(Instant::now() < limit, "the driver never got ready");
+                std::thread::sleep(Duration::from_millis(5));
+                p.present(window, &scene, Vec::new(), now).unwrap();
+            }
+            for _ in 0..3 {
+                p.present(window, &scene, Vec::new(), now).unwrap();
+            }
+            assert!(!p.tick(now, true), "in use");
+            now = p.deadline().unwrap();
+            let start = Instant::now();
+            if round % 2 == 0 {
+                assert!(p.tick(now, true), "little was drawn");
+                p.present(window, &scene, Vec::new(), now).unwrap();
+            } else {
+                p.tick(now, false);
+                now = p.deadline().unwrap();
+                p.tick(now, false);
+                assert!(matches!(p.backend, Backend::Offline), "hidden for long");
+            }
+            slowest = slowest.max(start.elapsed());
+            assert_eq!(p.deadline(), None, "nothing to wait for");
+        }
+        eprintln!("slowest release {slowest:?}");
+        assert!(slowest < Duration::from_secs(2), "{slowest:?}");
+    }
     fn one_window(window: &Arc<Window>) {
         let scene = Scene::new(128, 128, 0x123456);
         let now = Instant::now();
-        let devices = Rc::new(Devices::prepare(Renderer::Gpu));
+        let devices = Rc::new(Devices::new(Renderer::Gpu));
         let mut backend = Presenter::new(window, Renderer::Gpu, &devices).unwrap();
         backend.present(window, &scene, Vec::new(), now).unwrap();
         for _ in 0..3 {
@@ -463,10 +735,11 @@ mod tests {
             backend.present(window, &scene, Vec::new(), now).unwrap();
             assert!(matches!(backend.backend, Backend::Hardware(_)));
         }
-        for software in [true, false] {
-            backend = Presenter::offline(software, devices.clone());
+        for renderer in [Renderer::Cpu, Renderer::Gpu] {
+            backend = Presenter::offline(renderer, devices.clone());
             backend.present(window, &scene, Vec::new(), now).unwrap();
-            assert_eq!(matches!(backend.backend, Backend::Software(_)), software);
+            let software = matches!(backend.backend, Backend::Software(_));
+            assert_eq!(software, renderer == Renderer::Cpu);
         }
         // A scene beyond device limits is drawn on the CPU, and hardware
         // returns once the cause is gone.

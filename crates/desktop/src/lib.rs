@@ -139,13 +139,21 @@ pub trait Application {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Renderer {
     /// The GPU, or the CPU while no GPU works. The choice does not depend on
-    /// what the window shows. All windows share one graphics device, so a
+    /// what the window shows. On Windows the CPU also draws the first frames,
+    /// until the graphics driver is loaded, and a window that is hidden for a
+    /// while gives its graphics memory back. All windows share one graphics device, so a
     /// further one needs about 25 MiB.
     #[default]
     Auto,
     /// Like `Auto`, but opening the window fails if the GPU cannot be used at
-    /// that time.
+    /// that time. This has to wait for the graphics driver.
     Gpu,
+    /// The CPU while little changes, and the GPU as soon as drawing takes the
+    /// CPU too long. After five to ten seconds with little to draw the graphics
+    /// device is released again, with all its memory and the threads that
+    /// drivers wake up hundreds of times a second. Suits applications that
+    /// are open all day.
+    Adaptive,
     /// Never touch the GPU. Suits tools and dialogs with small changes. On a
     /// desktop with an NVIDIA card a simple window was on screen after 114
     /// instead of 496 ms and needed 5 instead of 150 MiB, and updating one

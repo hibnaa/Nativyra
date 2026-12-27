@@ -3,7 +3,10 @@ use super::{Data, Item, Pixels, Scene, Shape};
 use atlas::{AtlasPolicy, PAGES, SIDE, Sheet};
 use device::{Core, Status};
 use nativyra_core::Rect;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use wgpu::*;
 
 mod atlas;
@@ -74,7 +77,16 @@ fn checkpoint(stage: &str, device: Option<&Device>, owned: u64) {
 }
 
 /// Graphics objects that do not depend on a window, see [`prepare`].
-pub struct Prepared(std::thread::JoinHandle<Result<Core>>);
+pub struct Prepared {
+    core: std::thread::JoinHandle<Result<Core>>,
+    done: Arc<AtomicBool>,
+}
+impl Prepared {
+    /// Whether using it would not wait.
+    pub fn ready(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+}
 
 /// Start loading the graphics driver on another thread.
 ///
@@ -87,21 +99,41 @@ pub struct Prepared(std::thread::JoinHandle<Result<Core>>);
 /// Like [`Gpu::desktop`] this prefers Vulkan on Windows and follows an
 /// explicit `WGPU_BACKEND`.
 pub fn prepare() -> Prepared {
-    Prepared(std::thread::spawn(|| {
-        let instance = native_instance(preferred())?;
-        let adapter = select(&instance, None)?;
-        // Practically every surface supports this format. If not, only the
-        // device and the pipeline are created again.
-        Core::new(instance, adapter, TextureFormat::Bgra8Unorm, false)
-    }))
+    prepare_then(|| ())
 }
-/// Backends to try first.
-fn preferred() -> Backends {
-    Backends::from_env().unwrap_or(if cfg!(windows) {
-        Backends::VULKAN
-    } else {
-        Backends::all()
-    })
+/// Like [`prepare`], and call a function on that thread as soon as the result
+/// is [ready](Prepared::ready), also if it is a failure.
+pub fn prepare_then(notify: impl FnOnce() + Send + 'static) -> Prepared {
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    let core = std::thread::spawn(move || {
+        /// Also notifies after a panic.
+        struct Finish<F: FnOnce()>(Arc<AtomicBool>, Option<F>);
+        impl<F: FnOnce()> Drop for Finish<F> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+                if let Some(notify) = self.1.take() {
+                    notify()
+                }
+            }
+        }
+        let _finish = Finish(flag, Some(notify));
+        let load = |backends| {
+            let instance = native_instance(backends)?;
+            let adapter = select(&instance, None)?;
+            // Practically every surface supports this format. If not, only the
+            // device and the pipeline are created again.
+            Core::new(instance, adapter, TextureFormat::Bgra8Unorm, false)
+        };
+        match Backends::from_env() {
+            Some(backends) => load(backends),
+            None if cfg!(windows) => {
+                load(Backends::VULKAN).or_else(|_| load(Backends::all() - Backends::VULKAN))
+            }
+            None => load(Backends::all()),
+        }
+    });
+    Prepared { core, done }
 }
 
 fn native_instance(requested: Backends) -> Result<Instance> {
@@ -136,8 +168,10 @@ impl Gpu {
         prepared: Prepared,
         window: impl Into<SurfaceTarget<'static>> + Clone,
     ) -> Result<Self> {
-        match prepared.0.join() {
+        match prepared.core.join() {
             Ok(Ok(core)) => Self::attach(Arc::new(core), window.clone()),
+            // Both ways were tried already.
+            Ok(Err(e)) if cfg!(windows) => return Err(e),
             _ => Err("preparing the graphics driver failed".into()),
         }
         .or_else(|_| Self::desktop(window))

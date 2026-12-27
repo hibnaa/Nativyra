@@ -526,19 +526,22 @@ fn preparing_yields_a_working_renderer() {
         return; // Production code refuses software adapters.
     }
     let _exclusive = exclusive();
-    let core = prepare().0.join().unwrap().unwrap();
+    let core = prepare().core.join().unwrap().unwrap();
     assert!(!core.status.failed() && core.format == TextureFormat::Bgra8Unorm);
     drop(core);
     // Dropping an unused handle must not block while its thread is running.
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    drop(Prepared(std::thread::spawn(move || {
-        let _ = wait.recv();
-        Err("unused".into())
-    })));
+    drop(Prepared {
+        core: std::thread::spawn(move || {
+            let _ = wait.recv();
+            Err("unused".into())
+        }),
+        done: Default::default(),
+    });
     drop(release);
     // Nor fail afterwards. Waiting keeps the device within the lock.
     let unused = prepare();
-    while !unused.0.is_finished() {
+    while !unused.ready() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     drop(unused);
