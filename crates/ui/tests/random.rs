@@ -83,6 +83,8 @@ struct Host {
     text: Text,
     pixels: Vec<u32>,
     v: Viewport,
+    /// Alternates between both ways to read damage.
+    rects: bool,
 }
 impl Host {
     fn new(text: Text, v: Viewport) -> Self {
@@ -92,12 +94,20 @@ impl Host {
             text,
             pixels,
             v,
+            rects: false,
         }
     }
     fn frame(&mut self, what: impl std::fmt::Display) {
         let scene = self.ui.scene(self.v, &mut self.text);
-        if let Some(damage) = self.ui.take_damage(self.v) {
-            scene.paint(&mut self.pixels, damage).unwrap();
+        self.rects = !self.rects;
+        let damage = if self.rects {
+            self.ui.take_damage_rects(self.v)
+        } else {
+            self.ui.take_damage(self.v).into_iter().collect()
+        };
+        assert!(damage.len() <= 4);
+        for region in damage {
+            scene.paint(&mut self.pixels, region).unwrap();
         }
         let mut full = vec![0; self.pixels.len()];
         scene.paint(&mut full, scene.bounds()).unwrap();

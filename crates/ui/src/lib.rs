@@ -1,4 +1,5 @@
 //! Retained controls for the desktop driver or an embedding host.
+mod damage;
 mod edit;
 mod list;
 mod menu;
@@ -148,7 +149,7 @@ pub struct Ui {
     tokens: IdMap<Tokens>,
     signals: HashMap<TextSignal, state::State>,
     controls: Tree,
-    damage: Rect,
+    damage: damage::Damage,
     painted: Option<(Viewport, Theme)>,
     hover: Option<Id>,
     pressed: Option<Id>,
@@ -167,7 +168,7 @@ impl Default for Ui {
             signals: HashMap::new(),
             tokens: IdMap::default(),
             controls: Tree::default(),
-            damage: Rect::default(),
+            damage: damage::Damage::default(),
             painted: None,
             hover: None,
             pressed: None,
@@ -319,45 +320,12 @@ impl Ui {
         }
         true
     }
-    fn mark(&mut self, id: Id) {
-        if let Some(slot) = self.slot(id) {
-            Self::include(&mut self.damage, self.controls.node(slot).rect);
-        }
-    }
     /// Damage and accessibility for a change that shows in both.
     fn changed(&mut self, id: Id) {
         self.mark(id);
         if let Some(slot) = self.slot(id) {
             self.touch(slot, Stale::Own);
         }
-    }
-    fn include(damage: &mut Rect, r: Rect) {
-        if !r.valid() {
-            return;
-        }
-        let d = *damage;
-        *damage = if d.valid() {
-            let (x, y) = (d.x.min(r.x), d.y.min(r.y));
-            Rect::new(
-                x,
-                y,
-                (d.x + d.w).max(r.x + r.w) - x,
-                (d.y + d.h).max(r.y + r.h) - y,
-            )
-        } else {
-            r
-        };
-    }
-    /// Consume physical damage once for a persistent framebuffer. A new
-    /// viewport or palette always requires full repaint.
-    pub fn take_damage(&mut self, v: Viewport) -> Option<Rect> {
-        let damage = std::mem::take(&mut self.damage);
-        if self.painted.replace((v, self.theme)) != Some((v, self.theme)) {
-            return Some(Rect::new(0., 0., v.size().0 as f32, v.size().1 as f32));
-        }
-        damage
-            .scale(v.scale())
-            .intersect(v.bounds().scale(v.scale()))
     }
     fn below(&self, id: Option<Id>, ancestor: Slot) -> bool {
         id.and_then(|id| self.slot(id))
@@ -456,8 +424,8 @@ impl Ui {
         let Some(slot) = self.slot(id) else { return };
         let old = std::mem::replace(&mut self.controls.node_mut(slot).rect, rect);
         if old != rect {
-            Self::include(&mut self.damage, old);
-            Self::include(&mut self.damage, rect);
+            self.damage(old);
+            self.damage(rect);
             self.touch(slot, Stale::Tree);
             self.cancel_subtree(slot);
         }
