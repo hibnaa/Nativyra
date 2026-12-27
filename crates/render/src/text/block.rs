@@ -1,5 +1,5 @@
 //! A shaped line of text, possibly wrapped to several rows.
-use super::characters::Cluster;
+use super::{characters::Cluster, style::Style};
 use cosmic_text::{
     AttrsList, BufferLine, Cursor, Ellipsize, FontSystem, Hinting, LayoutGlyph, LayoutRun,
     LineEnding, Shaping, Wrap,
@@ -35,6 +35,8 @@ pub(super) struct Block {
     /// Never repeats, unlike an address.
     pub id: u64,
     pub text: Box<str>,
+    /// Font styles it was shaped with.
+    pub fonts: Box<[Style]>,
     pub rows: Vec<Row>,
     glyphs: Vec<Glyph>,
     styles: Vec<LayoutGlyph>,
@@ -51,13 +53,15 @@ pub(super) fn line_height(size: f32) -> f32 {
 }
 
 impl Block {
-    /// `text` must not contain a [`separator`].
+    /// `text` must not contain a [`separator`]. `fonts_used` are the styles
+    /// behind `attrs`.
     pub fn new(
         fonts: &mut FontSystem,
         text: &str,
         attrs: AttrsList,
         size: f32,
         width: Option<f32>,
+        fonts_used: &[Style],
     ) -> Self {
         let mut line = BufferLine::new(text, LineEnding::None, attrs, Shaping::Advanced);
         let wrap = match width {
@@ -119,6 +123,7 @@ impl Block {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             text: text.into(),
+            fonts: fonts_used.into(),
             rows,
             glyphs,
             styles,
@@ -128,6 +133,7 @@ impl Block {
     pub fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.text.len()
+            + size_of_val(&*self.fonts)
             + self.rows.len() * size_of::<Row>()
             + self.glyphs.len() * size_of::<Glyph>()
             + self.styles.len() * size_of::<LayoutGlyph>()
@@ -280,7 +286,7 @@ mod tests {
             buffer.set_wrap(Wrap::None);
             buffer.set_text(text, &attrs, Shaping::Advanced, None);
             buffer.shape_until_scroll(&mut fonts, false);
-            let block = Block::new(&mut fonts, text, AttrsList::new(&attrs), 17., None);
+            let block = Block::new(&mut fonts, text, AttrsList::new(&attrs), 17., None, &[]);
             let run = buffer.layout_runs().next().unwrap();
             let row = &block.rows[0];
             assert_eq!(
