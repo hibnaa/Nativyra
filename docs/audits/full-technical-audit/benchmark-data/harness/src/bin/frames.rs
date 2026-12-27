@@ -103,7 +103,7 @@ impl App {
         let damage = self.ui.take_damage(v);
         let mut up = 0;
         match self.out.as_mut().unwrap() {
-            Out::Gpu(g) => { g.present(&scene)?; up = g.last_image_upload_bytes(); }
+            Out::Gpu(g) => { g.present(&scene).map_err(|e| e.to_string())?; up = g.last_image_upload_bytes(); }
             Out::Cpu(c) => {
                 c.resize(NonZeroU32::new(s.width).unwrap(), NonZeroU32::new(s.height).unwrap()).map_err(|e| e.to_string())?;
                 let mut b = c.buffer_mut().map_err(|e| e.to_string())?;
