@@ -117,7 +117,7 @@ Window::after and every start timers. Window::request_frame calls Application::f
 
 Return false from Application::close_requested to keep a window with unsaved work open, and a reason from session_ending to ask Windows to wait. save_state is the last chance to store work, also after a panic in a callback.
 
-WindowOptions::renderer selects the GPU with the CPU as reserve (Auto), requires the GPU or stays on the CPU, which starts faster and suits small tools. See the measurements at Renderer::Cpu.
+WindowOptions::renderer selects the GPU with the CPU as reserve (Auto), requires the GPU (Gpu), uses it only while there is much to draw (Adaptive), or stays on the CPU (Cpu), which starts faster and suits small tools. Adaptive suits programs that are open all day. See the measurements at Renderer::Cpu.
 
 ## Drawing text
 
@@ -131,7 +131,9 @@ Desktop activation follows the same target for pointer release, keyboard and Acc
 
 Ui::set_pieces replaces a control's drawn text with fills and text runs positioned relative to its corner. Colors are theme inks with opacity, so a theme change needs no rebuild. Pieces are clipped to the control. Text pieces end in an ellipsis when they do not fit, accept Align and can highlight byte ranges with Piece::marked. Pieces have no input or accessibility of their own: keep the control's text as a complete accessible name. Labels that do not fit end in an ellipsis. Ui::set_overflow with Overflow::Fit shrinks short values such as a result first.
 
-Table combines sortable headers, a virtual list, one selected row and a scroll bar. Call layout after a resize, set_count after a model change and draw to fill the visible rows. Forward activations to event, arrow and page keys to step, and wheel, drag and drag_end to scroll, drag and release. Rows are drawn on demand, so a model of millions of rows needs no copies. Rows and scroll bars never take keyboard focus from a click. For other layouts use VirtualList::with_style(Style::Flat) and set pieces for each entry of VirtualList::rows. Recycled rows lose their pieces and kind. A chart can be one control whose pieces are its marks. Hit testing inside it uses Ui::pointer and Ui::bounds.
+A table of data with several selected rows, editing and resizable columns starts with set_rows, which takes a key for each row in the order to show, set_mode and show, which fills only cells that are new or out of date. Pass Application::control events to Table::control, keys to Table::key and take changes from next_change. The data-grid template and the datagrid example show all of it.
+
+The older way: Table combines sortable headers, a virtual list, one selected row and a scroll bar. Call layout after a resize, set_count after a model change and draw to fill the visible rows. Forward activations to event, arrow and page keys to step, and wheel, drag and drag_end to scroll, drag and release. Rows are drawn on demand, so a model of millions of rows needs no copies. Rows and scroll bars never take keyboard focus from a click. For other layouts use VirtualList::with_style(Style::Flat) and set pieces for each entry of VirtualList::rows. Recycled rows lose their pieces and kind. A chart can be one control whose pieces are its marks. Hit testing inside it uses Ui::pointer and Ui::bounds.
 
 Ui::set_kind sets the accessible role and state (heading, tab, row, menu item, toggle, progress, scroll bar, image). A selected tab or row in the Flat style is tinted.
 

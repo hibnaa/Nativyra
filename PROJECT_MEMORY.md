@@ -116,3 +116,26 @@ Next:
 3. Signing, installer and package registries need the owner.
 4. Spans of a text area do not follow edits. Texts over 1500 lines reach assistive technology in part. Tooltips have one line. The older Menu type cannot open submenus.
 5. Text areas are in the C interface, rich text is not.
+
+## Second optimization round (2026-12-27)
+
+The current state. Reports with all measurements are in docs/audits/optimization-round-2. Three states were measured in turns on one Windows machine with an RTX 4060: 082bcc0, 9aa89f0 and this round.
+
+Evidence: 260 automatic tests, 13 GPU tests each on Vulkan, DX12 and GL, device recovery with 30 changes between GPU and CPU, 16 native window scenarios and two-minute memory checks. CI passed on Windows and Linux, x64 and ARM64, at 24e0dba.
+
+Worth knowing:
+
+- A window that a flip-model swapchain presented to never shows GDI drawing again. The GPU draws on a child window for that reason (ADR 010).
+- Winit does not report hidden windows on Windows. The platform crate watches WM_WINDOWPOSCHANGED.
+- Whether a loop is vectorized can depend on the rest of the program. The blending loops in paint.rs are not inlined for that reason. Measure inside a program with a window too.
+- A program that always shows new text grows to about 20 MiB. That is the text cache, not a leak.
+- counts.json holds allocation counts that CI compares. Update it with `python tools/bench/run.py --groups tree data table --repeats 1 --save docs/benchmarks/counts.json` only for a reason stated in the commit.
+- Lint for Linux from Windows: `cargo clippy --target x86_64-unknown-linux-musl --workspace --all-targets --all-features`.
+
+Next:
+
+1. The owner decides whether `Renderer::Adaptive` becomes the default. `Auto` still wakes up about 228 times a second while visible on Vulkan.
+2. Run check.cmd from tools/bench/portable.py on AMD and Intel.
+3. About 7 handles (Vulkan) remain each time the GPU is released. Find their type.
+4. Shadows are cut at the bounds of the parent.
+5. Miri and runs of several hours were not repeated in this round.

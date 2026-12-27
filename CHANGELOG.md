@@ -10,6 +10,16 @@
 - A wheel turned with Shift scrolls horizontally. Table rows are announced as rows instead of list items.
 - Building needs Rust 1.98 or newer.
 
+### Tables, tools and idle cost
+
+- Tables select several rows, scroll sideways, resize and pin columns, edit cells in place, copy, and have rows of their own height. Rows are known by keys, so a selection survives sorting and filtering. `Table::show` fills only what changed. `Table::draw` keeps working.
+- Added `Renderer::Adaptive`, which uses the GPU only while there is much to draw. An idle window needs about 5 MiB, no video memory and no wakeups.
+- Windows: a minimized or hidden window gives the GPU back after five seconds. Windows appear before the graphics driver is loaded.
+- Windows: fixed a frozen picture after falling back from the GPU to the CPU.
+- Added an inspector (feature `inspector`, Ctrl+Shift+I), eight templates with `tools/new_app.py`, and a feature for each graphics API.
+- Added `tools/bench/run.py` to measure and compare with one command, and `tools/bench/portable.py` to test graphics on other computers.
+- Cached labels are drawn without allocating, and the CPU paints text about twice as fast.
+
 ### Layout and controls
 
 - Added a retained layout tree with rows, columns, grids, stacks, scroll areas, sizes from content and right-to-left mirroring.

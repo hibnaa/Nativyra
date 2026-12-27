@@ -22,3 +22,7 @@ The first GPU memory study, dynamic controls, wrapping layout, transactional tex
 ## Checkpoint after the technical audit
 
 Layout tree, form controls, pop-ups, multi-line editing, several windows, dialogs, motion, widget calls in the C interface and automated GPU tests are done. Open are native qualification on AMD, Intel, macOS and Wayland desktops, screen readers, physical sleep and touch, signing and installers, developer tools, further languages and a benchmark gate with thresholds. The [status report](docs/audits/full-technical-audit/25-implementation-status.md) lists every finding.
+
+## Checkpoint after the second optimization round
+
+Data grid, inspector, templates, a benchmark gate for allocations, visual baselines and release of the GPU while a window is hidden are done. Next are results from AMD and Intel hardware, the decision whether `Renderer::Adaptive` becomes the default, handles that remain after each release of the GPU, tables in the C interface, and coverage-guided fuzzing. See the [remaining problems](docs/audits/optimization-round-2/25-remaining-problems.md) and [next steps](docs/audits/optimization-round-2/26-future-roadmap.md).
