@@ -183,6 +183,7 @@ impl WindowOptions {
 mod worker;
 pub use worker::{Cancellation, Dispatcher, Worker};
 mod backend;
+mod caret;
 mod clipboard;
 mod editing;
 mod event;

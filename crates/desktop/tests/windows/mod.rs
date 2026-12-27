@@ -19,6 +19,7 @@ const SCENARIOS: &[Scenario] = &[
     ("access", access),
     ("regions", regions),
     ("editing", editing),
+    ("caret", caret),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -963,5 +964,73 @@ fn editing() {
     assert!(ui.set_max_len(field, 13));
     let app = Field { log, field };
     run(options(title), ui, app).unwrap();
+    driver();
+}
+
+/// Leaves the mouse alone, which may be the real one.
+struct Still(Log);
+impl Application for Still {
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.0.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+}
+fn caret() {
+    let title = "Nativyra caret";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        // Pixels along the middle of the empty field.
+        let middle = simulate::client_size(window).0 / 16;
+        let row = || -> Vec<u32> {
+            let pixels = 0..middle;
+            pixels.map(|x| simulate::pixel(window, x, middle)).collect()
+        };
+        let changes = |time| {
+            let end = Instant::now() + time;
+            let (mut changes, mut last) = (0, row());
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+                let now = row();
+                changes += usize::from(now != last);
+                last = now;
+            }
+            changes
+        };
+        // The desktop really activates and deactivates new windows, which
+        // can interrupt an attempt.
+        let expect = |active, time, range: std::ops::RangeInclusive<usize>| {
+            let attempts = (0..4).map(|_| {
+                simulate::send(window, System::Active(active));
+                std::thread::sleep(Duration::from_millis(300));
+                changes(time)
+            });
+            let mut seen = Vec::new();
+            for n in attempts {
+                seen.push(n);
+                if range.contains(&n) {
+                    return;
+                }
+            }
+            panic!("active {active}: the caret changed {seen:?} times");
+        };
+        let rest = Duration::from_secs(2);
+        match nativyra_platform::caret_blink() {
+            Some(blink) => expect(true, blink.time * 4, 3..=5),
+            None => expect(true, rest, 0..=0),
+        }
+        expect(false, rest, 0..=0);
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let field = ui.text_input("").unwrap();
+    ui.set_bounds(field, Rect::new(0., 0., 320., 40.));
+    ui.input(Input::Focus(field));
+    run(options(title), ui, Still(log)).unwrap();
     driver();
 }

@@ -24,15 +24,17 @@ use windows_sys::Win32::{
             IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PT_TOUCH, PostMessageW, SW_SHOWMINNOACTIVE,
             SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
             ShowWindow, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED, WM_ENDSESSION,
-            WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-            WindowFromPoint,
+            WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+            WM_SETFOCUS, WM_SETTINGCHANGE, WindowFromPoint,
         },
     },
 };
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
+    /// Tell the window that it got or lost the keyboard focus.
+    Active(bool),
     Close,
     /// Minimize or restore without taking the focus.
     Minimize(bool),
@@ -154,6 +156,12 @@ pub fn send(window: isize, event: Event) -> bool {
             };
             // SAFETY: only takes a window handle.
             return unsafe { ShowWindow(window as _, command) } != 0;
+        }
+        Event::Active(active) => {
+            let message = if active { WM_SETFOCUS } else { WM_KILLFOCUS };
+            // SAFETY: neither message carries a pointer.
+            unsafe { SendMessageW(window as _, WM_NCACTIVATE, active.into(), 0) };
+            (message, 0)
         }
         Event::Close => (WM_CLOSE, 0),
         Event::Dpi(dpi) => {

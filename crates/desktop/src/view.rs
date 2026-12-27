@@ -3,6 +3,7 @@ use crate::{
     Application, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey,
     Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
     backend::Presenter,
+    caret::{Blink, Caret},
     clipboard::{Clipboard, copy_selection},
     editing::{Action, Clicks, Limits},
     host::{Result, Shared},
@@ -123,6 +124,9 @@ pub(crate) struct View<'a> {
     pointer: Option<(f32, f32)>,
     touch: Touch,
     clicks: Clicks,
+    caret: Caret,
+    /// The window has the keyboard focus.
+    active: bool,
     /// When to repeat a frame that could not be shown.
     retry: Option<Instant>,
     /// Start of the last animated frame while an animation continues.
@@ -158,6 +162,8 @@ impl<'a> View<'a> {
             pointer: None,
             touch: Touch::default(),
             clicks: Clicks::default(),
+            caret: Caret::default(),
+            active: false,
             retry: None,
             animated: None,
             announced: None,
@@ -314,6 +320,7 @@ impl<'a> View<'a> {
         }
         self.refresh_preferences();
         window.set_visible(true);
+        self.active |= window.has_focus();
         self.resize();
         Ok(())
     }
@@ -382,11 +389,8 @@ impl<'a> View<'a> {
         {
             self.ui.input(Input::Move(x, y));
         }
-        if (response.changed || response.activated.is_some())
-            && self.frames.invalidate()
-            && let Some(n) = &self.native
-        {
-            n.window.request_redraw();
+        if response.changed || response.activated.is_some() {
+            self.redraw();
         }
     }
     fn input(&mut self, input: Input) {
@@ -420,6 +424,7 @@ impl<'a> View<'a> {
     }
     /// Returns whether the pressed control follows the pointer.
     fn press(&mut self, shared: &mut Shared) -> bool {
+        self.caret.restart();
         let mut response = self.ui.input(Input::Down);
         // Not for a press elsewhere that leaves the focus in the field.
         if self.ui.dragging_text()
@@ -482,6 +487,7 @@ impl<'a> View<'a> {
         let Some(id) = self.ui.editing() else {
             return false;
         };
+        self.caret.restart();
         let inserting = matches!(edit, Edit::Insert(_));
         let previous = self.ui.text(id).map(str::to_owned);
         let changed = self.ui.edit(edit, self.modifiers.shift_key());
@@ -626,6 +632,26 @@ impl<'a> View<'a> {
         self.ime_target = None;
         self.modifiers = Default::default();
     }
+    /// Let the caret blink while the user can type.
+    fn blink(&mut self, now: Instant) {
+        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let shows = if self.active && visible && self.ui.editing().is_some() {
+            self.caret.shows(now, Blink::system())
+        } else {
+            self.caret.restart();
+            self.active
+        };
+        if self.ui.set_caret_visible(shows) {
+            self.redraw();
+        }
+    }
+    fn redraw(&mut self) {
+        if self.frames.invalidate()
+            && let Some(n) = &self.native
+        {
+            n.window.request_redraw();
+        }
+    }
     /// Deliver timers that elapsed.
     pub(crate) fn timers(&mut self, now: Instant) {
         loop {
@@ -634,6 +660,7 @@ impl<'a> View<'a> {
             let Some(timer) = due else { break };
             self.event(Event::Timer(timer));
         }
+        self.blink(now);
     }
     /// Request a frame that is due and return when to look again.
     pub(crate) fn deadline(&mut self, now: Instant) -> Option<Instant> {
@@ -646,7 +673,8 @@ impl<'a> View<'a> {
             let animating = self.handle.local().frame.get();
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
-        let next = self.handle.local().schedule.borrow().next();
+        let timer = self.handle.local().schedule.borrow().next();
+        let next = timer.into_iter().chain(self.caret.next).min();
         let Some(at) = frame else { return next };
         if at > now {
             return next.into_iter().chain([at]).min();
@@ -735,8 +763,12 @@ impl<'a> View<'a> {
                 }
             }
             // Not every setting is broadcast. The user returns from changing it.
-            WindowEvent::Focused(true) => self.refresh_preferences(),
+            WindowEvent::Focused(true) => {
+                self.active = true;
+                self.refresh_preferences()
+            }
             WindowEvent::Focused(false) => {
+                self.active = false;
                 self.modifiers = Default::default();
                 self.pointer = None;
                 self.touch.reset();
