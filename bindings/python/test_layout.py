@@ -49,6 +49,32 @@ class UiTest(unittest.TestCase):
             with self.assertRaises(ReferenceError):
                 ui.read(field)
 
+    def test_field_modes(self):
+        with Ui(library) as ui:
+            field = ui.text_input()
+            ui.bounds(field, Rect(0, 0, 200, 40))
+            ui.input(Event.FOCUS, field)
+            self.assertEqual(ui.paste(field, "one\ttwo"), 0)
+            self.assertEqual(ui.read(field), "one two")
+            ui.edit(field, Edit.BACKSPACE_WORD)
+            self.assertEqual(ui.read(field), "one ")
+            ui.edit(field, Edit.UNDO)
+            self.assertEqual(ui.read(field), "one two")
+            ui.max_length(field, 9)
+            self.assertEqual(ui.paste(field, "\u00fc" * 3), 4)
+            self.assertEqual(ui.read(field), "one two\u00fc")
+            with self.assertRaises(ValueError):
+                ui.max_length(field, 4097)
+            ui.max_length(field, 4096)
+            ui.insert(field, "x" * 600)
+            plain = bytes(ui.paint(200, 40))
+            ui.masked(field, True)
+            self.assertNotEqual(plain, bytes(ui.paint(200, 40)))
+            ui.read_only(field, True)
+            self.assertFalse(ui.edit(field, Edit.BACKSPACE))
+            with self.assertRaises(ValueError):
+                ui.insert(field, "y")
+
     def test_tree(self):
         with Ui(library) as ui, Ui(library) as other:
             group = ui.group()

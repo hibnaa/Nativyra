@@ -40,6 +40,10 @@ int main() {
             assert(ui.insert(query, u8"東京"));
             assert(ui.edit(query, NV_BACKSPACE));
             assert(ui.read(query) == u8"東");
+            assert(ui.edit(query, NV_UNDO));
+            ui.max_length(query, 8);
+            assert(ui.paste(query, "a\nbcd") == 3);
+            assert(ui.read(query) == u8"東京a ");
         }
         ui.remove(group);
     }

@@ -27,17 +27,24 @@ NvRows nativyra_v1_visible_rows(uint32_t count, double height, double offset,
 #define NV_CAPACITY 6u
 typedef struct { uint32_t status, changed; uint64_t value; } NvResult;
 enum NvKind { NV_SET_TEXT, NV_LABEL, NV_BUTTON, NV_GROUP,
-              NV_TEXT_INPUT, NV_INSERT, NV_PREEDIT };
+              NV_TEXT_INPUT, NV_INSERT, NV_PREEDIT, NV_PASTE };
 enum NvEdit { NV_LEFT = 1, NV_RIGHT, NV_HOME, NV_END, NV_BACKSPACE, NV_DELETE,
-              NV_SELECT_ALL, NV_CANCEL_PREEDIT };
-enum NvControlOp { NV_REMOVE = 1, NV_ENABLE, NV_PARENT };
+              NV_SELECT_ALL, NV_CANCEL_PREEDIT, NV_WORD_LEFT, NV_WORD_RIGHT,
+              NV_BACKSPACE_WORD, NV_DELETE_WORD, NV_UNDO, NV_REDO };
+/* The last three apply to text fields. The limit is in bytes, 512 for a new
+   field and at most 4096. */
+enum NvControlOp { NV_REMOVE = 1, NV_ENABLE, NV_PARENT, NV_MAX_LENGTH,
+                   NV_MASKED, NV_READ_ONLY };
 enum NvEvent { NV_MOVE = 1, NV_DOWN, NV_UP, NV_CANCEL, NV_TAB, NV_BACKTAB,
                NV_ACTIVATE, NV_FOCUS, NV_CLICK, NV_LEAVE };
 
 NvResult nativyra_v1_ui_create(void);
 NvResult nativyra_v1_ui_destroy(uint64_t ui);
 /* Create with id zero or use NV_SET_TEXT on an existing id. UTF-8, max 4096
-   bytes. Supply len readable bytes until return. NULL allowed for len zero. */
+   bytes. Supply len readable bytes until return. NULL allowed for len zero.
+   NV_INSERT rejects text that does not fit or has control characters.
+   NV_PASTE turns line breaks and tabs into spaces, keeps what fits and
+   returns the number of bytes left out. */
 NvResult nativyra_v1_ui_text(uint64_t ui, uint64_t id, uint32_t kind,
                              const uint8_t *data, uint32_t len);
 /* Read committed UTF-8, no terminator. NULL and zero query the byte count.

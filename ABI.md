@@ -81,7 +81,7 @@ After the debug Cargo build run `dotnet run --project tests/dotnet -c Release`. 
 
 ## Single-line editing
 
-Create an NV_TEXT_INPUT with ui_text, assign bounds and send NV_FOCUS. The limit is 512 UTF-8 bytes without control characters or line separators. NV_PREEDIT replaces the composition preview with the caret at its end. NV_INSERT commits the supplied string over the current selection. Send these commands only to the focused field. ui_edit uses NvEdit operations with extend equal to one for selection movement or zero otherwise. ui_read returns committed UTF-8 for a live control. Pass NULL and capacity zero for the byte count, then provide writable storage of that size. A short buffer returns NV_CAPACITY without modification.
+Create an NV_TEXT_INPUT with ui_text, assign bounds and send NV_FOCUS. A new field holds 512 UTF-8 bytes without control characters or line separators. NV_MAX_LENGTH changes that up to 4096. NV_PREEDIT replaces the composition preview with the caret at its end. NV_INSERT commits the supplied string over the current selection and rejects what does not fit. NV_PASTE is meant for clipboard text: it turns line breaks and tabs into spaces, keeps whole characters that fit and returns the number of bytes left out. NV_MASKED draws dots, NV_READ_ONLY refuses edits. Send these commands only to the focused field. ui_edit uses NvEdit operations with extend equal to one for selection movement or zero otherwise. ui_read returns committed UTF-8 for a live control. Pass NULL and capacity zero for the byte count, then provide writable storage of that size. A short buffer returns NV_CAPACITY without modification.
 
 ```python
 from bindings.python.nativyra import Edit, Event, Rect, Ui
