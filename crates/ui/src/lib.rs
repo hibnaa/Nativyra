@@ -9,6 +9,7 @@ mod scroll;
 mod state;
 mod style;
 mod table;
+mod tree;
 use accesskit::{Action, ActionData, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
@@ -20,6 +21,7 @@ pub use scroll::Scrollbar;
 pub use state::TextSignal;
 pub use style::Tokens;
 pub use table::{Column, RowContent, Step, Table, TableEvent};
+use tree::{IdMap, Key, Node as Entry, ROOT, Slot, Tree};
 
 use std::{
     collections::HashMap,
@@ -96,29 +98,27 @@ impl Theme {
         radius: 4.,
     };
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
+    #[default]
     Start,
     Center,
     End,
 }
+/// Content of a control. Geometry and links are in [`tree::Node`].
+#[derive(Default)]
 struct Control {
     editor: Option<edit::Editor>,
     signal: Option<TextSignal>,
-    parent: Option<Id>,
-    group: bool,
     text: String,
     name: Option<String>,
-    rect: Rect,
     size: f32,
     align: Align,
     button: Option<Style>,
-    enabled: bool,
     live: bool,
     pieces: Vec<Piece>,
     kind: Option<Kind>,
     elide: bool,
-    tab_stop: bool,
     panel: Option<(Paint, f32)>,
     placeholder: Option<String>,
 }
@@ -148,10 +148,9 @@ pub struct Response {
 }
 
 pub struct Ui {
-    tokens: HashMap<Id, Tokens>,
+    tokens: IdMap<Tokens>,
     signals: HashMap<TextSignal, state::State>,
-    controls: HashMap<Id, Control>,
-    order: Vec<Id>,
+    controls: Tree,
     damage: Rect,
     painted: Option<(Viewport, Theme)>,
     hover: Option<Id>,
@@ -168,9 +167,8 @@ impl Default for Ui {
     fn default() -> Self {
         Self {
             signals: HashMap::new(),
-            tokens: HashMap::new(),
-            controls: HashMap::new(),
-            order: Vec::new(),
+            tokens: IdMap::default(),
+            controls: Tree::default(),
             damage: Rect::default(),
             painted: None,
             hover: None,
@@ -184,88 +182,135 @@ impl Default for Ui {
         }
     }
 }
+/// State a control receives from its ancestors.
+#[derive(Clone, Copy)]
+struct Inherited {
+    /// Intersection of all bounds so far, None before the first.
+    clip: Option<Rect>,
+    enabled: bool,
+    /// Inside the modal group, or there is none.
+    reachable: bool,
+}
+impl Inherited {
+    /// Add one control. The clip is None when nothing of it is visible.
+    fn enter(self, node: &Entry, modal: Option<Id>) -> (Option<Rect>, Self) {
+        let clip = match self.clip {
+            Some(outer) => node.rect.intersect(outer),
+            None => node.rect.valid().then_some(node.rect),
+        };
+        let inner = Self {
+            // An empty rectangle keeps everything below it hidden.
+            clip: Some(clip.unwrap_or_default()),
+            enabled: self.enabled && node.enabled,
+            reachable: self.reachable || modal == Some(node.id),
+        };
+        (clip, inner)
+    }
+}
+/// One visible control, ready to paint.
+struct Painted {
+    key: Key,
+    slot: Slot,
+    /// Index of its resolved theme.
+    theme: u32,
+    enabled: bool,
+    /// Physical pixels.
+    clip: Rect,
+}
+
 impl Ui {
+    fn insert(&mut self, text: String, size: f32, align: Align) -> Slot {
+        self.controls.insert(Control {
+            text,
+            size,
+            align,
+            ..Default::default()
+        })
+    }
+    fn id(&self, slot: Slot) -> Id {
+        self.controls.node(slot).id
+    }
+    fn slot(&self, id: Id) -> Option<Slot> {
+        self.controls.slot(id)
+    }
+    /// Content of a control that must exist.
+    fn control(&self, id: Id) -> &Control {
+        &self.controls[&id]
+    }
+    fn control_mut(&mut self, id: Id) -> Option<&mut Control> {
+        let slot = self.slot(id)?;
+        Some(self.controls.content_mut(slot))
+    }
     pub fn label(&mut self, text: impl Into<String>, size: f32, align: Align) -> Id {
-        let id = Id::fresh();
-        self.order.push(id);
-        self.controls.insert(
-            id,
-            Control {
-                signal: None,
-                editor: None,
-                group: false,
-                parent: None,
-                text: text.into(),
-                name: None,
-                rect: Rect::default(),
-                size,
-                align,
-                button: None,
-                enabled: true,
-                live: false,
-                pieces: Vec::new(),
-                kind: None,
-                elide: false,
-                tab_stop: true,
-                panel: None,
-                placeholder: None,
-            },
-        );
-        id
+        let slot = self.insert(text.into(), size, align);
+        self.id(slot)
     }
     pub fn button(&mut self, text: impl Into<String>, style: Style) -> Id {
-        let id = self.label(text, 21., Align::Center);
-        self.controls.get_mut(&id).unwrap().button = Some(style);
-        id
+        let slot = self.insert(text.into(), 21., Align::Center);
+        self.controls.content_mut(slot).button = Some(style);
+        self.controls.node_mut(slot).target = true;
+        self.id(slot)
     }
     pub fn set_name(&mut self, id: Id, name: impl Into<String>) {
-        if let Some(c) = self.controls.get_mut(&id) {
+        if let Some(c) = self.control_mut(id) {
             c.name = Some(name.into())
         }
     }
     pub fn set_live(&mut self, id: Id, live: bool) {
-        if let Some(c) = self.controls.get_mut(&id) {
+        if let Some(c) = self.control_mut(id) {
             c.live = live
         }
     }
     pub fn resolve(&self, raw: u64) -> Option<Id> {
-        self.controls.contains_key(&Id(raw)).then_some(Id(raw))
+        self.slot(Id(raw)).map(|_| Id(raw))
     }
     pub fn focused(&self) -> Option<Id> {
         self.focus
     }
     pub fn group(&mut self, bounds: Rect) -> Id {
-        let id = self.label("", 1., Align::Start);
-        let c = self.controls.get_mut(&id).unwrap();
-        c.group = true;
-        c.rect = bounds;
-        id
+        let slot = self.insert(String::new(), 1., Align::Start);
+        let node = self.controls.node_mut(slot);
+        node.group = true;
+        node.rect = bounds;
+        node.id
     }
     /// Walk from the control to its ancestors without recursive tree traversal.
     pub fn path(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
-        std::iter::successors(self.resolve(id.0), |id| self.controls[id].parent)
+        let slot = self.slot(id).unwrap_or(ROOT);
+        self.controls.path(slot).map(|s| self.id(s))
+    }
+    /// Direct children in paint order.
+    pub fn children(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        let slots = self.slot(id).map(|s| self.controls.children(s));
+        slots.into_iter().flatten().map(|s| self.id(s))
     }
     /// Parent bounds clip descendants. Coordinates remain window-relative.
     pub fn set_parent(&mut self, id: Id, parent: Option<Id>) -> bool {
-        if !self.controls.contains_key(&id)
-            || parent.is_some_and(|p| {
-                !self.controls.get(&p).is_some_and(|c| c.group) || self.path(p).any(|a| a == id)
-            })
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        let target = match parent.map(|p| self.slot(p)) {
+            None => ROOT,
+            Some(Some(p)) if self.controls.node(p).group => p,
+            _ => return false,
+        };
+        // Only a control with children can be its new parent's ancestor.
+        if target == slot
+            || !self.controls.node(slot).leaf() && self.controls.path(target).any(|a| a == slot)
         {
             return false;
         }
-        if self.controls[&id].parent != parent {
-            self.controls.get_mut(&id).unwrap().parent = parent;
+        if self.controls.node(slot).parent != target {
+            self.controls.set_parent(slot, target);
             self.mark(id);
-            self.cancel_subtree(id);
+            self.cancel_subtree(slot);
         }
         true
     }
     fn mark(&mut self, id: Id) {
-        let Some(c) = self.controls.get(&id) else {
-            return;
-        };
-        Self::include(&mut self.damage, c.rect);
+        if let Some(slot) = self.slot(id) {
+            Self::include(&mut self.damage, self.controls.node(slot).rect);
+        }
     }
     fn include(damage: &mut Rect, r: Rect) {
         if !r.valid() {
@@ -295,11 +340,15 @@ impl Ui {
             .scale(v.scale())
             .intersect(v.bounds().scale(v.scale()))
     }
-    fn cancel_subtree(&mut self, id: Id) {
-        if self.hover.is_some_and(|h| self.path(h).any(|a| a == id)) {
+    fn below(&self, id: Option<Id>, ancestor: Slot) -> bool {
+        id.and_then(|id| self.slot(id))
+            .is_some_and(|slot| self.controls.path(slot).any(|a| a == ancestor))
+    }
+    fn cancel_subtree(&mut self, slot: Slot) {
+        if self.below(self.hover, slot) {
             self.hover = None;
         }
-        if self.pressed.is_some_and(|h| self.path(h).any(|a| a == id)) {
+        if self.below(self.pressed, slot) {
             self.pressed = None;
         }
         if let Some(old) = self.focus
@@ -313,33 +362,47 @@ impl Ui {
         }
     }
     pub fn remove(&mut self, id: Id) -> bool {
-        if !self.controls.contains_key(&id) {
+        let Some(slot) = self.slot(id) else {
             return false;
-        }
+        };
         self.set_enabled(id, false);
         self.mark(id);
-        let removed: Vec<_> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&child| self.path(child).any(|p| p == id))
-            .collect();
-        for child in removed {
-            self.unbind_text(child);
-            self.tokens.remove(&child);
-            self.controls.remove(&child);
+        if !self.signals.is_empty() {
+            let mut bound = Vec::new();
+            let mut visit = |slot| {
+                if self.controls.content(slot).signal.is_some() {
+                    bound.push(self.id(slot));
+                }
+            };
+            visit(slot);
+            self.controls.walk(slot, (), |s, _, ()| {
+                visit(s);
+                Some(())
+            });
+            for id in bound {
+                self.unbind_text(id);
+            }
         }
-        self.order.retain(|child| self.controls.contains_key(child));
-        if self.modal.is_some_and(|m| !self.controls.contains_key(&m)) {
-            self.modal = None;
-        }
+        let Self {
+            controls,
+            tokens,
+            modal,
+            ..
+        } = self;
+        controls.remove(slot, |id| {
+            tokens.remove(&id);
+            if *modal == Some(id) {
+                *modal = None;
+            }
+        });
         true
     }
     pub fn text(&self, id: Id) -> Option<&str> {
-        self.controls.get(&id).map(|c| c.text.as_str())
+        self.slot(id)
+            .map(|s| self.controls.content(s).text.as_str())
     }
     pub fn set_text(&mut self, id: Id, text: &str) -> bool {
-        let Some(c) = self.controls.get_mut(&id) else {
+        let Some(c) = self.control_mut(id) else {
             return false;
         };
         if c.editor.is_some() && !edit::valid(text) {
@@ -359,7 +422,7 @@ impl Ui {
         true
     }
     pub fn set_style(&mut self, id: Id, style: Style) {
-        if let Some(c) = self.controls.get_mut(&id)
+        if let Some(c) = self.control_mut(id)
             && c.button.is_some()
             && c.button != Some(style)
         {
@@ -368,59 +431,79 @@ impl Ui {
         }
     }
     pub fn set_bounds(&mut self, id: Id, rect: Rect) {
-        if self.controls.get(&id).is_some_and(|c| c.rect != rect) {
-            self.mark(id);
-            self.controls.get_mut(&id).unwrap().rect = rect;
-            self.mark(id);
-            self.cancel_subtree(id);
+        let Some(slot) = self.slot(id) else { return };
+        let old = std::mem::replace(&mut self.controls.node_mut(slot).rect, rect);
+        if old != rect {
+            Self::include(&mut self.damage, old);
+            Self::include(&mut self.damage, rect);
+            self.cancel_subtree(slot);
         }
     }
     pub fn set_enabled(&mut self, id: Id, enabled: bool) {
-        if let Some(c) = self.controls.get_mut(&id)
-            && c.enabled != enabled
-        {
-            c.enabled = enabled;
+        let Some(slot) = self.slot(id) else { return };
+        let node = self.controls.node_mut(slot);
+        if std::mem::replace(&mut node.enabled, enabled) != enabled {
             self.mark(id);
             if !enabled {
-                self.cancel_subtree(id)
+                self.cancel_subtree(slot)
             }
         }
     }
-    fn clip(&self, id: Id) -> Option<Rect> {
-        let r = self.controls.get(&id)?.rect;
+    fn clip(&self, slot: Slot) -> Option<Rect> {
+        let r = self.controls.node(slot).rect;
         if !r.valid() {
             return None;
         }
-        self.path(id)
+        self.controls
+            .path(slot)
             .skip(1)
-            .try_fold(r, |r, p| r.intersect(self.controls[&p].rect))
-    }
-    fn enabled(&self, id: Id) -> bool {
-        self.path(id).all(|p| self.controls[&p].enabled)
+            .try_fold(r, |r, p| r.intersect(self.controls.node(p).rect))
     }
     fn interactive(&self, id: Id) -> bool {
-        self.controls
-            .get(&id)
-            .is_some_and(|c| c.button.is_some() || c.editor.is_some())
-            && self.enabled(id)
-            && self.clip(id).is_some()
-            && self.reachable(id)
+        self.slot(id).is_some_and(|slot| self.takes_input(slot))
+    }
+    fn takes_input(&self, slot: Slot) -> bool {
+        self.controls.node(slot).target
+            && self
+                .controls
+                .path(slot)
+                .all(|p| self.controls.node(p).enabled)
+            && self.clip(slot).is_some()
+            && self.reachable(slot)
     }
     fn next_focus(&self, reverse: bool) -> Option<Id> {
-        let n = self.order.len();
-        let start = self
-            .focus
-            .and_then(|id| self.order.iter().position(|&x| x == id))
-            .unwrap_or(if reverse { 0 } else { n.saturating_sub(1) });
-        (1..=n)
-            .map(|d| {
-                self.order[if reverse {
-                    (start + n - d) % n
-                } else {
-                    (start + d) % n
-                }]
-            })
-            .find(|&id| self.controls[&id].tab_stop && self.interactive(id))
+        // The order is a ring through ROOT, which is also the start when
+        // nothing has focus.
+        let mut at = self.focus.and_then(|id| self.slot(id)).unwrap_or(ROOT);
+        for _ in 0..=self.controls.len() {
+            let node = self.controls.node(at);
+            at = if reverse { node.before } else { node.after };
+            let node = self.controls.node(at);
+            if at != ROOT && node.tab_stop && self.takes_input(at) {
+                return Some(node.id);
+            }
+        }
+        None
+    }
+    /// Topmost control at a position. Groups that miss it are skipped with
+    /// all their content. A panel ends the search without being a target.
+    fn hit(&self, x: f32, y: f32) -> Option<Id> {
+        let mut top: Option<(Key, Option<Id>)> = None;
+        let start = (true, self.modal.is_none());
+        self.controls
+            .walk(ROOT, start, |_, node, (enabled, reachable)| {
+                if !node.rect.contains(x, y) {
+                    return None;
+                }
+                let enabled = enabled && node.enabled;
+                let reachable = reachable || self.modal == Some(node.id);
+                let target = node.target && enabled && reachable;
+                if (target || node.panel) && top.is_none_or(|(key, _)| key < node.key) {
+                    top = Some((node.key, target.then_some(node.id)));
+                }
+                Some((enabled, reachable))
+            });
+        top?.1
     }
     pub fn hovered(&self) -> Option<Id> {
         self.hover
@@ -435,19 +518,7 @@ impl Ui {
         match input {
             Input::Move(x, y) => {
                 self.pointer = Some((x, y));
-                // A panel ends the search without being a target itself.
-                self.hover = self
-                    .order
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&id| {
-                        let c = &self.controls[&id];
-                        c.rect.contains(x, y)
-                            && (c.panel.is_some() || self.interactive(id))
-                            && self.clip(id).is_some_and(|r| r.contains(x, y))
-                    })
-                    .filter(|&id| self.interactive(id))
+                self.hover = self.hit(x, y);
             }
             Input::Leave => {
                 self.hover = None;
@@ -455,14 +526,17 @@ impl Ui {
             }
             Input::Down | Input::Secondary => {
                 outside = self.modal.is_some_and(|m| {
-                    let r = self.clip(m).unwrap_or_default();
+                    let r = self.slot(m).and_then(|s| self.clip(s)).unwrap_or_default();
                     self.pointer.is_none_or(|(x, y)| !r.contains(x, y))
                 });
                 self.keyboard = false;
                 if !outside {
                     // List rows and scroll bars disappear while scrolling,
                     // which would move the focus to an unrelated control.
-                    self.focus = self.hover.filter(|id| self.controls[id].tab_stop);
+                    self.focus = self.hover.filter(|&id| {
+                        self.slot(id)
+                            .is_some_and(|s| self.controls.node(s).tab_stop)
+                    });
                 }
                 if matches!(input, Input::Down) {
                     self.pressed = self.hover;
@@ -499,7 +573,7 @@ impl Ui {
         }
         if self.focus != before.0
             && let Some(id) = before.0
-            && let Some(editor) = self.controls.get_mut(&id).and_then(|c| c.editor.as_mut())
+            && let Some(editor) = self.control_mut(id).and_then(|c| c.editor.as_mut())
         {
             editor.cancel();
         }
@@ -526,7 +600,7 @@ impl Ui {
                 || shown != self.keyboard
                 || before != (self.focus, self.hover, self.pressed),
             activated: activated
-                .filter(|&id| self.interactive(id) && self.controls[&id].button.is_some()),
+                .filter(|&id| self.interactive(id) && self.control(id).button.is_some()),
         }
     }
     pub fn access(&mut self, target: NodeId, action: Action) -> Response {
@@ -546,102 +620,27 @@ impl Ui {
         let Some(ActionData::Value(text)) = data else {
             return None;
         };
-        let field = self.controls[&id].editor.is_some() && self.interactive(id);
+        let field = self.control(id).editor.is_some() && self.interactive(id);
         (field && self.set_text(id, &text)).then_some(id)
     }
     pub fn semantics(&self, v: Viewport, title: &str) -> TreeUpdate {
         let root = NodeId(0);
         let mut parent = Node::new(Role::Window);
         parent.set_label(title);
-        let mut nodes = Vec::with_capacity(self.controls.len() + 1);
-        let mut children: HashMap<Id, Vec<NodeId>> = HashMap::new();
-        for &key in &self.order {
-            if let Some(p) = self.controls[&key].parent {
-                children.entry(p).or_default().push(key.node());
-            } else {
-                parent.push_child(key.node());
-            }
-        }
-        for &key in &self.order {
-            let c = &self.controls[&key];
-            let id = key.node();
-            let mut node = Node::new(if c.group {
-                Role::Group
-            } else if c.editor.is_some() {
-                Role::TextInput
-            } else if c.button.is_some() {
-                Role::Button
-            } else {
-                Role::Label
+        parent.set_children(self.child_nodes(ROOT));
+        let mut states = vec![None; self.controls.capacity()];
+        self.controls
+            .walk(ROOT, self.outermost(), |slot, node, outer| {
+                let (clip, inner) = outer.enter(node, self.modal);
+                states[slot as usize] = Some((clip, inner));
+                Some(inner)
             });
-            match c.kind {
-                None => {}
-                Some(Kind::Heading) => node.set_role(Role::Heading),
-                Some(Kind::MenuItem) => node.set_role(Role::MenuItem),
-                Some(Kind::Image) => node.set_role(Role::Image),
-                Some(Kind::Tab { selected }) => {
-                    node.set_role(Role::Tab);
-                    node.set_selected(selected);
-                }
-                Some(Kind::Row { selected }) => {
-                    node.set_role(Role::ListItem);
-                    node.set_selected(selected);
-                }
-                Some(Kind::Toggle(on)) => {
-                    node.set_role(Role::CheckBox);
-                    node.set_toggled(on.into());
-                }
-                Some(Kind::Progress(v) | Kind::ScrollBar(v)) => {
-                    node.set_role(if matches!(c.kind, Some(Kind::Progress(_))) {
-                        Role::ProgressIndicator
-                    } else {
-                        Role::ScrollBar
-                    });
-                    node.set_min_numeric_value(0.);
-                    node.set_max_numeric_value(100.);
-                    node.set_numeric_value(v * 100.);
-                }
-            }
-            if c.button.is_some() {
-                node.set_label(c.name.as_deref().unwrap_or(&c.text));
-                if self.interactive(key) {
-                    node.add_action(Action::Click);
-                    node.add_action(Action::Focus);
-                }
-            } else if c.kind.is_some() && c.editor.is_none() && !c.group {
-                // Only plain labels are read through their value.
-                node.set_label(c.name.as_deref().unwrap_or(&c.text));
-            } else {
-                node.set_value(c.text.as_str());
-                if c.editor.is_some() && self.interactive(key) {
-                    node.add_action(Action::Focus);
-                    node.add_action(Action::SetValue);
-                }
-                if let Some(name) = &c.name {
-                    node.set_label(name.as_str())
-                }
-            }
-            if c.live {
-                node.set_live(Live::Polite)
-            }
-            if !self.enabled(key) {
-                node.set_disabled()
-            }
-            let r = self.clip(key).unwrap_or_default().scale(v.scale());
-            if !r.valid() {
-                node.set_hidden()
-            } else {
-                node.set_bounds(accesskit::Rect::new(
-                    r.x as f64,
-                    r.y as f64,
-                    (r.x + r.w) as f64,
-                    (r.y + r.h) as f64,
-                ))
-            }
-            if let Some(ids) = children.remove(&key) {
-                node.set_children(ids);
-            }
-            nodes.push((id, node));
+        let mut nodes = Vec::with_capacity(self.controls.len() + 1);
+        let mut at = self.controls.node(ROOT).after;
+        while at != ROOT {
+            let (clip, state) = states[at as usize].expect("every control is in the tree");
+            nodes.push(self.semantic_node(at, clip, state, v.scale()));
+            at = self.controls.node(at).after;
         }
         nodes.push((root, parent));
         TreeUpdate {
@@ -651,34 +650,161 @@ impl Ui {
             focus: self.focus.map_or(root, Id::node),
         }
     }
+    fn outermost(&self) -> Inherited {
+        Inherited {
+            clip: None,
+            enabled: true,
+            reachable: self.modal.is_none(),
+        }
+    }
+    fn child_nodes(&self, slot: Slot) -> Vec<NodeId> {
+        let children = self.controls.children(slot);
+        children.into_iter().map(|s| self.id(s).node()).collect()
+    }
+    fn semantic_node(
+        &self,
+        slot: Slot,
+        clip: Option<Rect>,
+        state: Inherited,
+        scale: f32,
+    ) -> (NodeId, Node) {
+        let entry = self.controls.node(slot);
+        let c = self.controls.content(slot);
+        let interactive = entry.target && state.enabled && state.reachable && clip.is_some();
+        let mut node = Node::new(if entry.group {
+            Role::Group
+        } else if c.editor.is_some() {
+            Role::TextInput
+        } else if c.button.is_some() {
+            Role::Button
+        } else {
+            Role::Label
+        });
+        match c.kind {
+            None => {}
+            Some(Kind::Heading) => node.set_role(Role::Heading),
+            Some(Kind::MenuItem) => node.set_role(Role::MenuItem),
+            Some(Kind::Image) => node.set_role(Role::Image),
+            Some(Kind::Tab { selected }) => {
+                node.set_role(Role::Tab);
+                node.set_selected(selected);
+            }
+            Some(Kind::Row { selected }) => {
+                node.set_role(Role::ListItem);
+                node.set_selected(selected);
+            }
+            Some(Kind::Toggle(on)) => {
+                node.set_role(Role::CheckBox);
+                node.set_toggled(on.into());
+            }
+            Some(Kind::Progress(v) | Kind::ScrollBar(v)) => {
+                node.set_role(if matches!(c.kind, Some(Kind::Progress(_))) {
+                    Role::ProgressIndicator
+                } else {
+                    Role::ScrollBar
+                });
+                node.set_min_numeric_value(0.);
+                node.set_max_numeric_value(100.);
+                node.set_numeric_value(v * 100.);
+            }
+        }
+        if c.button.is_some() {
+            node.set_label(c.name.as_deref().unwrap_or(&c.text));
+            if interactive {
+                node.add_action(Action::Click);
+                node.add_action(Action::Focus);
+            }
+        } else if c.kind.is_some() && c.editor.is_none() && !entry.group {
+            // Only plain labels are read through their value.
+            node.set_label(c.name.as_deref().unwrap_or(&c.text));
+        } else {
+            node.set_value(c.text.as_str());
+            if c.editor.is_some() && interactive {
+                node.add_action(Action::Focus);
+                node.add_action(Action::SetValue);
+            }
+            if let Some(name) = &c.name {
+                node.set_label(name.as_str())
+            }
+        }
+        if c.live {
+            node.set_live(Live::Polite)
+        }
+        if !state.enabled {
+            node.set_disabled()
+        }
+        match clip.map(|r| r.scale(scale)).filter(|r| r.valid()) {
+            None => node.set_hidden(),
+            Some(r) => node.set_bounds(accesskit::Rect::new(
+                r.x as f64,
+                r.y as f64,
+                (r.x + r.w) as f64,
+                (r.y + r.h) as f64,
+            )),
+        }
+        if !entry.leaf() {
+            node.set_children(self.child_nodes(slot));
+        }
+        (entry.id.node(), node)
+    }
+    /// Everything on screen in paint order, and the themes in use. Groups that
+    /// are off screen are skipped with all their content.
+    fn painted(&self, scale: f32, screen: Rect) -> (Vec<Painted>, Vec<Theme>) {
+        let mut themes = vec![self.theme];
+        let mut painted: Vec<Painted> = Vec::new();
+        let mut sorted = true;
+        let start = (self.outermost(), 0);
+        self.controls
+            .walk(ROOT, start, |slot, node, (outer, theme)| {
+                let (clip, inner) = outer.enter(node, self.modal);
+                let clip = clip?.scale(scale);
+                clip.intersect(screen)?;
+                let mut theme: u32 = theme;
+                if !self.tokens.is_empty()
+                    && let Some(tokens) = self.tokens.get(&node.id)
+                {
+                    let resolved = tokens.over(&themes[theme as usize]);
+                    theme = themes.len() as u32;
+                    themes.push(resolved);
+                }
+                if !node.group || node.panel {
+                    sorted &= painted.last().is_none_or(|last| last.key < node.key);
+                    painted.push(Painted {
+                        key: node.key,
+                        slot,
+                        theme,
+                        enabled: inner.enabled,
+                        clip,
+                    });
+                }
+                Some((inner, theme))
+            });
+        if !sorted {
+            painted.sort_unstable_by_key(|p| p.key);
+        }
+        (painted, themes)
+    }
     pub fn scene(&self, v: Viewport, text: &mut Text) -> Scene {
         let t = self.theme;
         let (width, height) = v.size();
         let mut scene = Scene::new(width, height, t.background);
         let s = v.scale();
-        for &key in &self.order {
-            let c = &self.controls[&key];
-            if c.group && c.panel.is_none() {
-                continue;
-            }
-            let Some(clip) = self.clip(key).map(|r| r.scale(s)) else {
-                continue;
-            };
-            let id = Some(key);
-            let r = c.rect.scale(s);
-            if clip.intersect(scene.bounds()).is_none() {
-                continue;
-            }
+        let (painted, themes) = self.painted(s, scene.bounds());
+        for item in painted {
+            let c = self.controls.content(item.slot);
+            let node = self.controls.node(item.slot);
+            let t = &themes[item.theme as usize];
+            let (id, clip) = (Some(node.id), item.clip);
+            let r = node.rect.scale(s);
             if let Some((paint, radius)) = c.panel {
-                let color = paint.resolve(&self.theme_for(key).unwrap());
+                let color = paint.resolve(t);
                 scene.fill_clipped(r, radius * s, color, clip);
                 continue;
             }
             if c.editor.is_some() {
-                self.draw_editor(key, text, &mut scene, s, clip);
+                self.draw_editor(&item, t, text, &mut scene, s);
                 continue;
             }
-            let t = self.theme_for(key).unwrap();
             let mut fg = t.foreground;
             if let Some(style) = c.button {
                 let bg = match style {
@@ -728,11 +854,11 @@ impl Ui {
                 }
             }
             if !c.pieces.is_empty() {
-                self.draw_pieces(key, text, &mut scene, s, clip);
+                self.draw_pieces(&item, t, text, &mut scene, s);
                 continue;
             }
             let mut color = rgb(fg);
-            if !self.enabled(key) {
+            if !item.enabled {
                 color[3] = 100
             }
             let size = (c.size * s).min(r.h / 1.4);

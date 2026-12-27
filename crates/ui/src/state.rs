@@ -26,18 +26,17 @@ impl Ui {
         self.signals.get(&signal).map(|s| s.value.as_str())
     }
     pub fn bind_text(&mut self, id: Id, signal: TextSignal) -> bool {
-        if !self.controls.get(&id).is_some_and(|c| !c.group) || !self.signals.contains_key(&signal)
-        {
+        if self.slot(id).is_none() || self.is_group(id) || !self.signals.contains_key(&signal) {
             return false;
         }
-        if self.controls[&id].editor.is_some() && !super::edit::valid(&self.signals[&signal].value)
-        {
+        if self.control(id).editor.is_some() && !super::edit::valid(&self.signals[&signal].value) {
             return false;
         }
         self.unbind_text(id);
         let state = self.signals.get_mut(&signal).unwrap();
         state.subscribers.insert(id);
-        let control = self.controls.get_mut(&id).unwrap();
+        let slot = self.controls.slot(id).unwrap();
+        let control = self.controls.content_mut(slot);
         control.signal = Some(signal);
         if state.value != control.text {
             control.text.clone_from(&state.value);
@@ -49,7 +48,7 @@ impl Ui {
         true
     }
     pub fn unbind_text(&mut self, id: Id) -> bool {
-        let Some(key) = self.controls.get_mut(&id).and_then(|c| c.signal.take()) else {
+        let Some(key) = self.control_mut(id).and_then(|c| c.signal.take()) else {
             return false;
         };
         self.signals.get_mut(&key).unwrap().subscribers.remove(&id)
@@ -60,7 +59,7 @@ impl Ui {
             return false;
         };
         for id in state.subscribers {
-            self.controls.get_mut(&id).unwrap().signal = None;
+            self.control_mut(id).unwrap().signal = None;
         }
         true
     }
@@ -77,7 +76,7 @@ impl Ui {
                     && state
                         .subscribers
                         .iter()
-                        .any(|id| self.controls[id].editor.is_some())
+                        .any(|&id| self.control(id).editor.is_some())
             })
         }) {
             return None;
@@ -91,12 +90,13 @@ impl Ui {
             changed = true;
             value.clone_into(&mut state.value);
             for &id in &state.subscribers {
-                let control = self.controls.get_mut(&id).unwrap();
+                let slot = self.controls.slot(id).unwrap();
+                let control = self.controls.content_mut(slot);
                 value.clone_into(&mut control.text);
                 if control.editor.is_some() {
                     control.editor = Some(super::edit::Editor::end(value.len()));
                 }
-                Self::include(&mut self.damage, control.rect);
+                Self::include(&mut self.damage, self.controls.node(slot).rect);
             }
         }
         Some(changed)

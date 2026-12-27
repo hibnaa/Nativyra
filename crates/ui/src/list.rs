@@ -69,15 +69,12 @@ impl VirtualList {
         offset: f64,
         mut format: impl FnMut(usize, &mut String),
     ) -> Option<Range<usize>> {
-        if !bounds.valid()
-            || !offset.is_finite()
-            || !ui.controls.contains_key(&self.group)
-            || self.rows.iter().any(|id| {
-                ui.controls
-                    .get(id)
-                    .is_none_or(|c| c.parent != Some(self.group))
-            })
-        {
+        let group = ui.slot(self.group)?;
+        let mine = |id: &Id| {
+            ui.slot(*id)
+                .is_some_and(|s| ui.controls.node(s).parent == group)
+        };
+        if !bounds.valid() || !offset.is_finite() || !self.rows.iter().all(mine) {
             return None;
         }
         let viewport = f64::from(bounds.h);
@@ -100,46 +97,41 @@ impl VirtualList {
                 pool.push(id);
             }
         }
-        // Keep traversal order independent of scroll direction. All managed
-        // rows are placed directly after their group in the ordered list.
-        let mut insert = 0;
-        let mut kept = 0;
-        let group = self.group;
-        let managed: std::collections::HashSet<_> = self.rows.iter().copied().collect();
-        ui.order.retain(|id| {
-            let keep = !managed.contains(id);
-            if keep {
-                kept += 1;
-            }
-            if *id == group {
-                insert = kept;
-            }
-            keep
-        });
+        // Rows stay directly behind their group in the shared order, whatever
+        // the scroll direction. Other controls are never visited.
+        let key = ui.controls.node(group).key;
+        let mut before = group;
         for index in range.clone() {
-            let id = if let Some(id) = self.row(index) {
-                id
-            } else if let Some(old) = pool.pop() {
-                let mut c = ui.controls.remove(&old).unwrap();
+            let slot = if let Some(slot) = self.row(index).and_then(|id| ui.slot(id)) {
+                slot
+            } else if let Some(slot) = pool.pop().and_then(|old| ui.slot(old)) {
+                // Whatever the application put inside belonged to the old row.
+                for child in ui.controls.children(slot) {
+                    ui.remove(ui.id(child));
+                }
+                ui.controls.renew(slot, key.row(index), before);
+                let node = ui.controls.node_mut(slot);
+                node.enabled = true;
+                node.rect = Rect::default();
+                let c = ui.controls.content_mut(slot);
                 c.text.clear();
                 c.name = None;
                 c.live = false;
-                c.enabled = true;
                 c.button = Some(self.style);
                 c.pieces.clear();
                 c.kind = None;
-                c.rect = Rect::default();
-                let fresh = Id::fresh();
-                ui.controls.insert(fresh, c);
-                fresh
+                slot
             } else {
                 let id = ui.button("", self.style);
                 ui.set_tab_stop(id, self.style != Style::Flat);
-                ui.order.pop();
-                ui.controls.get_mut(&id).unwrap().parent = Some(group);
-                id
+                let slot = ui.slot(id)?;
+                ui.controls.place(slot, key.row(index), before);
+                ui.controls.set_parent(slot, group);
+                slot
             };
-            if self.style == Style::Flat && ui.controls[&id].kind.is_none() {
+            before = slot;
+            let id = ui.id(slot);
+            if self.style == Style::Flat && ui.controls.content(slot).kind.is_none() {
                 ui.set_kind(id, Kind::Row { selected: false });
             }
             let y = bounds.y + (index as f64 * self.height - offset) as f32;
@@ -147,16 +139,15 @@ impl VirtualList {
             next.push(id);
         }
         for old in pool {
-            ui.controls.remove(&old);
+            ui.remove(old);
         }
-        ui.order.splice(insert..insert, next.iter().copied());
         self.first = range.start;
         self.rows = next;
         self.offset = offset;
         // Restore the full tree before invoking any application code.
         for index in range.clone().filter(|i| !previous.contains(i)) {
             let id = self.rows[index - self.first];
-            format(index, &mut ui.controls.get_mut(&id).unwrap().text);
+            format(index, &mut ui.control_mut(id)?.text);
         }
         Some(range)
     }
@@ -223,5 +214,30 @@ mod tests {
         assert_eq!(ui.controls.len(), 1);
         ui.remove(list.group());
         assert!(list.show(&mut ui, bounds, 5, 0., label).is_none());
+    }
+    #[test]
+    fn recycled_rows_drop_their_content_and_repaint() {
+        let mut ui = Ui::default();
+        let v = Viewport::new(100, 100, 1.).unwrap();
+        let mut list = VirtualList::new(&mut ui, 20., 0).unwrap();
+        let bounds = Rect::new(0., 0., 100., 100.);
+        list.show(&mut ui, bounds, 100, 0., |_, _| {}).unwrap();
+        let row = list.row(1).unwrap();
+        let inner = ui.group(bounds);
+        ui.controls
+            .set_parent(ui.slot(inner).unwrap(), ui.slot(row).unwrap());
+        ui.set_enabled(row, false);
+        ui.take_damage(v);
+        // Nothing replaces the disabled row, so its pixels must be damaged.
+        list.show(&mut ui, bounds, 1, 0., |_, _| {}).unwrap();
+        assert_eq!(ui.take_damage(v), Some(Rect::new(0., 20., 100., 80.)));
+        assert_eq!(
+            (ui.resolve(row.raw()), ui.resolve(inner.raw())),
+            (None, None)
+        );
+        list.show(&mut ui, bounds, 100, 400., |_, _| {}).unwrap();
+        assert_eq!(ui.controls.len(), 6);
+        let order: Vec<Id> = ui.children(list.group()).collect();
+        assert_eq!(order, list.rows().map(|r| r.1).collect::<Vec<_>>());
     }
 }

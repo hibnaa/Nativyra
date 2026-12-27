@@ -1,0 +1,347 @@
+//! Control storage: an arena with tree links and one shared order. Slots are
+//! reused but identities never are, so a stale or foreign Id finds nothing.
+use super::{Control, Id};
+use nativyra_core::Rect;
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+    ops::Index,
+};
+
+/// Identities are counters. Multiplying by an odd constant spreads their bits
+/// and keeps neighbors in different buckets.
+#[derive(Default)]
+pub(super) struct IdHasher(u64);
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(self.0 ^ u64::from(b));
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+pub(super) type IdMap<T> = HashMap<Id, T, BuildHasherDefault<IdHasher>>;
+
+pub(super) type Slot = u32;
+/// Not a control: parent of everything without a parent and both ends of the
+/// shared order. As a link it means that there is no neighbor.
+pub(super) const ROOT: Slot = 0;
+
+/// Paint, tab and hit order is creation order, independent of the tree. The
+/// rows of a virtual list share the number of their group, which keeps them
+/// directly behind it without renumbering anything else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Key(u64, u64);
+impl Key {
+    pub fn row(self, index: usize) -> Self {
+        Self(self.0, index as u64 + 1)
+    }
+}
+
+/// Links and the few fields that are read while visiting many controls.
+pub(super) struct Node {
+    pub id: Id,
+    pub key: Key,
+    pub rect: Rect,
+    pub parent: Slot,
+    first: Slot,
+    last: Slot,
+    previous: Slot,
+    next: Slot,
+    /// Neighbors in the shared order.
+    pub before: Slot,
+    pub after: Slot,
+    pub enabled: bool,
+    pub group: bool,
+    pub panel: bool,
+    /// Takes input: a button or a text field.
+    pub target: bool,
+    pub tab_stop: bool,
+}
+impl Node {
+    fn new(id: Id, key: Key) -> Self {
+        Self {
+            id,
+            key,
+            rect: Rect::default(),
+            parent: ROOT,
+            first: ROOT,
+            last: ROOT,
+            previous: ROOT,
+            next: ROOT,
+            before: ROOT,
+            after: ROOT,
+            enabled: true,
+            group: false,
+            panel: false,
+            target: false,
+            tab_stop: true,
+        }
+    }
+    pub fn leaf(&self) -> bool {
+        self.first == ROOT
+    }
+}
+
+pub(super) struct Tree {
+    slots: IdMap<Slot>,
+    nodes: Vec<Node>,
+    contents: Vec<Control>,
+    free: Vec<Slot>,
+    created: u64,
+}
+impl Default for Tree {
+    fn default() -> Self {
+        Self {
+            slots: IdMap::default(),
+            nodes: vec![Node::new(Id(0), Key::default())],
+            contents: vec![Control::default()],
+            free: Vec::new(),
+            created: 0,
+        }
+    }
+}
+impl Index<&Id> for Tree {
+    type Output = Control;
+    fn index(&self, id: &Id) -> &Control {
+        self.content(self.slots[id])
+    }
+}
+impl Tree {
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+    /// One more than the highest slot ever used.
+    pub fn capacity(&self) -> usize {
+        self.nodes.len()
+    }
+    pub fn slot(&self, id: Id) -> Option<Slot> {
+        self.slots.get(&id).copied()
+    }
+    pub fn node(&self, slot: Slot) -> &Node {
+        &self.nodes[slot as usize]
+    }
+    pub fn node_mut(&mut self, slot: Slot) -> &mut Node {
+        &mut self.nodes[slot as usize]
+    }
+    pub fn content(&self, slot: Slot) -> &Control {
+        &self.contents[slot as usize]
+    }
+    pub fn content_mut(&mut self, slot: Slot) -> &mut Control {
+        &mut self.contents[slot as usize]
+    }
+
+    /// Add a control without a parent at the end of the order.
+    pub fn insert(&mut self, control: Control) -> Slot {
+        self.created += 1;
+        let node = Node::new(Id::fresh(), Key(self.created, 0));
+        let id = node.id;
+        let slot = if let Some(slot) = self.free.pop() {
+            self.nodes[slot as usize] = node;
+            self.contents[slot as usize] = control;
+            slot
+        } else {
+            let slot = Slot::try_from(self.nodes.len()).expect("too many controls");
+            self.nodes.push(node);
+            self.contents.push(control);
+            slot
+        };
+        self.slots.insert(id, slot);
+        self.enter_order(slot, self.nodes[0].before);
+        self.attach(slot, ROOT);
+        slot
+    }
+    /// Remove one control. Its children must be gone already.
+    fn delete(&mut self, slot: Slot) {
+        debug_assert!(self.node(slot).leaf());
+        self.detach(slot);
+        self.leave_order(slot);
+        self.slots.remove(&self.nodes[slot as usize].id);
+        self.contents[slot as usize] = Control::default();
+        self.free.push(slot);
+    }
+    /// Remove a control with everything below it, children first.
+    pub fn remove(&mut self, slot: Slot, mut removed: impl FnMut(Id)) {
+        let mut at = slot;
+        loop {
+            while !self.node(at).leaf() {
+                at = self.node(at).last;
+            }
+            let Node { id, parent, .. } = *self.node(at);
+            self.delete(at);
+            removed(id);
+            if at == slot {
+                return;
+            }
+            at = parent;
+        }
+    }
+    /// Give a row a new identity and place in the order, keeping its content.
+    pub fn renew(&mut self, slot: Slot, key: Key, before: Slot) {
+        let old = std::mem::replace(&mut self.node_mut(slot).id, Id::fresh());
+        self.slots.remove(&old);
+        self.slots.insert(self.nodes[slot as usize].id, slot);
+        self.place(slot, key, before);
+    }
+    /// Move a control directly behind another one in the shared order.
+    pub fn place(&mut self, slot: Slot, key: Key, before: Slot) {
+        self.leave_order(slot);
+        self.node_mut(slot).key = key;
+        self.enter_order(slot, before);
+        let parent = self.node(slot).parent;
+        self.set_parent(slot, parent);
+    }
+    pub fn set_parent(&mut self, slot: Slot, parent: Slot) {
+        self.detach(slot);
+        self.attach(slot, parent);
+    }
+
+    fn enter_order(&mut self, slot: Slot, before: Slot) {
+        let after = std::mem::replace(&mut self.node_mut(before).after, slot);
+        self.node_mut(after).before = slot;
+        let node = self.node_mut(slot);
+        (node.before, node.after) = (before, after);
+    }
+    fn leave_order(&mut self, slot: Slot) {
+        let Node { before, after, .. } = *self.node(slot);
+        self.node_mut(before).after = after;
+        self.node_mut(after).before = before;
+    }
+    /// Child lists are in arrival order, which nearly always is the shared
+    /// order as well. Whoever depends on that order compares keys.
+    fn attach(&mut self, slot: Slot, parent: Slot) {
+        let Node { first, last, .. } = *self.node(parent);
+        // Rows scrolled in at the top come before their siblings.
+        let front = first != ROOT && self.node(slot).key < self.node(first).key;
+        let (previous, next) = if front { (ROOT, first) } else { (last, ROOT) };
+        self.link(parent, previous, slot);
+        self.link(parent, slot, next);
+        self.node_mut(slot).parent = parent;
+    }
+    fn detach(&mut self, slot: Slot) {
+        let Node {
+            parent,
+            previous,
+            next,
+            ..
+        } = *self.node(slot);
+        self.link(parent, previous, next);
+    }
+    fn link(&mut self, parent: Slot, left: Slot, right: Slot) {
+        if left == ROOT {
+            self.node_mut(parent).first = right;
+        } else {
+            self.node_mut(left).next = right;
+        }
+        if right == ROOT {
+            self.node_mut(parent).last = left;
+        } else {
+            self.node_mut(right).previous = left;
+        }
+    }
+
+    /// The control and its ancestors, nearest first.
+    pub fn path(&self, slot: Slot) -> impl Iterator<Item = Slot> + '_ {
+        std::iter::successors((slot != ROOT).then_some(slot), |&s| {
+            let parent = self.node(s).parent;
+            (parent != ROOT).then_some(parent)
+        })
+    }
+    /// Direct children in the shared order.
+    pub fn children(&self, slot: Slot) -> Vec<Slot> {
+        let mut list = Vec::new();
+        let mut at = self.node(slot).first;
+        while at != ROOT {
+            list.push(at);
+            at = self.node(at).next;
+        }
+        if !list.is_sorted_by_key(|&s| self.node(s).key) {
+            list.sort_unstable_by_key(|&s| self.node(s).key);
+        }
+        list
+    }
+    /// Visit everything below `top`, parents before children. State passes
+    /// from each control to its children, and None leaves them out. Uses no
+    /// recursion, so nesting depth is limited by memory only.
+    pub fn walk<T: Copy>(
+        &self,
+        top: Slot,
+        state: T,
+        mut enter: impl FnMut(Slot, &Node, T) -> Option<T>,
+    ) {
+        let mut state = state;
+        let mut outer = Vec::new();
+        let mut at = self.node(top).first;
+        while at != ROOT {
+            let node = self.node(at);
+            if let Some(inner) = enter(at, node, state)
+                && !node.leaf()
+            {
+                outer.push(state);
+                state = inner;
+                at = node.first;
+                continue;
+            }
+            let mut node = node;
+            while node.next == ROOT {
+                let Some(back) = outer.pop() else { return };
+                state = back;
+                node = self.node(node.parent);
+            }
+            at = node.next;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn order(t: &Tree) -> Vec<Slot> {
+        std::iter::successors(Some(t.node(ROOT).after), |&s| Some(t.node(s).after))
+            .take_while(|&s| s != ROOT)
+            .collect()
+    }
+    #[test]
+    fn links_order_and_reuse() {
+        let mut t = Tree::default();
+        let [a, b, c, d] = [(); 4].map(|_| t.insert(Control::default()));
+        t.set_parent(d, a);
+        t.set_parent(c, a);
+        t.set_parent(b, c);
+        assert_eq!(t.children(a), [c, d]);
+        assert_eq!(t.path(b).collect::<Vec<_>>(), [b, c, a]);
+        assert_eq!(order(&t), [a, b, c, d]);
+        let mut seen = Vec::new();
+        t.walk(ROOT, 0, |slot, _, depth| {
+            seen.push((slot, depth));
+            (slot != c).then_some(depth + 1)
+        });
+        assert_eq!(seen, [(a, 0), (c, 1), (d, 1)]);
+
+        // A row goes behind its group and before everything created later.
+        let row = t.insert(Control::default());
+        t.set_parent(row, a);
+        let key = t.node(a).key;
+        t.renew(row, key.row(7), a);
+        assert_eq!(order(&t), [a, row, b, c, d]);
+        assert_eq!(t.children(a), [row, c, d]);
+        assert!(t.node(row).key > key && t.node(row).key < t.node(b).key);
+
+        let stale = t.node(b).id;
+        let mut removed = 0;
+        t.remove(c, |_| removed += 1);
+        assert_eq!((removed, t.len(), t.slot(stale)), (2, 3, None));
+        assert_eq!(order(&t), [a, row, d]);
+        assert_eq!(t.children(a), [row, d]);
+        let fresh = t.insert(Control::default());
+        assert!([b, c].contains(&fresh) && t.node(fresh).id != stale);
+        assert_eq!(t.slot(stale), None);
+        t.remove(a, |_| {});
+        assert_eq!((order(&t), t.children(ROOT)), (vec![fresh], vec![fresh]));
+    }
+}

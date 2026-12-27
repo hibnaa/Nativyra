@@ -77,44 +77,45 @@ impl Ui {
         if !valid(value) {
             return None;
         }
-        let id = self.label(value, 18., Align::Start);
-        self.controls.get_mut(&id).unwrap().editor = Some(Editor::end(value.len()));
-        Some(id)
+        let slot = self.insert(value.to_owned(), 18., Align::Start);
+        self.controls.content_mut(slot).editor = Some(Editor::end(value.len()));
+        self.controls.node_mut(slot).target = true;
+        Some(self.id(slot))
     }
     /// Hint shown while the field is empty. Set an accessible name as well.
     pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
-        if let Some(c) = self.controls.get_mut(&id) {
+        if let Some(c) = self.control_mut(id) {
             c.placeholder = Some(text.into());
             self.mark(id);
         }
     }
     pub fn hovering_text(&self) -> bool {
         self.hover
-            .is_some_and(|id| self.controls[&id].editor.is_some())
+            .is_some_and(|id| self.control(id).editor.is_some())
     }
     pub fn dragging_text(&self) -> bool {
         self.pressed.is_some() && self.pressed == self.editing()
     }
     pub fn editing(&self) -> Option<Id> {
-        self.focus.filter(|id| self.controls[id].editor.is_some())
+        self.focus.filter(|&id| self.control(id).editor.is_some())
     }
     pub fn accepts_insertion(&self, text: &str) -> bool {
         let Some(id) = self.editing() else {
             return false;
         };
-        let c = &self.controls[&id];
+        let c = self.control(id);
         valid(text)
             && c.text.len() - c.editor.as_ref().unwrap().selection().len() + text.len() <= 512
     }
     pub fn selected_text(&self) -> Option<&str> {
-        let c = &self.controls[&self.editing()?];
+        let c = self.control(self.editing()?);
         c.text.get(c.editor.as_ref()?.selection())
     }
     pub fn edit(&mut self, command: Edit<'_>, extend: bool) -> bool {
         let Some(id) = self.editing() else {
             return false;
         };
-        let c = &self.controls[&id];
+        let c = self.control(id);
         let s = &c.text;
         let old = c.editor.as_ref().unwrap();
         let mut e = old.clone();
@@ -177,7 +178,7 @@ impl Ui {
                     return false;
                 }
                 self.set_text(id, &value);
-                self.controls.get_mut(&id).unwrap().editor = Some(e);
+                self.control_mut(id).unwrap().editor = Some(e);
                 self.mark(id);
                 return true;
             }
@@ -185,16 +186,18 @@ impl Ui {
         if e == *old {
             return false;
         }
-        self.controls.get_mut(&id).unwrap().editor = Some(e);
+        self.control_mut(id).unwrap().editor = Some(e);
         self.mark(id);
         true
     }
     pub fn caret_at(&mut self, text: &mut Text, v: Viewport, x: f32, extend: bool) {
         let Some(id) = self.editing() else { return };
-        let c = self.controls.get_mut(&id).unwrap();
+        let Some(slot) = self.slot(id) else { return };
+        let bounds = self.controls.node(slot).rect;
+        let c = self.controls.content_mut(slot);
         let e = c.editor.as_mut().unwrap();
         e.cancel();
-        let r = interior(c.rect.scale(v.scale()), v.scale());
+        let r = interior(bounds.scale(v.scale()), v.scale());
         let size = (c.size * v.scale()).min(r.h / 1.4);
         let Some(layout) = text.line_geometry(&c.text, size, e.caret, e.selection(), None) else {
             return;
@@ -218,22 +221,23 @@ impl Ui {
         self.mark(id);
     }
     pub fn input_bounds(&self) -> Option<Rect> {
-        self.clip(self.editing()?)
+        self.clip(self.slot(self.editing()?)?)
     }
 
     pub(super) fn draw_editor(
         &self,
-        key: Id,
+        item: &Painted,
+        t: &Theme,
         text: &mut Text,
         scene: &mut Scene,
         scale: f32,
-        clip: Rect,
     ) {
-        let c = &self.controls[&key];
+        let c = self.controls.content(item.slot);
+        let node = self.controls.node(item.slot);
+        let clip = item.clip;
         let editor = c.editor.as_ref().unwrap();
-        let t = self.theme_for(key).unwrap();
-        let bounds = c.rect.scale(scale);
-        let focused = self.focus == Some(key);
+        let bounds = node.rect.scale(scale);
+        let focused = self.focus == Some(node.id);
         scene.fill_clipped(
             bounds,
             4. * scale,
@@ -271,14 +275,14 @@ impl Ui {
         if line.is_empty()
             && let Some(hint) = &c.placeholder
         {
-            let color = Paint(Ink::Foreground, 130).resolve(&t);
+            let color = Paint(Ink::Foreground, 130).resolve(t);
             if let Some(image) = text.elided_label(hint, size, color, r.w) {
                 let y = r.y + (r.h - image.size().1 as f32) * 0.5;
                 scene.blit(r.x, y, image, clip);
             }
         }
         let mut fg = rgb(t.foreground);
-        if !self.enabled(key) {
+        if !item.enabled {
             fg[3] = 100
         }
         if let Some(image) = text.label(&line, size, fg) {

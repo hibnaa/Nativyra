@@ -114,7 +114,7 @@ pub enum Cursor {
 impl Ui {
     /// Replace the drawn content. Returns false when nothing changed.
     pub fn set_pieces(&mut self, id: Id, pieces: Vec<Piece>) -> bool {
-        let Some(c) = self.controls.get_mut(&id) else {
+        let Some(c) = self.control_mut(id) else {
             return false;
         };
         if c.pieces == pieces {
@@ -125,7 +125,7 @@ impl Ui {
         true
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
-        if let Some(c) = self.controls.get_mut(&id)
+        if let Some(c) = self.control_mut(id)
             && c.kind != Some(kind)
         {
             c.kind = Some(kind);
@@ -135,7 +135,7 @@ impl Ui {
     /// Text size, placement and whether long text ends in an ellipsis instead
     /// of being set smaller.
     pub fn set_font(&mut self, id: Id, size: f32, align: Align, elide: bool) {
-        if let Some(c) = self.controls.get_mut(&id)
+        if let Some(c) = self.control_mut(id)
             && (c.size, c.align, c.elide) != (size, align, elide)
         {
             (c.size, c.align, c.elide) = (size, align, elide);
@@ -145,21 +145,24 @@ impl Ui {
     /// Leave a control out of Tab navigation, for example list rows that are
     /// reached with arrow keys. Pointer and accessibility focus still work.
     pub fn set_tab_stop(&mut self, id: Id, stop: bool) {
-        if let Some(c) = self.controls.get_mut(&id) {
-            c.tab_stop = stop
+        if let Some(slot) = self.slot(id) {
+            self.controls.node_mut(slot).tab_stop = stop
         }
     }
     /// A group with a background that keeps pointer input from reaching
     /// controls behind it.
     pub fn panel(&mut self, bounds: Rect, paint: Paint, radius: f32) -> Id {
         let id = self.group(bounds);
-        self.controls.get_mut(&id).unwrap().panel = Some((paint, radius));
+        if let Some(slot) = self.slot(id) {
+            self.controls.content_mut(slot).panel = Some((paint, radius));
+            self.controls.node_mut(slot).panel = true;
+        }
         self.mark(id);
         id
     }
     /// Restrict all input to one group until it is removed or cleared.
     pub fn set_modal(&mut self, group: Option<Id>) -> bool {
-        if group.is_some_and(|g| !self.controls.get(&g).is_some_and(|c| c.group)) {
+        if group.is_some_and(|g| !self.is_group(g)) {
             return false;
         }
         self.modal = group;
@@ -183,9 +186,12 @@ impl Ui {
     pub fn modal(&self) -> Option<Id> {
         self.modal
     }
-    pub(super) fn reachable(&self, id: Id) -> bool {
+    pub(super) fn is_group(&self, id: Id) -> bool {
+        self.slot(id).is_some_and(|s| self.controls.node(s).group)
+    }
+    pub(super) fn reachable(&self, slot: Slot) -> bool {
         self.modal
-            .is_none_or(|m| self.path(id).any(|ancestor| ancestor == m))
+            .is_none_or(|m| self.controls.path(slot).any(|s| self.id(s) == m))
     }
     /// Last pointer position in logical window coordinates.
     pub fn pointer(&self) -> Option<(f32, f32)> {
@@ -196,10 +202,10 @@ impl Ui {
         self.pressed
     }
     pub fn bounds(&self, id: Id) -> Option<Rect> {
-        self.controls.get(&id).map(|c| c.rect)
+        self.slot(id).map(|s| self.controls.node(s).rect)
     }
     pub fn cursor(&self) -> Cursor {
-        let Some(c) = self.hover.map(|id| &self.controls[&id]) else {
+        let Some(c) = self.hover.map(|id| self.control(id)) else {
             return Cursor::Default;
         };
         if c.editor.is_some() {
@@ -221,16 +227,17 @@ impl Ui {
 
     pub(super) fn draw_pieces(
         &self,
-        key: Id,
+        item: &Painted,
+        theme: &Theme,
         text: &mut Text,
         scene: &mut Scene,
         scale: f32,
-        clip: Rect,
     ) {
-        let c = &self.controls[&key];
-        let theme = self.theme_for(key).unwrap();
-        let dim = if self.enabled(key) { 255 } else { 100 };
-        let place = |r: Rect| Rect::new(c.rect.x + r.x, c.rect.y + r.y, r.w, r.h).scale(scale);
+        let c = self.controls.content(item.slot);
+        let bounds = self.controls.node(item.slot).rect;
+        let clip = item.clip;
+        let dim = if item.enabled { 255 } else { 100 };
+        let place = |r: Rect| Rect::new(bounds.x + r.x, bounds.y + r.y, r.w, r.h).scale(scale);
         let fade = |mut color: [u8; 4]| {
             color[3] = (u32::from(color[3]) * dim / 255) as u8;
             color
@@ -242,7 +249,7 @@ impl Ui {
                     radius,
                     paint,
                 } => {
-                    let color = fade(paint.resolve(&theme));
+                    let color = fade(paint.resolve(theme));
                     scene.fill_clipped(place(*rect), radius * scale, color, clip)
                 }
                 Piece::Text {
@@ -266,7 +273,7 @@ impl Ui {
                             scene.fill_clipped(mark, 2. * scale, tint, clip);
                         }
                     }
-                    let color = fade(paint.resolve(&theme));
+                    let color = fade(paint.resolve(theme));
                     let Some(image) = text.elided_label(line, size, color, r.w) else {
                         continue;
                     };
