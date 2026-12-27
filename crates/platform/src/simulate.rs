@@ -7,7 +7,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
-    Graphics::Gdi::ClientToScreen,
+    Graphics::Gdi::{ClientToScreen, GetDC, GetPixel, ReleaseDC},
     System::Threading::GetCurrentProcessId,
     UI::{
         HiDpi::GetDpiForWindow,
@@ -62,6 +62,19 @@ pub fn client_size(window: isize) -> (i32, i32) {
     // SAFETY: `area` outlives the call.
     unsafe { GetClientRect(window as _, &mut area) };
     (area.right, area.bottom)
+}
+
+/// Color of a client pixel as 0x00RRGGBB, as the window last drew it.
+pub fn pixel(window: isize, x: i32, y: i32) -> u32 {
+    // SAFETY: the context belongs to this call and is released. Reading
+    // outside the window gives an invalid color.
+    let color = unsafe {
+        let context = GetDC(window as _);
+        let color = GetPixel(context, x, y);
+        ReleaseDC(window as _, context);
+        color
+    };
+    color.swap_bytes() >> 8
 }
 
 /// A top-level window of this process.

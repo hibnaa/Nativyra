@@ -323,13 +323,16 @@ impl<'a> View<'a> {
         }
     }
     fn resize(&mut self) {
-        let Some(native) = &self.native else { return };
+        let Some(native) = &mut self.native else {
+            return;
+        };
         let w = &native.window;
         let size = w.inner_size();
         let v = Viewport::new(size.width, size.height, w.scale_factor() as f32);
         if v == self.frames.viewport() {
             return;
         }
+        native.backend.hidden();
         self.pointer = None;
         self.ui.input(Input::Cancel);
         if let Some(v) = v {
@@ -571,10 +574,13 @@ impl<'a> View<'a> {
             }
         }
         self.animated = self.handle.local().frame.get().then_some(now);
+        let damage = self.ui.take_damage_rects(v);
+        if damage.is_empty() && n.backend.repeat(&n.window)? {
+            self.announce();
+            return Ok(());
+        }
         let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
-        let delay = n
-            .backend
-            .present(&n.window, &scene, self.ui.take_damage(v), now)?;
+        let delay = n.backend.present(&n.window, &scene, damage, now)?;
         self.retry = delay.map(|delay| now + delay);
         self.announce();
         Ok(())

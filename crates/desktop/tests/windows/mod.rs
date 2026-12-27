@@ -17,6 +17,7 @@ const SCENARIOS: &[Scenario] = &[
     ("many", many),
     ("services", services),
     ("access", access),
+    ("regions", regions),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -785,5 +786,82 @@ fn access() {
         window: None,
     };
     run(options("Nativyra access"), ui, app).unwrap();
+    driver();
+}
+
+/// Two buttons in opposite corners that change their colors together.
+struct Corners {
+    log: Log,
+    buttons: [Id; 2],
+    accent: bool,
+}
+impl Application for Corners {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        let (w, h) = (60., 30.);
+        ui.set_bounds(self.buttons[0], Rect::new(0., 0., w, h));
+        let far = Rect::new(bounds.w - w, bounds.h - h, w, h);
+        ui.set_bounds(self.buttons[1], far);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, ui: &mut Ui, _: &Key) -> bool {
+        self.accent = !self.accent;
+        let style = if self.accent {
+            Style::Accent
+        } else {
+            Style::Normal
+        };
+        for id in self.buttons {
+            ui.set_style(id, style);
+        }
+        true
+    }
+}
+
+fn regions() {
+    let title = "Nativyra regions";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        let (w, h) = simulate::client_size(window);
+        let theme = Theme::DARK;
+        let show = |button| {
+            wait("both corners and nothing else to change", || {
+                let at = |x, y| simulate::pixel(window, x, y);
+                let corners = [at(30, 15), at(w - 30, h - 15)];
+                (corners == [button; 2] && at(w / 2, h / 2) == theme.background).then_some(())
+            })
+        };
+        show(theme.surface);
+        for _ in 0..2 {
+            simulate::send(window, System::Key(b'A'));
+            show(theme.accent);
+            simulate::send(window, System::Minimize(true));
+            simulate::send(window, System::Minimize(false));
+            show(theme.accent);
+            simulate::send(window, System::Key(b'A'));
+            show(theme.surface);
+            // Changes made meanwhile are not all that is missing afterwards.
+            simulate::send(window, System::Minimize(true));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Minimize(false));
+            show(theme.accent);
+            simulate::send(window, System::Key(b'A'));
+            show(theme.surface);
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let buttons = [(); 2].map(|()| ui.button("", Style::Normal));
+    let app = Corners {
+        log,
+        buttons,
+        accent: false,
+    };
+    run(options(title), ui, app).unwrap();
     driver();
 }
