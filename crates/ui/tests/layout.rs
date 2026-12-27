@@ -295,3 +295,48 @@ fn right_to_left_mirrors_layout_and_alignment() {
     ui.edit(Edit::Insert("c"), false);
     assert_eq!(ui.text(field), Some("abc"));
 }
+
+/// `cargo test --release -p nativyra-ui --test layout -- --ignored --nocapture`
+#[test]
+#[ignore = "measures time"]
+fn benchmark() {
+    for rows in [250, 2500] {
+        let (mut ui, mut text) = (Ui::default(), Text::default());
+        let page = ui.group(Rect::default());
+        let mut names = Vec::new();
+        ui.build(page, |b| {
+            b.scroll(|b| {
+                for i in 0..rows {
+                    b.row(|b| {
+                        names.push(b.label(format!("Row {i}")).grow().id());
+                        b.checkbox("On", i % 2 == 0);
+                        b.button("Open");
+                    });
+                }
+            });
+        });
+        let mut measure = |what: &str, change: &mut dyn FnMut(&mut Ui, usize) -> Viewport| {
+            let mut times: Vec<_> = (0..20)
+                .map(|n| {
+                    let v = change(&mut ui, n);
+                    let start = std::time::Instant::now();
+                    ui.layout(&mut text, v);
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!("{} controls, {what}: {:?}", rows * 4, times[10]);
+        };
+        let v = view(1200, 800, 1.);
+        measure("nothing", &mut |_, _| v);
+        measure("one text", &mut |ui, n| {
+            ui.set_text(names[rows / 2], &format!("Changed {n}"));
+            v
+        });
+        measure("resize", &mut |_, n| view(1200 - n as u32, 800, 1.));
+        measure("measure all", &mut |ui, _| {
+            ui.remeasure();
+            v
+        });
+    }
+}

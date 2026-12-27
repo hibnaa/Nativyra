@@ -656,6 +656,10 @@ impl Ui {
             c.editor = Some(editor);
         }
         self.changed(id);
+        let numeric = matches!(self.state(id), Some(widget::Widget::Number { .. }));
+        if done && !numeric {
+            self.events.push(Event::Edited(id));
+        }
         done
     }
     /// Place the caret for a press or drag at a logical window position.
@@ -669,7 +673,11 @@ impl Ui {
         let Some(slot) = self.editing().and_then(|id| self.slot(id)) else {
             return;
         };
-        let r = interior(self.controls.node(slot).rect.scale(v.scale()), v.scale());
+        let (id, y) = (self.id(slot), self.pointer.map_or(0., |p| p.1));
+        if self.stepper(id, x, y).is_some() {
+            return;
+        }
+        let r = self.text_area(slot, v.scale());
         let mirrored = self.mirrored();
         let c = self.controls.content_mut(slot);
         let Some(e) = c.editor.as_mut() else { return };
@@ -743,6 +751,17 @@ impl Ui {
         self.changed(id);
         true
     }
+    /// Where the text of a field is, in physical pixels.
+    fn text_area(&self, slot: Slot, scale: f32) -> Rect {
+        let r = interior(self.controls.node(slot).rect.scale(scale), scale);
+        let c = self.controls.content(slot);
+        if !matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
+            return r;
+        }
+        let taken = ((widget::STEPPER - 4.) * scale).min(r.w * 0.5);
+        let x = if self.mirrored() { r.x + taken } else { r.x };
+        Rect::new(x, r.y, r.w - taken, r.h)
+    }
     pub fn input_bounds(&self) -> Option<Rect> {
         self.clip(self.slot(self.editing()?)?)
     }
@@ -768,7 +787,10 @@ impl Ui {
             clip,
         );
         scene.fill_clipped(bounds.inset(scale), 3. * scale, rgb(t.surface), clip);
-        let r = interior(bounds, scale);
+        if matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
+            self.draw_steppers(item, t, scene, scale);
+        }
+        let r = self.text_area(item.slot, scale);
         let Some(clip) = clip.intersect(r) else {
             return;
         };

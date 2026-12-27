@@ -102,6 +102,17 @@ pub enum Kind {
     /// Group of menu items.
     Menu,
     MenuItem,
+    /// Menu item with a submenu, which may be open.
+    Submenu(bool),
+    /// Group of [`Kind::ListOption`]s.
+    ListBox,
+    ListOption {
+        selected: bool,
+    },
+    Dialog,
+    Tooltip,
+    /// Group without a meaning, left out for assistive technology.
+    Plain,
     /// Menu item that is checked or can be.
     MenuCheck(bool),
     /// Line between groups of items.
@@ -221,11 +232,13 @@ impl Ui {
         if group.is_some_and(|g| !self.is_group(g)) {
             return false;
         }
-        if self.modal != group {
-            // Every control outside the group gains or loses its actions.
-            self.semantics.restart();
-        }
-        self.modal = group;
+        self.modal.set_fixed(group);
+        self.modal_changed();
+        true
+    }
+    pub(super) fn modal_changed(&mut self) {
+        // Every control outside the group gains or loses its actions.
+        self.semantics.restart();
         // Both change how a control looks, so its old pixels are stale.
         for id in [self.hover.take(), self.pressed.take()]
             .into_iter()
@@ -241,10 +254,9 @@ impl Ui {
             self.mark(old);
             self.focus = None;
         }
-        true
     }
     pub fn modal(&self) -> Option<Id> {
-        self.modal
+        self.modal.groups().first().copied()
     }
     /// Number of items in a list or menu, which may exist only in part.
     pub(super) fn set_size_of_set(&mut self, group: Id, size: usize) {
@@ -265,8 +277,11 @@ impl Ui {
         self.slot(id).is_some_and(|s| self.controls.node(s).group)
     }
     pub(super) fn reachable(&self, slot: Slot) -> bool {
-        self.modal
-            .is_none_or(|m| self.controls.path(slot).any(|s| self.id(s) == m))
+        self.modal.is_none()
+            || self
+                .controls
+                .path(slot)
+                .any(|s| self.modal.holds(self.id(s)))
     }
     /// Last pointer position in logical window coordinates.
     pub fn pointer(&self) -> Option<(f32, f32)> {
@@ -285,7 +300,12 @@ impl Ui {
         };
         if c.editor.is_some() {
             Cursor::Text
-        } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_))) {
+        } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_)))
+            || matches!(
+                c.widget.as_deref(),
+                Some(widget::Widget::Slider(_) | widget::Widget::Splitter { .. })
+            )
+        {
             Cursor::Default
         } else {
             Cursor::Hand

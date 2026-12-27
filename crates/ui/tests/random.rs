@@ -153,6 +153,8 @@ fn incremental_painting_and_semantics_equal_full_ones() {
             list = list.with_style(Style::Flat);
         }
         let (mut place, mut offset, mut count) = (Rect::new(100., 20., 60., 70.), 0., 40);
+        let mut dialogs: Vec<Id> = Vec::new();
+        let mut clock = std::time::Instant::now();
         h.frame("start");
         let mut listener = Listener::new(h.ui.semantics_update(h.v, "0").unwrap());
         h.ui.take_semantics_change();
@@ -166,7 +168,7 @@ fn incremental_painting_and_semantics_equal_full_ones() {
             );
             let ui = &mut h.ui;
             let id = (!ids.is_empty()).then(|| ids[r.below(ids.len())]);
-            let op = match (r.below(30), id) {
+            let op = match (r.below(38), id) {
                 (0, _) | (_, None) => {
                     let id = match r.below(5) {
                         0 => ui.label("Label", 14., Align::Start),
@@ -363,6 +365,106 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                     }
                     "scroll"
                 }
+                (30 | 31, _) => {
+                    let some = r.flip().then_some(0);
+                    let id = match r.below(10) {
+                        0 => ui.checkbox("Check", r.pick(&[Check::On, Check::Mixed])),
+                        1 => ui.switch("Switch", r.flip()),
+                        2 => ui.radio_group(["A", "B", "C"], some),
+                        3 => ui.tab_bar(["One", "Two"], 1),
+                        4 => ui.slider(0. ..=9., 1., 4.).unwrap(),
+                        5 => ui.number_field(-9. ..=9., 0.5, 4.).unwrap(),
+                        6 => ui.combo_box(["Red", "Green", "Blue"], some),
+                        7 => ui.progress(r.pick(&[None, Some(0.4)])),
+                        8 => {
+                            let target = id.unwrap();
+                            let axis = r.pick(&[Axis::Horizontal, Axis::Vertical]);
+                            ui.splitter(target, axis, 5. ..=80.).unwrap()
+                        }
+                        _ => {
+                            let id = ui.tree_view(12.).unwrap();
+                            let items = (0..30).map(|n| TreeItem::new(n, n as usize % 3, "Leaf"));
+                            ui.set_items(id, items.collect());
+                            id
+                        }
+                    };
+                    ui.set_bounds(id, rect);
+                    ids.push(id);
+                    "widget"
+                }
+                (32 | 33, _) => {
+                    let key = r.pick(&[
+                        Press::Up,
+                        Press::Down,
+                        Press::Left,
+                        Press::Right,
+                        Press::Home,
+                        Press::End,
+                        Press::PageDown,
+                        Press::Enter,
+                        Press::Escape,
+                        Press::Char('b'),
+                    ]);
+                    ui.key(key);
+                    "key"
+                }
+                (34, Some(i)) => {
+                    match r.below(5) {
+                        0 => {
+                            ui.set_check(i, r.pick(&[Check::Off, Check::On, Check::Mixed]));
+                        }
+                        1 => {
+                            ui.set_value(i, r.range(-12., 80.).into());
+                        }
+                        2 => {
+                            ui.set_progress(i, Some(r.range(0., 1.).into()));
+                        }
+                        3 => {
+                            ui.set_open(i, r.below(30), r.flip());
+                        }
+                        _ => {
+                            ui.select(i, r.pick(&[None, Some(0), Some(1), Some(20)]));
+                        }
+                    }
+                    "change"
+                }
+                (35, Some(i)) => {
+                    if r.below(3) == 0 {
+                        ui.close_popups();
+                    } else {
+                        let sub = vec![MenuItem::new("X"), MenuItem::new("Y")];
+                        let mut items = vec![MenuItem::new("A"), MenuItem::new("B").submenu(sub)];
+                        let more = r.pick(&[0, 9]);
+                        items.extend((0..more).map(|_| MenuItem::new("C")));
+                        let at = r.flip().then_some((rect.x, rect.y));
+                        ui.open_menu(i, at, 70., items);
+                    }
+                    "open_menu"
+                }
+                (36, _) => {
+                    if dialogs.len() < 3 && r.flip() {
+                        let id = ui.open_dialog("Dialog", Layout::column(4.));
+                        ui.build(id, |b| {
+                            b.checkbox("Sure", false);
+                            b.button("OK").tooltip("Close");
+                        });
+                        dialogs.push(id);
+                    } else if !dialogs.is_empty() {
+                        let id = dialogs.remove(r.below(dialogs.len()));
+                        assert!(ui.close_dialog(id));
+                    }
+                    "dialog"
+                }
+                (37, Some(i)) => {
+                    if r.below(3) == 0 {
+                        ui.bring_to_front(i);
+                    } else if r.flip() {
+                        ui.set_tooltip(i, r.pick(&["Tip", "A longer tip", ""]));
+                    } else {
+                        ui.set_caret_visible(r.flip());
+                    }
+                    "tooltip"
+                }
                 (_, Some(i)) => {
                     match r.below(5) {
                         0 => count = r.pick(&[0, 2, 40]),
@@ -376,6 +478,12 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                     "list"
                 }
             };
+            // Time passes in steps around the delays of menus and tooltips.
+            clock += std::time::Duration::from_millis(r.below(500) as u64);
+            h.ui.tick(clock);
+            if r.flip() {
+                while h.ui.next_event().is_some() {}
+            }
             let what = format!("{op}, seed {seed}, step {step}");
             h.frame(&what);
             // Hosts may skip frames, so changes also have to add up.
@@ -517,6 +625,13 @@ mod reference {
             self.pressed = self.hover;
             self.focus = self.hover.filter(|id| !self.controls[id].row);
         }
+        pub fn bring_to_front(&mut self, id: Id) {
+            let inside = |c: &Id| self.path(*c).any(|p| p == id);
+            let (moved, mut order): (Vec<Id>, Vec<Id>) =
+                self.order.iter().partition(|&c| inside(c));
+            order.extend(moved);
+            self.order = order;
+        }
         /// Rows sit directly after their group in the shared order.
         pub fn rows(&mut self, group: Id, rows: Vec<(Id, Control)>) {
             self.controls
@@ -574,7 +689,7 @@ fn order_matches_the_reference_model() {
             plain.retain(|id| !m.controls[id].row);
             let id = (!plain.is_empty()).then(|| r.pick(&plain));
             color = (color + 0x030507) & 0xffffff;
-            match (r.below(20), id) {
+            match (r.below(21), id) {
                 (0..=3, _) | (_, None) => {
                     let kind = r.below(4);
                     let id = match kind {
@@ -635,6 +750,11 @@ fn order_matches_the_reference_model() {
                 (15, _) => {
                     u.input(Input::Up);
                     m.pressed = None;
+                }
+                // Lists would take their rows along.
+                (20, Some(id)) if id != list.group() => {
+                    u.bring_to_front(id);
+                    m.bring_to_front(id);
                 }
                 (16, Some(id)) => {
                     u.input(Input::Focus(id));

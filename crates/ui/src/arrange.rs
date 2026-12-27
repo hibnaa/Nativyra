@@ -32,12 +32,17 @@ pub(super) struct Arrange {
     /// Wanted before it had a place on screen.
     focus: Option<Id>,
     reveal: Option<Id>,
+    pub window: Option<Viewport>,
+    /// Trees with new bounds.
+    trees: Vec<Id>,
 }
 /// Vertical scrolling of a group.
 pub(super) struct Scroller {
     bar: Scrollbar,
     /// Padding that the application asked for, without the bar.
     end: f32,
+    /// Place, content and offset that the bar shows.
+    shown: Option<(Rect, f32, f32)>,
 }
 /// Width of a scroll bar, which is always kept free.
 const BAR: f32 = 12.;
@@ -212,7 +217,14 @@ impl Ui {
     /// frame. Costs next to nothing when nothing changed. Returns whether
     /// anything moved.
     pub fn layout(&mut self, text: &mut Text, v: Viewport) -> bool {
+        if self.arrange.window.replace(v) != Some(v) {
+            // Their places were chosen for the old window.
+            self.close_popups();
+        }
         let mut moved = self.arrange_once(text, v);
+        if self.place_tip() {
+            moved |= self.arrange_once(text, v);
+        }
         if let Some(id) = self.arrange.focus.take() {
             self.input(Input::Focus(id));
         }
@@ -222,6 +234,7 @@ impl Ui {
             self.arrange.reveal = None;
             moved |= self.arrange_once(text, v);
         }
+        self.enter_dialog();
         if !moved {
             return false;
         }
@@ -273,8 +286,9 @@ impl Ui {
             }
         }
         (self.arrange.tree, self.arrange.roots) = (tree, roots);
-        if moved {
-            self.place_bars();
+        self.place_bars();
+        for id in std::mem::take(&mut self.arrange.trees) {
+            self.refresh_tree(id);
         }
         moved
     }
@@ -339,6 +353,10 @@ impl Ui {
             }
         }
         self.touch(slot, Stale::Tree);
+        let c = self.controls.content(slot);
+        if matches!(c.widget.as_deref(), Some(widget::Widget::Tree(_))) {
+            self.arrange.trees.push(self.id(slot));
+        }
     }
 
     /// Natural size of a control, or the one it takes within a width.
@@ -350,6 +368,13 @@ impl Ui {
             let (w, _) = text.measure(s, c.size * scale).unwrap_or_default();
             if w > 0. { (w.ceil() + 1.) / scale } else { 0. }
         };
+        if let Some(size) = c
+            .widget
+            .as_deref()
+            .and_then(|w| self.natural_size(w, c, limit, line, &mut width))
+        {
+            return size;
+        }
         if c.editor.is_some() {
             return (limit.map_or(FIELD, |l| l.clamp(NARROW, FIELD)), line + 12.);
         }
@@ -390,7 +415,11 @@ impl Ui {
             c.bar_of = Some(id);
         }
         self.set_parent(bar.id(), Some(id));
-        self.controls.content_mut(slot).scroller = Some(Box::new(Scroller { bar, end }));
+        self.controls.content_mut(slot).scroller = Some(Box::new(Scroller {
+            bar,
+            end,
+            shown: None,
+        }));
         self.controls.node_mut(slot).scroll = true;
         self.touch(slot, Stale::Tree);
         let member = self.member(slot);
@@ -412,13 +441,18 @@ impl Ui {
             let place = Rect::new(x, r.y, BAR.min(r.w), r.h);
             let content = self.arrange.tree.content_height(layout).unwrap_or(0.);
             let offset = self.arrange.tree.offset(layout).unwrap_or(0.);
+            let shown = Some((place, content, offset));
             // Half a pixel is not worth a bar.
             let content = if content > r.h + 0.5 { content } else { 0. };
-            scroller
-                .bar
-                .layout(self, place, content.into(), offset.into());
+            let changed = std::mem::replace(&mut scroller.shown, shown) != shown;
+            if changed {
+                let bar = &mut scroller.bar;
+                bar.layout(self, place, content.into(), offset.into());
+            }
             self.controls.content_mut(slot).scroller = Some(scroller);
-            self.touch(slot, Stale::Own);
+            if changed {
+                self.touch(slot, Stale::Own);
+            }
         }
         self.arrange.areas = areas;
     }
@@ -428,9 +462,10 @@ impl Ui {
         };
         let tree = &self.arrange.tree;
         let offset = f64::from(tree.offset(layout).unwrap_or(0.));
-        node.set_scroll_y(offset);
+        let limit = self.scroll_limit(slot);
+        node.set_scroll_y(offset.min(limit));
         node.set_scroll_y_min(0.);
-        node.set_scroll_y_max(self.scroll_limit(slot));
+        node.set_scroll_y_max(limit);
     }
     fn scroll_limit(&self, slot: Slot) -> f64 {
         let node = self.controls.node(slot);
@@ -455,7 +490,12 @@ impl Ui {
             return false;
         };
         let layout = self.controls.node(slot).layout;
-        layout.is_some_and(|l| self.arrange.tree.set_offset(l, offset))
+        let moved = layout.is_some_and(|l| self.arrange.tree.set_offset(l, offset));
+        if moved {
+            // Also when nothing inside moves by a whole pixel.
+            self.touch(slot, Stale::Own);
+        }
+        moved
     }
     /// For hosts: turn the wheel at the pointer position by logical pixels,
     /// positive towards later content. Returns false when nothing there could
@@ -464,13 +504,16 @@ impl Ui {
         let Some((x, y)) = self.pointer else {
             return false;
         };
+        if let Some(moved) = self.popup_wheel(pixels) {
+            return moved;
+        }
         let mut top: Option<(Key, Slot)> = None;
         let start = self.modal.is_none();
         self.controls.walk(ROOT, start, |slot, node, reachable| {
             if !node.rect.contains(x, y) {
                 return None;
             }
-            let reachable = reachable || self.modal == Some(node.id);
+            let reachable = reachable || self.modal.holds(node.id);
             if reachable && top.is_none_or(|(key, _)| key < node.key) {
                 top = Some((node.key, slot));
             }
@@ -478,11 +521,11 @@ impl Ui {
         });
         let Some((_, top)) = top else { return false };
         let path = self.controls.path(top);
-        let areas: Vec<Id> = path
-            .filter(|&s| self.controls.node(s).scroll)
-            .map(|s| self.id(s))
-            .collect();
+        let areas: Vec<Id> = path.map(|s| self.id(s)).collect();
         areas.into_iter().any(|id| {
+            if let Some(offset) = self.tree_offset(id) {
+                return self.scroll_tree(id, offset + pixels);
+            }
             let offset = self.scroll_offset(id).unwrap_or(0.);
             self.scroll_to(id, offset + pixels)
         })
@@ -538,6 +581,9 @@ impl Ui {
         let (Some(slot), Some((_, y))) = (self.slot(area), self.pointer) else {
             return false;
         };
+        if self.tree_offset(area).is_some() {
+            return self.drag_tree(area, y);
+        }
         let Some(mut scroller) = self.controls.content_mut(slot).scroller.take() else {
             return false;
         };
@@ -547,6 +593,9 @@ impl Ui {
     }
     pub(super) fn release_bar(&mut self, bar: Id) {
         let area = self.slot(bar).and_then(|s| self.controls.content(s).bar_of);
+        if let Some(area) = area {
+            self.release_tree(area);
+        }
         if let Some(c) = area.and_then(|id| self.control_mut(id))
             && let Some(scroller) = &mut c.scroller
         {
@@ -555,5 +604,5 @@ impl Ui {
     }
 }
 /// Natural and least width of a text field.
-const FIELD: f32 = 180.;
-const NARROW: f32 = 40.;
+pub(super) const FIELD: f32 = 180.;
+pub(super) const NARROW: f32 = 40.;

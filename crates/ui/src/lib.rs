@@ -1,33 +1,47 @@
 //! Retained controls for the desktop driver or an embedding host.
 mod arrange;
+mod build;
 mod damage;
+mod draw;
 mod edit;
+mod event;
 mod list;
 mod menu;
+mod outline;
+mod overlay;
 mod paint;
 pub use edit::Edit;
 mod route;
 mod scroll;
 mod semantics;
 mod state;
+mod strings;
 mod style;
 mod table;
 mod tree;
+mod widget;
 pub use arrange::Direction;
+pub use build::{Added, Builder};
+pub use event::{Check, Event};
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
 pub use nativyra_core::{Rect, Viewport};
-pub use nativyra_layout::{Display, Edges, GridTrack, Insets, Justify, Layout, Length, Place};
+pub use nativyra_layout::{
+    Axis, Display, Edges, GridTrack, Insets, Justify, Layout, Length, Place,
+};
 use nativyra_render::rgb;
 pub use nativyra_render::{Scene, Text};
+pub use outline::TreeItem;
 pub use paint::{Cursor, Ink, Kind, Overflow, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
 pub use scroll::Scrollbar;
 pub use semantics::Access;
 pub use state::TextSignal;
+pub use strings::Strings;
 pub use style::Tokens;
 pub use table::{Column, RowContent, Step, Table, TableEvent};
 use tree::{IdMap, Key, Node as Entry, ROOT, Slot, Stale, Tree};
+pub use widget::Press;
 
 use std::{
     collections::HashMap,
@@ -131,6 +145,8 @@ struct Control {
     set_position: Option<usize>,
     /// Columns of a table row.
     cells: Option<Box<semantics::Cells>>,
+    widget: Option<Box<widget::Widget>>,
+    tooltip: Option<String>,
     scroller: Option<Box<arrange::Scroller>>,
     /// Scroll area that this control is the bar of.
     bar_of: Option<Id>,
@@ -171,13 +187,17 @@ pub struct Ui {
     focus: Option<Id>,
     /// Focus was last moved by keyboard, so show where it is.
     keyboard: bool,
-    modal: Option<Id>,
+    modal: overlay::Modal,
     pointer: Option<(f32, f32)>,
     copied: Option<String>,
     semantics: semantics::Pending,
     arrange: arrange::Arrange,
     /// Field whose caret is in the dark phase of blinking.
     caret_hidden: Option<Id>,
+    overlays: overlay::Overlays,
+    events: event::Events,
+    splitters: Vec<Id>,
+    strings: Strings,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -192,8 +212,12 @@ impl Default for Ui {
             pressed: None,
             focus: None,
             keyboard: false,
-            modal: None,
+            modal: overlay::Modal::default(),
             caret_hidden: None,
+            overlays: overlay::Overlays::default(),
+            events: event::Events::default(),
+            splitters: Vec::new(),
+            strings: Strings::default(),
             pointer: None,
             copied: None,
             semantics: semantics::Pending::default(),
@@ -219,7 +243,7 @@ struct Inherited {
 }
 impl Inherited {
     /// Add one control. The clip is None when nothing of it is visible.
-    fn enter(self, node: &Entry, modal: Option<Id>) -> (Option<Rect>, Self) {
+    fn enter(self, node: &Entry, modal: &overlay::Modal) -> (Option<Rect>, Self) {
         let clip = match self.clip {
             Some(outer) => node.rect.intersect(outer),
             None => node.rect.valid().then_some(node.rect),
@@ -238,7 +262,7 @@ impl Inherited {
             // An empty rectangle keeps everything below it hidden.
             clip: Some(clip.unwrap_or_default()),
             enabled: self.enabled && node.enabled,
-            reachable: self.reachable || modal == Some(node.id),
+            reachable: self.reachable || modal.holds(node.id),
         };
         (clip, inner)
     }
@@ -348,7 +372,14 @@ impl Ui {
         let old = self.controls.node(slot).parent;
         if old != target {
             self.controls.set_parent(slot, target);
+            // Content of a pop-up lies above the page like the pop-up.
+            let above = self.controls.node(target).key.above();
+            if target != ROOT || self.controls.node(slot).key.above() {
+                self.controls.raise(slot, above);
+            }
             self.adopted(slot);
+            self.recount(old);
+            self.recount(target);
             self.touch(old, Stale::Own);
             self.touch(target, Stale::Own);
             self.touch(slot, Stale::Tree);
@@ -358,6 +389,25 @@ impl Ui {
         true
     }
     /// Damage and accessibility for a change that shows in both.
+    /// Move a control with everything inside behind all others in the order of
+    /// painting, focus and layout, which is that of creation otherwise.
+    /// Pop-ups stay above. Returns false for an unknown Id.
+    pub fn bring_to_front(&mut self, id: Id) -> bool {
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        if !self.controls.is_last(slot) {
+            let node = self.controls.node(slot);
+            let (above, parent) = (node.key.above(), node.parent);
+            self.controls.move_to_end(slot, above);
+            self.adopted(slot);
+            self.recount(parent);
+            self.touch(parent, Stale::Own);
+            // The order of its rows or children in the tree stays the same.
+            self.mark(id);
+        }
+        true
+    }
     fn changed(&mut self, id: Id) {
         if self.caret_hidden == Some(id) {
             self.caret_hidden = None;
@@ -396,6 +446,9 @@ impl Ui {
         let Some(slot) = self.slot(id) else {
             return false;
         };
+        if self.is_dialog(id) {
+            return self.close_dialog(id);
+        }
         self.set_enabled(id, false);
         self.mark(id);
         if !self.signals.is_empty() {
@@ -414,7 +467,8 @@ impl Ui {
                 self.unbind_text(id);
             }
         }
-        self.touch(self.controls.node(slot).parent, Stale::Own);
+        let parent = self.controls.node(slot).parent;
+        self.touch(parent, Stale::Own);
         let Self {
             controls,
             tokens,
@@ -427,11 +481,12 @@ impl Ui {
             let id = node.id;
             arrange.forget(node);
             tokens.remove(&id);
-            if *modal == Some(id) {
-                *modal = None;
+            if modal.remove(id) {
                 semantics.restart();
             }
         });
+        self.recount(parent);
+        self.drop_orphans();
         true
     }
     pub fn text(&self, id: Id) -> Option<&str> {
@@ -483,6 +538,7 @@ impl Ui {
             self.damage(rect);
             self.touch(slot, Stale::Tree);
             self.cancel_subtree(slot);
+            self.refresh_tree(id);
         }
     }
     pub fn set_enabled(&mut self, id: Id, enabled: bool) {
@@ -491,6 +547,7 @@ impl Ui {
         if std::mem::replace(&mut node.enabled, enabled) != enabled {
             self.touch(slot, Stale::Tree);
             self.mark(id);
+            self.recount(self.controls.node(slot).parent);
             if !enabled {
                 self.cancel_subtree(slot)
             }
@@ -557,8 +614,11 @@ impl Ui {
                     return None;
                 }
                 let enabled = enabled && node.enabled;
-                let reachable = reachable || self.modal == Some(node.id);
+                let reachable = reachable || self.modal.holds(node.id);
                 let target = node.target && enabled && reachable;
+                if node.pass {
+                    return None;
+                }
                 if (target || node.panel) && top.is_none_or(|(key, _)| key < node.key) {
                     top = Some((node.key, target.then_some(node.id)));
                 }
@@ -597,17 +657,22 @@ impl Ui {
                 self.pointer = None
             }
             Input::Down | Input::Secondary => {
-                outside = self.modal.is_some_and(|m| {
-                    let r = self.slot(m).and_then(|s| self.clip(s)).unwrap_or_default();
-                    self.pointer.is_none_or(|(x, y)| !r.contains(x, y))
-                });
+                outside = !self.modal.is_none()
+                    && self.modal.groups().iter().all(|&m| {
+                        let r = self.slot(m).and_then(|s| self.clip(s)).unwrap_or_default();
+                        self.pointer.is_none_or(|(x, y)| !r.contains(x, y))
+                    });
                 self.keyboard = false;
                 if !outside {
                     // List rows and scroll bars disappear while scrolling,
                     // which would move the focus to an unrelated control.
-                    self.focus = self.hover.filter(|&id| {
-                        self.slot(id)
-                            .is_some_and(|s| self.controls.node(s).tab_stop)
+                    // A tree has the focus instead of its rows.
+                    self.focus = self.hover.and_then(|id| {
+                        let takes = |&id: &Id| {
+                            let node = self.slot(id).map(|s| self.controls.node(s));
+                            node.is_some_and(|n| n.target && n.tab_stop)
+                        };
+                        self.path(id).find(takes)
                     });
                 }
                 if matches!(input, Input::Down) {
@@ -627,6 +692,7 @@ impl Ui {
                 self.pressed = None
             }
             Input::Tab { reverse } => {
+                self.close_popups();
                 self.keyboard = true;
                 self.focus = self.next_focus(reverse);
             }
@@ -670,7 +736,7 @@ impl Ui {
         }
         let mut scrolled = false;
         if moved && let Some(id) = self.pressed {
-            scrolled = self.drag_bar(id);
+            scrolled = self.drag(id, before.2 != Some(id));
         } else if self.pressed.is_none()
             && let Some(id) = before.2
         {
@@ -679,6 +745,35 @@ impl Ui {
         if chosen && let Some(id) = self.focus {
             scrolled |= self.reveal(id);
         }
+        if self.focus != before.0
+            && let Some(id) = before.0
+        {
+            scrolled |= self.commit_number(id);
+        }
+        if matches!(input, Input::Down | Input::Secondary | Input::Activate) {
+            scrolled |= self.hide_tip();
+        }
+        if outside && self.close_popups() {
+            // The press only closed them.
+            outside = false;
+            scrolled = true;
+        }
+        let mut activated =
+            activated.filter(|&id| self.interactive(id) && self.control(id).button.is_some());
+        if let Some(id) = activated {
+            let keyboard = matches!(input, Input::Activate);
+            let pointer = matches!(input, Input::Up);
+            if self.choose(id, keyboard) || self.operate(id, pointer) {
+                activated = None;
+                scrolled = true;
+            } else {
+                self.events.push(Event::Activated(id));
+            }
+        }
+        if self.hover != before.1 {
+            self.enter_item();
+        }
+        scrolled |= self.aim();
         Response {
             secondary,
             outside,
@@ -686,8 +781,7 @@ impl Ui {
                 || scrolled
                 || shown != self.keyboard
                 || before != (self.focus, self.hover, self.pressed),
-            activated: activated
-                .filter(|&id| self.interactive(id) && self.control(id).button.is_some()),
+            activated,
         }
     }
     /// Everything on screen in paint order, and the themes in use. Groups that
@@ -699,7 +793,7 @@ impl Ui {
         let start = (self.outermost(), 0);
         self.controls
             .walk(ROOT, start, |slot, node, (outer, theme)| {
-                let (clip, inner) = outer.enter(node, self.modal);
+                let (clip, inner) = outer.enter(node, &self.modal);
                 let clip = clip?.scale(scale);
                 clip.intersect(screen)?;
                 let mut theme: u32 = theme;
@@ -740,6 +834,15 @@ impl Ui {
             let t = &themes[item.theme as usize];
             let (id, clip) = (Some(node.id), item.clip);
             let r = node.rect.scale(s);
+            if node.group && node.target && self.focus == id && self.keyboard {
+                // Outline of a tree, whose rows show the selection.
+                scene.fill_clipped(r, 4. * s, rgb(t.focus), clip);
+                scene.fill_clipped(r.inset(2. * s), 2. * s, rgb(t.surface), clip);
+                continue;
+            }
+            if self.draw_widget(&item, t, text, &mut scene, s) {
+                continue;
+            }
             if let Some((paint, radius)) = c.panel {
                 let color = paint.resolve(t);
                 scene.fill_clipped(r, radius * s, color, clip);
