@@ -40,18 +40,21 @@ fn guard(f: impl FnOnce() -> Outcome + UnwindSafe) -> NvResult {
 #[derive(Default)]
 struct Context {
     ui: Ui,
-    text: Option<Text>,
+    /// A panic left this context half updated. Only destroy accepts it.
+    broken: bool,
 }
 struct Registry {
     owner: u32,
     next: u32,
     contexts: HashMap<u64, Context>,
+    /// Font data and glyph caches shared by all contexts of this thread.
+    text: Option<Text>,
 }
 thread_local! {
     static REGISTRY: RefCell<Registry> = {
         static NEXT:AtomicU32=AtomicU32::new(1);
         let owner=NEXT.try_update(Ordering::Relaxed,Ordering::Relaxed,|v|v.checked_add(1)).expect("thread identities exhausted");
-        RefCell::new(Registry{owner,next:0,contexts:HashMap::new()})
+        RefCell::new(Registry{owner,next:0,contexts:HashMap::new(),text:None})
     };
 }
 fn registry(handle: u64, f: impl FnOnce(&mut Registry) -> Outcome) -> Outcome {
@@ -64,7 +67,38 @@ fn registry(handle: u64, f: impl FnOnce(&mut Registry) -> Outcome) -> Outcome {
     })
 }
 fn with_context(handle: u64, f: impl FnOnce(&mut Context) -> Outcome + UnwindSafe) -> NvResult {
-    guard(|| registry(handle, |r| f(r.contexts.get_mut(&handle).ok_or(STALE)?)))
+    with_text(handle, |ctx, _| f(ctx))
+}
+fn with_text(
+    handle: u64,
+    f: impl FnOnce(&mut Context, &mut Option<Text>) -> Outcome + UnwindSafe,
+) -> NvResult {
+    let mut finished = false;
+    let done = std::panic::AssertUnwindSafe(&mut finished);
+    let result = guard(move || {
+        let done = done;
+        let outcome = registry(handle, |r| {
+            let ctx = r.contexts.get_mut(&handle).ok_or(STALE)?;
+            if ctx.broken {
+                return Err(INTERNAL);
+            }
+            f(ctx, &mut r.text)
+        });
+        *done.0 = true;
+        outcome
+    });
+    if !finished {
+        // The shared text state may be half updated as well. It is only a
+        // cache, so other contexts continue with a new one.
+        let _ = registry(handle, |r| {
+            r.text = None;
+            if let Some(ctx) = r.contexts.get_mut(&handle) {
+                ctx.broken = true;
+            }
+            Ok((false, 0))
+        });
+    }
+    result
 }
 fn resolve(ui: &Ui, id: u64) -> Result<Id, u32> {
     ui.resolve(id).ok_or(STALE)
@@ -286,7 +320,7 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
     pixels: *mut u32,
     capacity: u64,
 ) -> NvResult {
-    with_context(handle, |ctx| {
+    with_text(handle, |ctx, text| {
         let v = Viewport::new(width, height, scale).ok_or(INVALID)?;
         let len = u64::from(width) * u64::from(height);
         if len > 16_777_216 || pixels.is_null() || !pixels.is_aligned() {
@@ -295,7 +329,7 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
         if len > capacity {
             return Err(CAPACITY);
         }
-        let scene = ctx.ui.scene(v, ctx.text.get_or_insert_with(Text::default));
+        let scene = ctx.ui.scene(v, text.get_or_insert_with(Text::default));
         let mut frame = vec![0; len as usize];
         scene
             .paint(&mut frame, scene.bounds())
@@ -309,6 +343,32 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panic_breaks_only_its_own_context() {
+        let bad = nativyra_v1_ui_create().value;
+        let good = nativyra_v1_ui_create().value;
+        assert_eq!(with_context(bad, |_| panic!("test")).status, INTERNAL);
+        assert_eq!(nativyra_v1_ui_input(bad, 4, 0, 0., 0.).status, INTERNAL);
+        assert_eq!(nativyra_v1_ui_input(good, 4, 0, 0., 0.).status, OK);
+        assert_eq!(nativyra_v1_ui_destroy(bad).status, OK);
+        assert_eq!(nativyra_v1_ui_destroy(good).status, OK);
+    }
+    #[test]
+    fn contexts_of_a_thread_share_fonts() {
+        let paint = |h| {
+            let mut px = [0u32; 64];
+            // SAFETY: the array holds the 8 by 8 pixels passed as capacity.
+            #[allow(unsafe_code)]
+            let r = unsafe { nativyra_v1_ui_paint(h, 8, 8, 1., px.as_mut_ptr(), 64) };
+            r.status
+        };
+        let (a, b) = (nativyra_v1_ui_create().value, nativyra_v1_ui_create().value);
+        assert_eq!((paint(a), paint(b)), (OK, OK));
+        REGISTRY.with(|r| assert!(r.borrow().text.is_some()));
+        assert_eq!(nativyra_v1_ui_destroy(a).status, OK);
+        assert_eq!(paint(b), OK);
+        assert_eq!(nativyra_v1_ui_destroy(b).status, OK);
+    }
     #[test]
     fn context_thread_and_teardown() {
         let h = nativyra_v1_ui_create().value;
