@@ -3,7 +3,8 @@ use crate::{
     Application, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey,
     Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
     backend::Presenter,
-    clipboard::{Clipboard, clipboard_action},
+    clipboard::{Clipboard, copy_selection},
+    editing::{Action, Clicks, Limits},
     host::{Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
@@ -121,10 +122,13 @@ pub(crate) struct View<'a> {
     dragging: bool,
     pointer: Option<(f32, f32)>,
     touch: Touch,
+    clicks: Clicks,
     /// When to repeat a frame that could not be shown.
     retry: Option<Instant>,
     /// Start of the last animated frame while an animation continues.
     animated: Option<Instant>,
+    /// Viewport that assistive technology knows. None makes it look again.
+    announced: Option<Viewport>,
     /// Shortest time between animated frames.
     period: Duration,
     app: Box<dyn Application + 'a>,
@@ -153,8 +157,10 @@ impl<'a> View<'a> {
             dragging: false,
             pointer: None,
             touch: Touch::default(),
+            clicks: Clicks::default(),
             retry: None,
             animated: None,
+            announced: None,
             period: Duration::ZERO,
             app,
             ui,
@@ -184,6 +190,7 @@ impl<'a> View<'a> {
         if let Some(title) = local.title.take() {
             n.window.set_title(&title);
             self.options.title = title;
+            self.announced = None;
         }
         if local.focus.take() {
             n.window.set_minimized(false);
@@ -293,7 +300,7 @@ impl<'a> View<'a> {
         };
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
-        let backend = Presenter::new(&window, o.renderer())?;
+        let backend = Presenter::new(&window, o.renderer(), &shared.devices)?;
         self.native = Some(Native {
             adapter,
             backend,
@@ -319,13 +326,16 @@ impl<'a> View<'a> {
         }
     }
     fn resize(&mut self) {
-        let Some(native) = &self.native else { return };
+        let Some(native) = &mut self.native else {
+            return;
+        };
         let w = &native.window;
         let size = w.inner_size();
         let v = Viewport::new(size.width, size.height, w.scale_factor() as f32);
         if v == self.frames.viewport() {
             return;
         }
+        native.backend.hidden();
         self.pointer = None;
         self.ui.input(Input::Cancel);
         if let Some(v) = v {
@@ -411,11 +421,16 @@ impl<'a> View<'a> {
     /// Returns whether the pressed control follows the pointer.
     fn press(&mut self, shared: &mut Shared) -> bool {
         let mut response = self.ui.input(Input::Down);
-        if self.ui.editing().is_some()
-            && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
+        // Not for a press elsewhere that leaves the focus in the field.
+        if self.ui.dragging_text()
+            && let Some(id) = self.ui.editing()
+            && let (Some(v), Some((x, y))) = (self.frames.viewport(), self.pointer)
         {
+            let limits = Limits::system(self.touch.active());
+            let clicks = self.clicks.press(Instant::now(), x, y, id, limits);
             let text = LazyCell::force_mut(&mut shared.text);
-            self.ui.caret_at(text, v, x, self.modifiers.shift_key());
+            let extend = self.modifiers.shift_key();
+            self.ui.click_at(text, v, x, clicks, extend);
             response.changed = true;
         }
         let dragged = self.drag();
@@ -462,70 +477,66 @@ impl<'a> View<'a> {
             }
         }
     }
-    fn edit(&mut self, edit: Edit<'_>) {
-        let field = self.ui.editing();
-        let previous = field.and_then(|id| self.ui.text(id)).map(str::to_owned);
-        if self.ui.edit(edit, self.modifiers.shift_key()) {
-            if let Some(id) = field
-                && self.ui.text(id) != previous.as_deref()
-            {
+    /// Run a command of the user in the focused field and report a new value.
+    fn edit(&mut self, edit: Edit<'_>) -> bool {
+        let Some(id) = self.ui.editing() else {
+            return false;
+        };
+        let inserting = matches!(edit, Edit::Insert(_));
+        let previous = self.ui.text(id).map(str::to_owned);
+        let changed = self.ui.edit(edit, self.modifiers.shift_key());
+        // Read it now, as the application may edit the field as well.
+        let missing = if inserting { self.ui.truncated(id) } else { 0 };
+        if changed {
+            if self.ui.text(id) != previous.as_deref() {
                 self.app.edited(&mut self.ui, id);
             }
             self.changed(true);
         }
+        if missing > 0 {
+            self.event(Event::Truncated {
+                field: id,
+                bytes: missing,
+            });
+        }
+        changed
     }
     fn editing_key(&mut self, shared: &mut Shared, event: &KeyEvent) -> bool {
         if self.ui.editing().is_none() {
             return false;
         }
-        let command = if cfg!(target_os = "macos") {
-            self.modifiers.super_key()
-        } else {
-            self.modifiers.control_key() && !self.modifiers.alt_key()
+        let mac = cfg!(target_os = "macos");
+        let Some(action) = Action::new(&event.logical_key, self.modifiers, mac) else {
+            return false;
         };
-        if command {
-            let Key::Character(key) = &event.logical_key else {
-                return false;
-            };
-            match key.to_lowercase().as_str() {
-                // Without a selection the application may copy something else.
-                "c" if self.ui.selected_text().is_none_or(str::is_empty) => return false,
-                "a" => self.edit(Edit::SelectAll),
-                action @ ("x" | "c" | "v") => {
-                    let edited = clipboard_action(&mut self.ui, &mut shared.clipboard, action);
-                    self.report_clipboard(shared);
-                    if edited {
-                        if let Some(id) = self.ui.editing() {
-                            self.app.edited(&mut self.ui, id);
-                        }
-                        self.changed(true);
-                    }
-                }
-                _ => return false,
-            }
-            return true;
-        }
-        match &event.logical_key {
-            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left),
-            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right),
-            Key::Named(NamedKey::Home) => self.edit(Edit::Home),
-            Key::Named(NamedKey::End) => self.edit(Edit::End),
-            Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
-            Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
-            Key::Named(NamedKey::Escape) => {
-                if !self.ui.edit(Edit::Cancel, false) {
-                    return false;
-                }
-                self.changed(true);
-            }
-            Key::Character(_) | Key::Named(NamedKey::Space) => {
-                if let Some(text) = &event.text
-                    && !text.is_empty()
-                {
-                    self.edit(Edit::Insert(text))
+        match action {
+            Action::Type => {
+                if let Some(text) = event.text.as_deref().filter(|t| !t.is_empty()) {
+                    self.edit(Edit::Insert(text));
                 }
             }
-            _ => return false,
+            // Without a selection the application may copy something else.
+            Action::Copy if self.ui.selected_text().is_none_or(str::is_empty) => return false,
+            Action::Copy | Action::Cut => {
+                let copied = copy_selection(&self.ui, &mut shared.clipboard);
+                self.report_clipboard(shared);
+                // Nothing may be lost when the clipboard is busy.
+                if copied && action == Action::Cut {
+                    self.edit(Edit::Delete);
+                }
+            }
+            Action::Paste => {
+                let text = shared.clipboard.read();
+                self.report_clipboard(shared);
+                if let Some(text) = text.filter(|t| !t.is_empty()) {
+                    self.edit(Edit::Insert(&text));
+                }
+            }
+            action => {
+                let changed = action.edit().is_some_and(|edit| self.edit(edit));
+                // Without a composition Escape belongs to the application.
+                return changed || action != Action::Cancel;
+            }
         }
         true
     }
@@ -545,9 +556,6 @@ impl<'a> View<'a> {
         };
         if self.occlusion.hidden {
             // Damage stays in the Ui until the window is visible again.
-            // Assistive technology can still read a covered window.
-            n.adapter
-                .update_if_active(|| self.ui.semantics(v, &self.options.title));
             return Ok(());
         }
         let target = self.ui.editing();
@@ -570,14 +578,31 @@ impl<'a> View<'a> {
             }
         }
         self.animated = self.handle.local().frame.get().then_some(now);
+        let damage = self.ui.take_damage_rects(v);
+        if damage.is_empty() && n.backend.repeat(&n.window)? {
+            self.announce();
+            return Ok(());
+        }
         let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
-        let delay = n
-            .backend
-            .present(&n.window, &scene, self.ui.take_damage(v), now)?;
+        let delay = n.backend.present(&n.window, &scene, damage, now)?;
         self.retry = delay.map(|delay| now + delay);
-        n.adapter
-            .update_if_active(|| self.ui.semantics(v, &self.options.title));
+        self.announce();
         Ok(())
+    }
+    /// Tell assistive technology what changed. Names and live regions change
+    /// without a frame, and a covered window can still be read.
+    pub(crate) fn announce(&mut self) {
+        let (Some(v), Some(n)) = (self.frames.viewport(), &mut self.native) else {
+            return;
+        };
+        let moved = self.announced.replace(v) != Some(v);
+        if self.ui.take_semantics_change() || moved {
+            let (ui, title) = (&mut self.ui, &self.options.title);
+            n.adapter.update_if_active(|| {
+                ui.semantics_update(v, title)
+                    .unwrap_or_else(|| ui.semantics(v, title))
+            });
+        }
     }
     /// Create the native window, or renew its surface. A modal window belongs
     /// to its owner.
@@ -659,13 +684,11 @@ impl<'a> View<'a> {
             }
             AccessEvent::ActionRequested(_) if blocked => {}
             AccessEvent::ActionRequested(a) => {
-                if let Some(id) = self.ui.access_value(a.target_node, a.data) {
+                let access = self.ui.perform(a.action, a.target_node, a.data);
+                if let Some(id) = access.edited {
                     self.app.edited(&mut self.ui, id);
-                    self.changed(true);
-                } else {
-                    let response = self.ui.access(a.target_node, a.action);
-                    self.dispatch(response);
                 }
+                self.dispatch(access.response);
             }
             AccessEvent::AccessibilityDeactivated => {}
         }
@@ -801,8 +824,8 @@ impl<'a> View<'a> {
                     }
                     Ime::Commit(text) => self.edit(Edit::Insert(&text)),
                     Ime::Disabled => self.edit(Edit::Cancel),
-                    Ime::Enabled => {}
-                }
+                    Ime::Enabled => false,
+                };
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput {

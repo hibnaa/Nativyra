@@ -16,6 +16,9 @@ const SCENARIOS: &[Scenario] = &[
     ("panic", panic),
     ("many", many),
     ("services", services),
+    ("access", access),
+    ("regions", regions),
+    ("editing", editing),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -718,5 +721,247 @@ fn display(renderer: Renderer) {
     run(options, Ui::default(), app).unwrap();
     let elapsed = closing.lock().unwrap().unwrap().elapsed();
     println!("closed after {elapsed:?}");
+    driver();
+}
+
+/// Changes a name with every timer and never asks for a frame.
+struct Named {
+    log: Log,
+    label: Id,
+    count: u32,
+    window: Option<Window>,
+}
+impl Application for Named {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        let window = self.window.as_ref().unwrap();
+        window.set_title(format!("Nativyra access {}", self.count));
+        window.after(Duration::from_millis(1));
+        false
+    }
+    fn event(&mut self, ui: &mut Ui, event: Event) -> bool {
+        if let Event::Timer(_) = event {
+            self.count += 1;
+            ui.set_name(self.label, format!("name {}", self.count));
+        }
+        false
+    }
+}
+
+fn access() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra access");
+        seen.wait("layout");
+        let named = |name: &str| {
+            wait(name, || {
+                let names = simulate::names(window);
+                names.iter().any(|n| n == name).then_some(())
+            })
+        };
+        named("name 0");
+        for i in 1..4 {
+            simulate::send(window, System::MouseMove(20 + i, 20));
+            named(&format!("name {i}"));
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let label = ui.button("text", Style::Normal);
+    ui.set_name(label, "name 0");
+    let app = Named {
+        log,
+        label,
+        count: 0,
+        window: None,
+    };
+    run(options("Nativyra access"), ui, app).unwrap();
+    driver();
+}
+
+/// Two buttons in opposite corners that change their colors together.
+struct Corners {
+    log: Log,
+    buttons: [Id; 2],
+    accent: bool,
+}
+impl Application for Corners {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        let (w, h) = (60., 30.);
+        ui.set_bounds(self.buttons[0], Rect::new(0., 0., w, h));
+        let far = Rect::new(bounds.w - w, bounds.h - h, w, h);
+        ui.set_bounds(self.buttons[1], far);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, ui: &mut Ui, _: &Key) -> bool {
+        self.accent = !self.accent;
+        let style = if self.accent {
+            Style::Accent
+        } else {
+            Style::Normal
+        };
+        for id in self.buttons {
+            ui.set_style(id, style);
+        }
+        true
+    }
+}
+
+fn regions() {
+    let title = "Nativyra regions";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        let (w, h) = simulate::client_size(window);
+        let theme = Theme::DARK;
+        let show = |button| {
+            wait("both corners and nothing else to change", || {
+                let at = |x, y| simulate::pixel(window, x, y);
+                let corners = [at(30, 15), at(w - 30, h - 15)];
+                (corners == [button; 2] && at(w / 2, h / 2) == theme.background).then_some(())
+            })
+        };
+        show(theme.surface);
+        for _ in 0..2 {
+            simulate::send(window, System::Key(b'A'));
+            show(theme.accent);
+            simulate::send(window, System::Minimize(true));
+            simulate::send(window, System::Minimize(false));
+            show(theme.accent);
+            simulate::send(window, System::Key(b'A'));
+            show(theme.surface);
+            // Changes made meanwhile are not all that is missing afterwards.
+            simulate::send(window, System::Minimize(true));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Key(b'A'));
+            simulate::send(window, System::Minimize(false));
+            show(theme.accent);
+            simulate::send(window, System::Key(b'A'));
+            show(theme.surface);
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let buttons = [(); 2].map(|()| ui.button("", Style::Normal));
+    let app = Corners {
+        log,
+        buttons,
+        accent: false,
+    };
+    run(options(title), ui, app).unwrap();
+    driver();
+}
+
+/// One text field above areas that change the keyboard and the mouse.
+struct Field {
+    log: Log,
+    field: Id,
+}
+impl Application for Field {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.field, Rect::new(0., 0., bounds.w, 40.));
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, x: f32, y: f32) -> bool {
+        if y > 100. {
+            // Only the thread of the window can change its keys.
+            simulate::hold_control(y > 150.);
+            self.log.add(format!("control {}", y > 150.));
+        } else if y > 50. {
+            // Below 60, 70 and so on for as many clicks into the field. Sent
+            // from here they stay together. The real mouse is elsewhere, so
+            // Windows reports soon that the pointer has left.
+            let window = simulate::find("Nativyra editing").unwrap();
+            let scale = simulate::client_size(window).0 as f32 / 320.;
+            let at = System::MouseMove((x * scale) as u16, (20. * scale) as u16);
+            simulate::send(window, at);
+            for _ in 0..(y - 50.) as u32 / 10 {
+                simulate::send(window, System::Button(true));
+                simulate::send(window, System::Button(false));
+            }
+            self.log.add(format!("clicked at {x}"));
+        }
+        false
+    }
+    fn edited(&mut self, ui: &mut Ui, id: Id) {
+        self.log.add(ui.text(id).unwrap())
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Truncated { field, bytes } = event {
+            assert_eq!(field, self.field);
+            self.log.add(format!("{bytes} missing"));
+        }
+        false
+    }
+}
+
+fn editing() {
+    let title = "Nativyra editing";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        let scale = simulate::client_size(window).0 as f32 / 320.;
+        let to = |x: f32, y: f32| {
+            let at = System::MouseMove((x * scale) as u16, (y * scale) as u16);
+            simulate::send(window, at);
+        };
+        let key = |key| simulate::send(window, System::Key(key));
+        // The second word is replaced after a double click.
+        to(60., 75.);
+        seen.wait("clicked at 60");
+        key(b'X');
+        seen.wait("one x three");
+        to(60., 180.);
+        seen.wait("control true");
+        let backspace = 8;
+        key(backspace);
+        seen.wait("one  three");
+        key(b'Z');
+        wait("undo", || (seen.count("one x three") == 2).then_some(()));
+        key(b'Y');
+        wait("redo", || (seen.count("one  three") == 2).then_some(()));
+        key(b'A');
+        to(60., 120.);
+        seen.wait("control false");
+        key(b'1');
+        seen.wait("1");
+        // The field takes 13 bytes.
+        for _ in 0..13 {
+            key(b'2');
+        }
+        seen.wait("1222222222222");
+        seen.wait("1 missing");
+        to(100., 85.);
+        seen.wait("clicked at 100");
+        key(b'3');
+        seen.wait("3");
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let field = ui.text_input("one two three").unwrap();
+    assert!(ui.set_max_len(field, 13));
+    let app = Field { log, field };
+    run(options(title), ui, app).unwrap();
     driver();
 }

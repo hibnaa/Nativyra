@@ -2,9 +2,11 @@
 #![allow(unsafe_code)]
 use std::ffi::c_void;
 use windows_sys::Win32::UI::{
-    Input::Pointer::GetPointerType,
+    HiDpi::GetSystemMetricsForDpi,
+    Input::{KeyboardAndMouse::GetDoubleClickTime, Pointer::GetPointerType},
     WindowsAndMessaging::{
-        PT_PEN, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        PT_PEN, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+        SystemParametersInfoW,
     },
 };
 
@@ -30,6 +32,27 @@ pub fn wheel() -> Wheel {
     }
 }
 
+/// Two presses within this time and rectangle are a double click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoubleClick {
+    pub time: std::time::Duration,
+    /// Logical pixels around the first press.
+    pub width: u32,
+    pub height: u32,
+}
+/// The current user setting.
+pub fn double_click() -> DoubleClick {
+    // SAFETY: these calls only take and return numbers.
+    unsafe {
+        let size = |metric| GetSystemMetricsForDpi(metric, 96).max(0) as u32;
+        DoubleClick {
+            time: std::time::Duration::from_millis(GetDoubleClickTime().into()),
+            width: size(SM_CXDOUBLECLK),
+            height: size(SM_CYDOUBLECLK),
+        }
+    }
+}
+
 /// Whether a pointer is a pen. Only valid while its message is handled.
 pub fn is_pen(pointer: u32) -> bool {
     let mut kind = 0;
@@ -44,5 +67,7 @@ mod tests {
     fn settings_are_readable_and_unknown_pointers_are_no_pens() {
         assert!(wheel().lines > 0 || wheel().characters > 0);
         assert!(!is_pen(u32::MAX));
+        let click = double_click();
+        assert!(click.width > 0 && click.height > 0 && !click.time.is_zero());
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
-use crate::{clipboard::SystemClipboard, tree::Tree, view::View, window::Desktop};
+use crate::{
+    backend::Devices, clipboard::SystemClipboard, tree::Tree, view::View, window::Desktop,
+};
 use accesskit_winit::Event as AccessKitEvent;
 use std::{
     cell::LazyCell,
@@ -39,6 +41,7 @@ pub(crate) struct Shared {
     pub(crate) proxy: EventLoopProxy<Message>,
     pub(crate) text: LazyCell<Text, Box<dyn FnOnce() -> Text>>,
     pub(crate) clipboard: SystemClipboard,
+    pub(crate) devices: Rc<Devices>,
 }
 impl Shared {
     fn dispatcher(&self) -> Dispatcher {
@@ -239,6 +242,9 @@ impl ApplicationHandler<Message> for Host<'_> {
                 break;
             }
         }
+        for view in &mut self.views {
+            view.announce();
+        }
         if self.views.is_empty() {
             events.exit()
         }
@@ -296,6 +302,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         return Err(problem.into());
     }
     // Overlap system font enumeration with window and device creation.
+    let devices = Rc::new(Devices::prepare(options.renderer()));
     let fonts = std::thread::Builder::new()
         .name("nativyra-fonts".into())
         .spawn({
@@ -326,6 +333,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         shared: Shared {
             proxy: events.create_proxy(),
             clipboard: SystemClipboard::default(),
+            devices,
             text: LazyCell::new(Box::new(move || match fonts {
                 Ok(worker) => worker.join().unwrap_or_else(|panic| resume_unwind(panic)),
                 Err(_) => load_text(font),
