@@ -1,4 +1,4 @@
-use super::{Id, Kind, Style, Ui};
+use super::{Id, Kind, Stale, Style, Ui};
 use nativyra_core::Rect;
 use nativyra_layout::visible_rows;
 use std::ops::Range;
@@ -110,6 +110,8 @@ impl VirtualList {
                     ui.remove(ui.id(child));
                 }
                 ui.controls.renew(slot, key.row(index), before);
+                ui.touch(slot, Stale::Tree);
+                ui.touch(group, Stale::Own);
                 let node = ui.controls.node_mut(slot);
                 node.enabled = true;
                 node.rect = Rect::default();
@@ -127,6 +129,7 @@ impl VirtualList {
                 let slot = ui.slot(id)?;
                 ui.controls.place(slot, key.row(index), before);
                 ui.controls.set_parent(slot, group);
+                ui.touch(group, Stale::Own);
                 slot
             };
             before = slot;

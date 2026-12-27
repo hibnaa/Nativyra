@@ -6,11 +6,11 @@ mod paint;
 pub use edit::Edit;
 mod route;
 mod scroll;
+mod semantics;
 mod state;
 mod style;
 mod table;
 mod tree;
-use accesskit::{Action, ActionData, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
 use nativyra_core::{Rect, Viewport};
@@ -21,7 +21,7 @@ pub use scroll::Scrollbar;
 pub use state::TextSignal;
 pub use style::Tokens;
 pub use table::{Column, RowContent, Step, Table, TableEvent};
-use tree::{IdMap, Key, Node as Entry, ROOT, Slot, Tree};
+use tree::{IdMap, Key, Node as Entry, ROOT, Slot, Stale, Tree};
 
 use std::{
     collections::HashMap,
@@ -38,9 +38,6 @@ impl Id {
             NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .expect("exhausted control identities"),
         )
-    }
-    fn node(self) -> NodeId {
-        NodeId(self.0)
     }
     pub fn raw(self) -> u64 {
         self.0
@@ -161,6 +158,7 @@ pub struct Ui {
     modal: Option<Id>,
     pointer: Option<(f32, f32)>,
     copied: Option<String>,
+    semantics: semantics::Pending,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -178,6 +176,7 @@ impl Default for Ui {
             modal: None,
             pointer: None,
             copied: None,
+            semantics: semantics::Pending::default(),
             theme: Theme::DARK,
         }
     }
@@ -220,12 +219,15 @@ struct Painted {
 
 impl Ui {
     fn insert(&mut self, text: String, size: f32, align: Align) -> Slot {
-        self.controls.insert(Control {
+        self.touch(ROOT, Stale::Own);
+        let slot = self.controls.insert(Control {
             text,
             size,
             align,
             ..Default::default()
-        })
+        });
+        self.touch(slot, Stale::Own);
+        slot
     }
     fn id(&self, slot: Slot) -> Id {
         self.controls.node(slot).id
@@ -252,13 +254,19 @@ impl Ui {
         self.id(slot)
     }
     pub fn set_name(&mut self, id: Id, name: impl Into<String>) {
-        if let Some(c) = self.control_mut(id) {
-            c.name = Some(name.into())
+        let Some(slot) = self.slot(id) else { return };
+        let name = Some(name.into());
+        let c = self.controls.content_mut(slot);
+        if c.name != name {
+            c.name = name;
+            self.touch(slot, Stale::Own);
         }
     }
     pub fn set_live(&mut self, id: Id, live: bool) {
-        if let Some(c) = self.control_mut(id) {
-            c.live = live
+        let Some(slot) = self.slot(id) else { return };
+        let c = self.controls.content_mut(slot);
+        if std::mem::replace(&mut c.live, live) != live {
+            self.touch(slot, Stale::Own);
         }
     }
     pub fn resolve(&self, raw: u64) -> Option<Id> {
@@ -300,8 +308,12 @@ impl Ui {
         {
             return false;
         }
-        if self.controls.node(slot).parent != target {
+        let old = self.controls.node(slot).parent;
+        if old != target {
             self.controls.set_parent(slot, target);
+            self.touch(old, Stale::Own);
+            self.touch(target, Stale::Own);
+            self.touch(slot, Stale::Tree);
             self.mark(id);
             self.cancel_subtree(slot);
         }
@@ -310,6 +322,13 @@ impl Ui {
     fn mark(&mut self, id: Id) {
         if let Some(slot) = self.slot(id) {
             Self::include(&mut self.damage, self.controls.node(slot).rect);
+        }
+    }
+    /// Damage and accessibility for a change that shows in both.
+    fn changed(&mut self, id: Id) {
+        self.mark(id);
+        if let Some(slot) = self.slot(id) {
+            self.touch(slot, Stale::Own);
         }
     }
     fn include(damage: &mut Rect, r: Rect) {
@@ -383,16 +402,19 @@ impl Ui {
                 self.unbind_text(id);
             }
         }
+        self.touch(self.controls.node(slot).parent, Stale::Own);
         let Self {
             controls,
             tokens,
             modal,
+            semantics,
             ..
         } = self;
         controls.remove(slot, |id| {
             tokens.remove(&id);
             if *modal == Some(id) {
                 *modal = None;
+                semantics.restart();
             }
         });
         true
@@ -418,7 +440,7 @@ impl Ui {
         if c.editor.is_some() {
             c.editor = Some(edit::Editor::end(text.len()))
         }
-        self.mark(id);
+        self.changed(id);
         true
     }
     pub fn set_style(&mut self, id: Id, style: Style) {
@@ -436,6 +458,7 @@ impl Ui {
         if old != rect {
             Self::include(&mut self.damage, old);
             Self::include(&mut self.damage, rect);
+            self.touch(slot, Stale::Tree);
             self.cancel_subtree(slot);
         }
     }
@@ -443,6 +466,7 @@ impl Ui {
         let Some(slot) = self.slot(id) else { return };
         let node = self.controls.node_mut(slot);
         if std::mem::replace(&mut node.enabled, enabled) != enabled {
+            self.touch(slot, Stale::Tree);
             self.mark(id);
             if !enabled {
                 self.cancel_subtree(slot)
@@ -603,150 +627,6 @@ impl Ui {
                 .filter(|&id| self.interactive(id) && self.control(id).button.is_some()),
         }
     }
-    pub fn access(&mut self, target: NodeId, action: Action) -> Response {
-        let Some(id) = self.resolve(target.0) else {
-            return Response::default();
-        };
-        match action {
-            Action::Click => self.input(Input::Click(id)),
-            Action::Focus => self.input(Input::Focus(id)),
-            _ => Response::default(),
-        }
-    }
-    /// Apply a text value set by assistive technology. Returns the field when
-    /// its text changed.
-    pub fn access_value(&mut self, target: NodeId, data: Option<ActionData>) -> Option<Id> {
-        let id = self.resolve(target.0)?;
-        let Some(ActionData::Value(text)) = data else {
-            return None;
-        };
-        let field = self.control(id).editor.is_some() && self.interactive(id);
-        (field && self.set_text(id, &text)).then_some(id)
-    }
-    pub fn semantics(&self, v: Viewport, title: &str) -> TreeUpdate {
-        let root = NodeId(0);
-        let mut parent = Node::new(Role::Window);
-        parent.set_label(title);
-        parent.set_children(self.child_nodes(ROOT));
-        let mut states = vec![None; self.controls.capacity()];
-        self.controls
-            .walk(ROOT, self.outermost(), |slot, node, outer| {
-                let (clip, inner) = outer.enter(node, self.modal);
-                states[slot as usize] = Some((clip, inner));
-                Some(inner)
-            });
-        let mut nodes = Vec::with_capacity(self.controls.len() + 1);
-        let mut at = self.controls.node(ROOT).after;
-        while at != ROOT {
-            let (clip, state) = states[at as usize].expect("every control is in the tree");
-            nodes.push(self.semantic_node(at, clip, state, v.scale()));
-            at = self.controls.node(at).after;
-        }
-        nodes.push((root, parent));
-        TreeUpdate {
-            tree: Some(TreeInfo::new(root)),
-            tree_id: TreeId::ROOT,
-            nodes,
-            focus: self.focus.map_or(root, Id::node),
-        }
-    }
-    fn outermost(&self) -> Inherited {
-        Inherited {
-            clip: None,
-            enabled: true,
-            reachable: self.modal.is_none(),
-        }
-    }
-    fn child_nodes(&self, slot: Slot) -> Vec<NodeId> {
-        let children = self.controls.children(slot);
-        children.into_iter().map(|s| self.id(s).node()).collect()
-    }
-    fn semantic_node(
-        &self,
-        slot: Slot,
-        clip: Option<Rect>,
-        state: Inherited,
-        scale: f32,
-    ) -> (NodeId, Node) {
-        let entry = self.controls.node(slot);
-        let c = self.controls.content(slot);
-        let interactive = entry.target && state.enabled && state.reachable && clip.is_some();
-        let mut node = Node::new(if entry.group {
-            Role::Group
-        } else if c.editor.is_some() {
-            Role::TextInput
-        } else if c.button.is_some() {
-            Role::Button
-        } else {
-            Role::Label
-        });
-        match c.kind {
-            None => {}
-            Some(Kind::Heading) => node.set_role(Role::Heading),
-            Some(Kind::MenuItem) => node.set_role(Role::MenuItem),
-            Some(Kind::Image) => node.set_role(Role::Image),
-            Some(Kind::Tab { selected }) => {
-                node.set_role(Role::Tab);
-                node.set_selected(selected);
-            }
-            Some(Kind::Row { selected }) => {
-                node.set_role(Role::ListItem);
-                node.set_selected(selected);
-            }
-            Some(Kind::Toggle(on)) => {
-                node.set_role(Role::CheckBox);
-                node.set_toggled(on.into());
-            }
-            Some(Kind::Progress(v) | Kind::ScrollBar(v)) => {
-                node.set_role(if matches!(c.kind, Some(Kind::Progress(_))) {
-                    Role::ProgressIndicator
-                } else {
-                    Role::ScrollBar
-                });
-                node.set_min_numeric_value(0.);
-                node.set_max_numeric_value(100.);
-                node.set_numeric_value(v * 100.);
-            }
-        }
-        if c.button.is_some() {
-            node.set_label(c.name.as_deref().unwrap_or(&c.text));
-            if interactive {
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
-            }
-        } else if c.kind.is_some() && c.editor.is_none() && !entry.group {
-            // Only plain labels are read through their value.
-            node.set_label(c.name.as_deref().unwrap_or(&c.text));
-        } else {
-            node.set_value(c.text.as_str());
-            if c.editor.is_some() && interactive {
-                node.add_action(Action::Focus);
-                node.add_action(Action::SetValue);
-            }
-            if let Some(name) = &c.name {
-                node.set_label(name.as_str())
-            }
-        }
-        if c.live {
-            node.set_live(Live::Polite)
-        }
-        if !state.enabled {
-            node.set_disabled()
-        }
-        match clip.map(|r| r.scale(scale)).filter(|r| r.valid()) {
-            None => node.set_hidden(),
-            Some(r) => node.set_bounds(accesskit::Rect::new(
-                r.x as f64,
-                r.y as f64,
-                (r.x + r.w) as f64,
-                (r.y + r.h) as f64,
-            )),
-        }
-        if !entry.leaf() {
-            node.set_children(self.child_nodes(slot));
-        }
-        (entry.id.node(), node)
-    }
     /// Everything on screen in paint order, and the themes in use. Groups that
     /// are off screen are skipped with all their content.
     fn painted(&self, scale: f32, screen: Rect) -> (Vec<Painted>, Vec<Theme>) {
@@ -891,6 +771,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accesskit::{Action, NodeId};
     #[test]
     fn capture_and_disabling() {
         let mut u = Ui::default();

@@ -129,7 +129,7 @@ impl Ui {
             && c.kind != Some(kind)
         {
             c.kind = Some(kind);
-            self.mark(id);
+            self.changed(id);
         }
     }
     /// Text size, placement and whether long text ends in an ellipsis instead
@@ -164,6 +164,10 @@ impl Ui {
     pub fn set_modal(&mut self, group: Option<Id>) -> bool {
         if group.is_some_and(|g| !self.is_group(g)) {
             return false;
+        }
+        if self.modal != group {
+            // Every control outside the group gains or loses its actions.
+            self.semantics.restart();
         }
         self.modal = group;
         // Both change how a control looks, so its old pixels are stale.
@@ -302,6 +306,7 @@ impl Align {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accesskit::Role;
 
     #[test]
     fn pieces_follow_theme_clip_and_damage() {

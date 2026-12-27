@@ -14,3 +14,7 @@ nativyra-layout = { path = "../layout" }
 nativyra-core.workspace = true
 nativyra-render.workspace = true
 accesskit = "0.25.2"
+
+[dev-dependencies]
+# Rejects malformed accessibility updates like the platform adapters do.
+accesskit_consumer = "0.39.3"

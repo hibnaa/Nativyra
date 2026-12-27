@@ -62,6 +62,16 @@ pub(super) struct Node {
     /// Takes input: a button or a text field.
     pub target: bool,
     pub tab_stop: bool,
+    /// What assistive technology has not been told yet, see `semantics`.
+    pub stale: Stale,
+}
+/// Extent of an unreported accessibility change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Stale {
+    No,
+    Own,
+    /// Descendants inherit the change, for example bounds or enabled state.
+    Tree,
 }
 impl Node {
     fn new(id: Id, key: Key) -> Self {
@@ -81,6 +91,7 @@ impl Node {
             panel: false,
             target: false,
             tab_stop: true,
+            stale: Stale::No,
         }
     }
     pub fn leaf(&self) -> bool {
@@ -161,6 +172,7 @@ impl Tree {
         debug_assert!(self.node(slot).leaf());
         self.detach(slot);
         self.leave_order(slot);
+        self.node_mut(slot).stale = Stale::No;
         self.slots.remove(&self.nodes[slot as usize].id);
         self.contents[slot as usize] = Control::default();
         self.free.push(slot);
@@ -242,6 +254,13 @@ impl Tree {
             self.node_mut(parent).last = left;
         } else {
             self.node_mut(right).previous = left;
+        }
+    }
+
+    /// Forget all pending accessibility changes.
+    pub fn settle(&mut self) {
+        for node in &mut self.nodes {
+            node.stale = Stale::No;
         }
     }
 

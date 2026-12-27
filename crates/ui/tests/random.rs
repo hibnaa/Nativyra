@@ -1,8 +1,11 @@
 //! Seeded random operations against the public API. A failure names its seed
 //! and step, and the same seed always replays the same operations.
+use accesskit::{Node, NodeId, TreeUpdate};
+use accesskit_consumer::{NodeRef, TreeChangeHandler};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::Text;
 use nativyra_ui::*;
+use std::collections::HashMap;
 
 struct Rng(u64);
 impl Rng {
@@ -26,6 +29,51 @@ impl Rng {
     }
     fn pick<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.below(all.len())]
+    }
+}
+
+/// What a platform adapter knows after receiving only updates.
+struct Listener {
+    tree: accesskit_consumer::Tree,
+    nodes: HashMap<NodeId, Node>,
+    focus: NodeId,
+}
+struct Ignore;
+impl TreeChangeHandler for Ignore {
+    fn node_added(&mut self, _: &NodeRef) {}
+    fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+    fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+    fn node_removed(&mut self, _: &NodeRef) {}
+}
+impl Listener {
+    fn new(first: TreeUpdate) -> Self {
+        Self {
+            tree: accesskit_consumer::Tree::new(first.clone(), true),
+            focus: first.focus,
+            nodes: first.nodes.into_iter().collect(),
+        }
+    }
+    fn apply(&mut self, update: TreeUpdate) {
+        // Panics for orphans, duplicates, missing children or missing focus.
+        self.tree
+            .update_and_process_changes(update.clone(), &mut Ignore);
+        self.focus = update.focus;
+        self.nodes.extend(update.nodes);
+        let mut reachable = HashMap::new();
+        let mut open = vec![NodeId(0)];
+        while let Some(id) = open.pop() {
+            let node = self.nodes.remove(&id).expect("listed child exists");
+            open.extend(node.children());
+            reachable.insert(id, node);
+        }
+        self.nodes = reachable;
+    }
+    fn assert_knows(&self, full: TreeUpdate, what: impl std::fmt::Display) {
+        assert_eq!(self.focus, full.focus, "focus, {what}");
+        assert_eq!(self.nodes.len(), full.nodes.len(), "{what}");
+        for (id, node) in full.nodes {
+            assert_eq!(self.nodes.get(&id), Some(&node), "{id:?}, {what}");
+        }
     }
 }
 
@@ -79,7 +127,7 @@ fn modal_repaints_the_control_it_stops_hovering() {
 }
 
 #[test]
-fn incremental_painting_equals_full_painting() {
+fn incremental_painting_and_semantics_equal_full_ones() {
     let views = [(240, 160, 1.25), (200, 170, 1.), (260, 150, 1.6)];
     let view = |i: usize| Viewport::new(views[i].0, views[i].1, views[i].2).unwrap();
     let mut text = Text::default();
@@ -94,6 +142,9 @@ fn incremental_painting_equals_full_painting() {
         }
         let (mut place, mut offset, mut count) = (Rect::new(100., 20., 60., 70.), 0., 40);
         h.frame("start");
+        let mut listener = Listener::new(h.ui.semantics_update(h.v, "0").unwrap());
+        h.ui.take_semantics_change();
+        let (mut told, mut behind) = ((h.v, "0"), false);
         for step in 0..80 {
             let rect = Rect::new(
                 r.range(-20., 170.),
@@ -103,7 +154,7 @@ fn incremental_painting_equals_full_painting() {
             );
             let ui = &mut h.ui;
             let id = (!ids.is_empty()).then(|| ids[r.below(ids.len())]);
-            let op = match (r.below(25), id) {
+            let op = match (r.below(26), id) {
                 (0, _) | (_, None) => {
                     let id = match r.below(5) {
                         0 => ui.label("Label", 14., Align::Start),
@@ -233,6 +284,15 @@ fn incremental_painting_equals_full_painting() {
                     ui.caret_at(&mut h.text, h.v, r.range(0., 190.), r.flip());
                     "caret_at"
                 }
+                (24, Some(i)) => {
+                    match r.below(4) {
+                        0 => ui.set_live(i, r.flip()),
+                        1 => ui.set_kind(i, r.pick(&[Kind::Heading, Kind::Toggle(true)])),
+                        2 => ui.set_placeholder(i, "Hint"),
+                        _ => ui.set_name(i, r.pick(&["Name", "Other"])),
+                    }
+                    "describe"
+                }
                 (_, Some(i)) => {
                     match r.below(5) {
                         0 => count = r.pick(&[0, 2, 40]),
@@ -246,8 +306,20 @@ fn incremental_painting_equals_full_painting() {
                     "list"
                 }
             };
-            h.frame(format_args!("{op}, seed {seed}, step {step}"));
-            h.ui.semantics(h.v, "");
+            let what = format!("{op}, seed {seed}, step {step}");
+            h.frame(&what);
+            // Hosts may skip frames, so changes also have to add up.
+            behind |= h.ui.take_semantics_change();
+            if r.below(3) > 0 {
+                let title = r.pick(&["0", "0", "0", "1"]);
+                if let Some(update) = h.ui.semantics_update(h.v, title) {
+                    listener.apply(update);
+                }
+                listener.assert_knows(h.ui.semantics(h.v, title), &what);
+                (told, behind) = ((h.v, title), false);
+            } else if !behind {
+                listener.assert_knows(h.ui.semantics(told.0, told.1), &what);
+            }
         }
         text = h.text;
     }
@@ -257,7 +329,6 @@ fn incremental_painting_equals_full_painting() {
 /// Paint, hit and tab order are defined by it.
 mod reference {
     use super::*;
-    use std::collections::HashMap;
 
     #[derive(Clone)]
     pub struct Control {

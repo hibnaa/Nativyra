@@ -86,7 +86,7 @@ impl Ui {
     pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
         if let Some(c) = self.control_mut(id) {
             c.placeholder = Some(text.into());
-            self.mark(id);
+            self.changed(id);
         }
     }
     pub fn hovering_text(&self) -> bool {

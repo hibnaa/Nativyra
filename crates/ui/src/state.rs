@@ -43,7 +43,7 @@ impl Ui {
             if control.editor.is_some() {
                 control.editor = Some(super::edit::Editor::end(control.text.len()));
             }
-            self.mark(id);
+            self.changed(id);
         }
         true
     }
@@ -89,15 +89,17 @@ impl Ui {
             }
             changed = true;
             value.clone_into(&mut state.value);
-            for &id in &state.subscribers {
+            let subscribers = std::mem::take(&mut state.subscribers);
+            for &id in &subscribers {
                 let slot = self.controls.slot(id).unwrap();
                 let control = self.controls.content_mut(slot);
                 value.clone_into(&mut control.text);
                 if control.editor.is_some() {
                     control.editor = Some(super::edit::Editor::end(value.len()));
                 }
-                Self::include(&mut self.damage, self.controls.node(slot).rect);
+                self.changed(id);
             }
+            self.signals.get_mut(&key).unwrap().subscribers = subscribers;
         }
         Some(changed)
     }
