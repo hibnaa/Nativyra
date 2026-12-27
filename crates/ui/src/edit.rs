@@ -349,6 +349,11 @@ impl Ui {
     fn editor_mut(&mut self, id: Id) -> Option<&mut Editor> {
         self.control_mut(id)?.editor.as_deref_mut()
     }
+    /// Whether a control is a text field.
+    pub fn is_text_field(&self, id: Id) -> bool {
+        self.slot(id)
+            .is_some_and(|s| self.controls.content(s).editor.is_some())
+    }
     /// Hint shown while the field is empty. Set an accessible name as well.
     pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
         if let Some(c) = self.control_mut(id) {
@@ -403,6 +408,21 @@ impl Ui {
     }
     pub fn dragging_text(&self) -> bool {
         self.pressed.is_some() && self.pressed == self.editing()
+    }
+    /// For hosts that let the caret blink: show or hide the one in the focused
+    /// field. Edits, caret movement and a new focus show it again. Returns
+    /// whether to redraw. Assistive technology is not told.
+    pub fn set_caret_visible(&mut self, visible: bool) -> bool {
+        let Some(id) = self.editing() else {
+            return false;
+        };
+        let hidden = (!visible).then_some(id);
+        if self.caret_hidden == hidden {
+            return false;
+        }
+        self.caret_hidden = hidden;
+        self.mark(id);
+        true
     }
     pub fn editing(&self) -> Option<Id> {
         self.focus.filter(|&id| self.control(id).editor.is_some())
@@ -636,6 +656,10 @@ impl Ui {
             c.editor = Some(editor);
         }
         self.changed(id);
+        let numeric = matches!(self.state(id), Some(widget::Widget::Number { .. }));
+        if done && !numeric {
+            self.events.push(Event::Edited(id));
+        }
         done
     }
     /// Place the caret for a press or drag at a logical window position.
@@ -649,14 +673,19 @@ impl Ui {
         let Some(slot) = self.editing().and_then(|id| self.slot(id)) else {
             return;
         };
-        let r = interior(self.controls.node(slot).rect.scale(v.scale()), v.scale());
+        let (id, y) = (self.id(slot), self.pointer.map_or(0., |p| p.1));
+        if self.stepper(id, x, y).is_some() {
+            return;
+        }
+        let r = self.text_area(slot, v.scale());
+        let mirrored = self.mirrored();
         let c = self.controls.content_mut(slot);
         let Some(e) = c.editor.as_mut() else { return };
         e.cancel();
         let size = (c.size * v.scale()).min(r.h / 1.4);
         let (line, caret, _) = e.display(&c.text);
         let laid = Line::new(text, &line, size);
-        let scroll = laid.scroll(text, caret, r.w);
+        let scroll = laid.scroll(text, caret, r.w, mirrored);
         if let Some(hit) = laid.hit(text, x * v.scale() - r.x + scroll) {
             let at = e.undisplay(&c.text, hit);
             // Masked words would tell where the spaces are.
@@ -722,6 +751,17 @@ impl Ui {
         self.changed(id);
         true
     }
+    /// Where the text of a field is, in physical pixels.
+    fn text_area(&self, slot: Slot, scale: f32) -> Rect {
+        let r = interior(self.controls.node(slot).rect.scale(scale), scale);
+        let c = self.controls.content(slot);
+        if !matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
+            return r;
+        }
+        let taken = ((widget::STEPPER - 4.) * scale).min(r.w * 0.5);
+        let x = if self.mirrored() { r.x + taken } else { r.x };
+        Rect::new(x, r.y, r.w - taken, r.h)
+    }
     pub fn input_bounds(&self) -> Option<Rect> {
         self.clip(self.slot(self.editing()?)?)
     }
@@ -747,18 +787,19 @@ impl Ui {
             clip,
         );
         scene.fill_clipped(bounds.inset(scale), 3. * scale, rgb(t.surface), clip);
-        let r = interior(bounds, scale);
+        if matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
+            self.draw_steppers(item, t, scene, scale);
+        }
+        let r = self.text_area(item.slot, scale);
         let Some(clip) = clip.intersect(r) else {
             return;
         };
         let size = (c.size * scale).min(r.h / 1.4);
         let (line, caret, selection) = editor.display(&c.text);
         let laid = Line::new(text, &line, size);
-        let scroll = if focused {
-            laid.scroll(text, caret, r.w)
-        } else {
-            0.
-        };
+        // Without the focus a long value shows its start.
+        let shown = if focused { caret } else { 0 };
+        let scroll = laid.scroll(text, shown, r.w, self.mirrored());
         let x = (r.x - scroll).round();
         if focused {
             let mut tint = rgb(t.accent);
@@ -778,7 +819,8 @@ impl Ui {
             let color = Paint(Ink::Foreground, 130).resolve(t);
             if let Some(image) = text.elided_label(hint, size, color, r.w) {
                 let y = r.y + (r.h - image.size().1 as f32) * 0.5;
-                scene.blit(r.x, y, image, clip);
+                let free = r.w - image.size().0 as f32;
+                scene.blit(r.x + free * self.offset(Align::Start), y, image, clip);
             }
         }
         let mut fg = rgb(t.foreground);
@@ -794,7 +836,7 @@ impl Ui {
                 scene.blit(x + part.x, y, image, clip);
             }
         }
-        if focused {
+        if focused && self.caret_hidden != Some(node.id) {
             let caret = laid.position(text, caret);
             scene.fill_clipped(
                 Rect::new(x + caret, r.y, scale.max(1.), r.h),
@@ -889,8 +931,13 @@ impl<'a> Line<'a> {
         let spans = extent(shaper, line, self.size, 0..before.len());
         part.x + spans.iter().map(|s| s.1).sum::<f32>()
     }
-    /// Offset that keeps the caret in view.
-    fn scroll(&self, shaper: &mut Text, caret: usize, width: f32) -> f32 {
+    /// Offset that keeps the caret in view. Negative for a short line at the
+    /// right edge of a mirrored field.
+    fn scroll(&self, shaper: &mut Text, caret: usize, width: f32, mirrored: bool) -> f32 {
+        let end = self.parts.last().map_or(0., |p| p.x + p.w);
+        if mirrored && end + 2. < width {
+            return end + 2. - width;
+        }
         (self.position(shaper, caret) - width + 2.).max(0.)
     }
     fn spans(&self, shaper: &mut Text, range: Range<usize>) -> Vec<(f32, f32)> {
@@ -972,6 +1019,43 @@ mod tests {
                 .composition
                 .is_empty()
         );
+    }
+    #[test]
+    fn blinking_caret() {
+        let (mut u, id) = field("ab");
+        let v = Viewport::new(220, 40, 1.).unwrap();
+        let mut text = Text::default();
+        let mut shot = |u: &Ui| {
+            let mut pixels = vec![0; 8800];
+            let scene = u.scene(v, &mut text);
+            scene.paint(&mut pixels, v.bounds()).unwrap();
+            pixels
+        };
+        let other = u.text_input("").unwrap();
+        u.set_bounds(other, Rect::new(300., 0., 50., 40.));
+        let shown = shot(&u);
+        u.take_damage(v);
+        u.semantics_update(v, "");
+        u.take_semantics_change();
+        assert!(!u.set_caret_visible(true));
+        assert!(u.set_caret_visible(false) && !u.set_caret_visible(false));
+        assert_eq!(u.take_damage(v), u.bounds(id));
+        assert!(!u.take_semantics_change() && u.semantics_update(v, "").is_none());
+        assert_ne!(shot(&u), shown);
+        // Everything the user does shows it again.
+        u.edit(Edit::Left, false);
+        u.edit(Edit::Right, false);
+        assert_eq!(shot(&u), shown);
+        assert!(!u.set_caret_visible(true) && u.set_caret_visible(false));
+        u.edit(Edit::Insert("c"), false);
+        assert!(!u.set_caret_visible(true) && u.set_caret_visible(false));
+        for next in [other, id] {
+            u.input(Input::Focus(next));
+            assert!(!u.set_caret_visible(true));
+        }
+        u.input(Input::Down);
+        assert_eq!(u.focused(), None);
+        assert!(!u.set_caret_visible(false) && !u.set_caret_visible(true));
     }
     fn field(value: &str) -> (Ui, Id) {
         let mut u = Ui::default();

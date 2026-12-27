@@ -2,6 +2,7 @@
 //! reused but identities never are, so a stale or foreign Id finds nothing.
 use super::{Control, Id};
 use nativyra_core::Rect;
+use nativyra_layout::LayoutId;
 use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
@@ -38,6 +39,11 @@ pub(super) const ROOT: Slot = 0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Key(u64, u64);
 impl Key {
+    const ABOVE: u64 = 1 << 63;
+    /// Part of a pop-up, which lies above everything else.
+    pub fn above(self) -> bool {
+        self.0 & Self::ABOVE != 0
+    }
     pub fn row(self, index: usize) -> Self {
         Self(self.0, index as u64 + 1)
     }
@@ -62,6 +68,13 @@ pub(super) struct Node {
     /// Takes input: a button or a text field.
     pub target: bool,
     pub tab_stop: bool,
+    /// Clips content that can be scrolled into view.
+    pub scroll: bool,
+    /// Neither gets pointer input nor keeps it from what is behind.
+    pub pass: bool,
+    /// Taken out of the layout, see [`super::Ui::set_hidden`].
+    pub hidden: bool,
+    pub layout: Option<LayoutId>,
     /// What assistive technology has not been told yet, see `semantics`.
     pub stale: Stale,
 }
@@ -91,6 +104,10 @@ impl Node {
             panel: false,
             target: false,
             tab_stop: true,
+            scroll: false,
+            pass: false,
+            hidden: false,
+            layout: None,
             stale: Stale::No,
         }
     }
@@ -105,6 +122,8 @@ pub(super) struct Tree {
     contents: Vec<Control>,
     free: Vec<Slot>,
     created: u64,
+    /// Last control in the order that is not above the others.
+    below: Slot,
 }
 impl Default for Tree {
     fn default() -> Self {
@@ -114,6 +133,7 @@ impl Default for Tree {
             contents: vec![Control::default()],
             free: Vec::new(),
             created: 0,
+            below: ROOT,
         }
     }
 }
@@ -163,7 +183,7 @@ impl Tree {
             slot
         };
         self.slots.insert(id, slot);
-        self.enter_order(slot, self.nodes[0].before);
+        self.enter_order(slot, self.below);
         self.attach(slot, ROOT);
         slot
     }
@@ -178,15 +198,15 @@ impl Tree {
         self.free.push(slot);
     }
     /// Remove a control with everything below it, children first.
-    pub fn remove(&mut self, slot: Slot, mut removed: impl FnMut(Id)) {
+    pub fn remove(&mut self, slot: Slot, mut removed: impl FnMut(&mut Node)) {
         let mut at = slot;
         loop {
             while !self.node(at).leaf() {
                 at = self.node(at).last;
             }
-            let Node { id, parent, .. } = *self.node(at);
+            let parent = self.node(at).parent;
             self.delete(at);
-            removed(id);
+            removed(self.node_mut(at));
             if at == slot {
                 return;
             }
@@ -208,6 +228,46 @@ impl Tree {
         let parent = self.node(slot).parent;
         self.set_parent(slot, parent);
     }
+    /// Move a control with everything below it to the end of the pop-ups or of
+    /// the page, unless it is there already. Keeps their order.
+    pub fn raise(&mut self, slot: Slot, above: bool) {
+        if self.node(slot).key.above() != above {
+            self.move_to_end(slot, above);
+        }
+    }
+    /// Whether nothing comes after this control in its part of the order.
+    pub fn is_last(&self, slot: Slot) -> bool {
+        slot == self.below || slot == self.nodes[0].before
+    }
+    pub fn move_to_end(&mut self, slot: Slot, above: bool) {
+        let mut moved = vec![slot];
+        self.walk(slot, (), |s, _, ()| {
+            moved.push(s);
+            Some(())
+        });
+        moved.sort_unstable_by_key(|&s| self.node(s).key);
+        let mut old = None;
+        for slot in moved {
+            let key = self.node(slot).key;
+            // Rows of a list keep sharing the number of their group.
+            if old != Some(key.0) {
+                self.created += 1;
+                old = Some(key.0);
+            }
+            let layer = if above { Key::ABOVE } else { 0 };
+            // Out first, as it may be the last one itself.
+            self.leave_order(slot);
+            let end = if above {
+                self.nodes[0].before
+            } else {
+                self.below
+            };
+            self.node_mut(slot).key = Key(self.created | layer, key.1);
+            self.enter_order(slot, end);
+            let parent = self.node(slot).parent;
+            self.set_parent(slot, parent);
+        }
+    }
     pub fn set_parent(&mut self, slot: Slot, parent: Slot) {
         self.detach(slot);
         self.attach(slot, parent);
@@ -218,9 +278,16 @@ impl Tree {
         self.node_mut(after).before = slot;
         let node = self.node_mut(slot);
         (node.before, node.after) = (before, after);
+        let above = node.key.above();
+        if before == self.below && !above {
+            self.below = slot;
+        }
     }
     fn leave_order(&mut self, slot: Slot) {
         let Node { before, after, .. } = *self.node(slot);
+        if self.below == slot {
+            self.below = before;
+        }
         self.node_mut(before).after = after;
         self.node_mut(after).before = before;
     }
@@ -362,5 +429,33 @@ mod tests {
         assert_eq!(t.slot(stale), None);
         t.remove(a, |_| {});
         assert_eq!((order(&t), t.children(ROOT)), (vec![fresh], vec![fresh]));
+    }
+    #[test]
+    fn raised_controls_stay_behind_all_others() {
+        let mut t = Tree::default();
+        let [a, b, c] = [(); 3].map(|_| t.insert(Control::default()));
+        t.set_parent(b, a);
+        let row = t.insert(Control::default());
+        t.set_parent(row, b);
+        let key = t.node(b).key;
+        t.renew(row, key.row(0), b);
+        // Also when it is the last one already.
+        t.raise(c, true);
+        assert_eq!(order(&t), [a, b, row, c]);
+        t.raise(a, true);
+        let d = t.insert(Control::default());
+        assert_eq!(order(&t), [d, c, a, b, row]);
+        assert_eq!(t.node(row).key, t.node(b).key.row(0));
+        t.raise(a, false);
+        let e = t.insert(Control::default());
+        assert_eq!(order(&t), [d, a, b, row, e, c]);
+        assert_eq!(t.children(a), [b]);
+        let sorted = |t: &Tree| order(t).is_sorted_by_key(|&s| t.node(s).key);
+        assert!(sorted(&t));
+        t.remove(e, |_| {});
+        t.remove(a, |_| {});
+        let f = t.insert(Control::default());
+        assert_eq!(order(&t), [d, f, c]);
+        assert!(sorted(&t));
     }
 }
