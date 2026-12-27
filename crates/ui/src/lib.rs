@@ -748,7 +748,14 @@ impl Ui {
                     // A bounded height may already be below the minimum.
                     let minimum = (minimum * s).min(size);
                     let height = (minimum * 1.4).ceil() as u32;
-                    text.fitted_label(&c.text, size, color, r.w)
+                    // Width is proportional to size. Asking first spares the
+                    // attempts at sizes that are too small anyway.
+                    let spans = text.spans(&c.text, size, &[(0, c.text.len() as u32)]);
+                    let width: f32 = spans.iter().map(|s| s.1).sum();
+                    let fits = size * r.w >= minimum * width;
+                    let fitted = fits.then(|| text.fitted_label(&c.text, size, color, r.w));
+                    fitted
+                        .flatten()
                         .filter(|image| image.size().1 >= height)
                         .or_else(|| text.elided_label(&c.text, minimum, color, r.w))
                 }
