@@ -63,7 +63,7 @@ ui.layout(&mut Text::default(), Viewport::new(400, 500, 1.0).unwrap());
 
 Ui::set_layout gives any control a Layout: row, column, grid or stack, gaps, padding, growing and shrinking, sizes and scrolling. A group without a parent fills the window. Controls without a layout keep the bounds that the application sets, and both kinds can be mixed. Ui::set_hidden takes a control out of view, for example the content of another tab. Ui::set_direction mirrors layouts for right-to-left languages.
 
-The user's changes are queued as Event values. Take them with Ui::next_event. A button reports Event::Activated and Response::activated for the same press, so handle one of them. Changes made by the application are not reported.
+The user's changes are queued as Event values. Take them with Ui::next_event. In a native window Application::control receives them, and nativyra exports the type as ControlEvent. Buttons also reach Application::activate and edits Application::edited, so handle each in one place. Changes made by the application are not reported. See [the forms example](../crates/desktop/examples/forms.rs), run with `cargo run --release --example forms`.
 
 Ui::open_menu shows a menu with submenus at a control or position, Ui::set_tooltip adds a hint, and Ui::open_dialog returns a group for the content of a dialog that blocks everything behind it. Menus and lists scroll when they are taller than the window. Ui::set_strings translates the few texts that the framework adds.
 
