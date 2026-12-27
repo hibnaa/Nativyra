@@ -4,7 +4,7 @@ use crate::{
     Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
     backend::Presenter,
     clipboard::{Clipboard, clipboard_action},
-    host::{Message, Result, Shared},
+    host::{Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
     window::{Post, show},
@@ -19,7 +19,7 @@ use std::{
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
+    event_loop::ActiveEventLoop,
     window::{CursorIcon, Window, WindowAttributes, WindowId},
 };
 
@@ -39,7 +39,11 @@ fn win32_handle(window: &Window) -> Option<isize> {
     }
 }
 #[cfg(windows)]
-fn watch(window: &Window, proxy: EventLoopProxy<Message>) -> Option<nativyra_platform::Watch> {
+fn watch(
+    window: &Window,
+    proxy: winit::event_loop::EventLoopProxy<crate::host::Message>,
+) -> Option<nativyra_platform::Watch> {
+    use crate::host::Message;
     let id = window.id();
     nativyra_platform::watch(win32_handle(window)?, move |notice| {
         let _ = proxy.send_event(Message::Notice(id, notice));

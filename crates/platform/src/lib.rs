@@ -4,6 +4,10 @@
 //! so a wrong one makes a call fail without touching memory.
 mod services;
 pub use services::*;
+#[cfg(target_os = "linux")]
+mod libraries;
+#[cfg(target_os = "linux")]
+pub use libraries::missing_library;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]

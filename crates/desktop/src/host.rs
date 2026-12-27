@@ -291,6 +291,10 @@ fn load_text(font: Option<String>) -> Text {
 /// }));
 /// ```
 pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(problem) = nativyra_platform::missing_library() {
+        return Err(problem.into());
+    }
     // Overlap system font enumeration with window and device creation.
     let fonts = std::thread::Builder::new()
         .name("nativyra-fonts".into())
