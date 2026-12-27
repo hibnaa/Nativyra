@@ -1,11 +1,14 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
-use super::{Image, Scene};
+use super::Scene;
+use atlas::{PAGES, SIDE, Sheet};
+use nativyra_core::Rect;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::{collections::HashMap, sync::Weak};
 use wgpu::*;
+
+mod atlas;
 
 type Result<T> = std::result::Result<T, String>;
 type InstanceData = [f32; 18];
@@ -19,8 +22,12 @@ pub enum PresentError {
     /// The surface was temporarily unavailable. The device is healthy, so
     /// draw again later.
     Surface(String),
-    /// This scene cannot be drawn within device limits. A new device would
-    /// fail in the same way.
+    /// The scene is larger than the renderer supports, and a new device would
+    /// fail in the same way. Reasons are a surface wider or taller than a
+    /// texture may be, more visible image pixels than fit on four atlas pages
+    /// of 4096 x 4096 (256 MiB, less if the device limits textures to a
+    /// smaller size), an atlas the graphics memory has no room for, or
+    /// millions of shapes. Later, smaller scenes work again.
     Limit(String),
 }
 impl std::fmt::Display for PresentError {
@@ -177,13 +184,7 @@ impl Gpu {
             checkpoint("acquire", Some(device), 0);
         }
         let view = frame.texture.create_view(&Default::default());
-        if let Err(e) = self.renderer.draw(scene, &view) {
-            return Err(if self.renderer.failed() {
-                PresentError::DeviceLost(e)
-            } else {
-                PresentError::Limit(e)
-            });
-        }
+        self.renderer.draw(scene, &view)?;
         if self.profiling {
             checkpoint("submit", Some(&self.renderer.device), 0);
         }
@@ -197,9 +198,7 @@ impl Gpu {
             r.device
                 .poll(PollType::wait_indefinitely())
                 .map_err(|e| PresentError::DeviceLost(e.to_string()))?;
-            let texture = &r.atlas.as_ref().unwrap().0;
-            let owned = u64::from(texture.width()) * u64::from(texture.height()) * 4
-                + r.buffer.as_ref().unwrap().size();
+            let owned = r.atlas_bytes() + r.buffer.as_ref().unwrap().size();
             checkpoint("present", Some(&r.device), owned);
             self.profiling = false;
         }
@@ -220,124 +219,30 @@ fn select(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Adapter>
     Ok(a)
 }
 
-// Weak identities prevent address reuse without retaining image pixels.
-struct Placement {
-    image: Weak<Image>,
-    x: u32,
-    y: u32,
-}
-
-#[derive(Default)]
-struct AtlasLayout {
-    current: HashMap<usize, Placement>,
-    previous: HashMap<usize, Placement>,
-    x: u32,
-    y: u32,
-    row: u32,
-}
-impl AtlasLayout {
-    fn begin(&mut self) {
-        self.current.clear();
-        self.x = 0;
-        self.y = 0;
-        self.row = 1;
-    }
-    fn place(&mut self, im: &Arc<Image>, width: u32, max: u32) -> Result<(f32, f32, f32)> {
-        let key = Arc::as_ptr(im) as usize;
-        if let Some(p) = self.current.get(&key) {
-            return Ok((p.x as f32, p.y as f32, 1.));
-        }
-        if self.x + im.width > width {
-            self.x = 0;
-            self.y += self.row;
-            self.row = 0;
-        }
-        if im.height > max - self.y {
-            return Err("atlas full".into());
-        }
-        let (x, y) = (self.x, self.y);
-        self.row = self.row.max(im.height);
-        self.x += im.width;
-        self.current.insert(
-            key,
-            Placement {
-                image: Arc::downgrade(im),
-                x,
-                y,
-            },
-        );
-        Ok((x as f32, y as f32, 1.))
-    }
-    fn uploads(&self) -> impl Iterator<Item = &Placement> {
-        self.current.iter().filter_map(|(key, p)| {
-            let unchanged = self
-                .previous
-                .get(key)
-                .is_some_and(|old| old.x == p.x && old.y == p.y && old.image.ptr_eq(&p.image));
-            (!unchanged).then_some(p)
-        })
-    }
-    fn finish(&mut self) {
-        std::mem::swap(&mut self.current, &mut self.previous);
-        self.current.clear();
-    }
-}
-
-// Keep immediate reclamation for one-off large scenes. If the very next
-// frame grows again, require two small frames before shrinking again.
-#[derive(Default)]
-enum AtlasPolicy {
-    #[default]
-    Stable,
-    JustShrank,
-    Alternating,
-    SmallOnce,
-}
-
-impl AtlasPolicy {
-    fn resize(&mut self, (w, h): (u32, u32), width: u32, height: u32) -> bool {
-        use AtlasPolicy::*;
-        if w < width || h < height {
-            if !matches!(self, Stable) {
-                *self = Alternating;
-            }
-            return true;
-        }
-        if w * h >= 1024 * 1024 && w * h > 4 * width * height {
-            if matches!(self, Alternating) {
-                *self = SmallOnce;
-                return false;
-            }
-            *self = JustShrank;
-            return true;
-        }
-        *self = match self {
-            SmallOnce | Alternating => Alternating,
-            _ => Stable,
-        };
-        false
-    }
-}
-
 type WakeHook = std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>;
 
-// Keep placement history with its texture so swaps never skip a required upload.
-struct SpareAtlas {
-    atlas: (Texture, BindGroup),
-    previous: HashMap<usize, Placement>,
-    age: u8,
+/// Uploads and replaced pages of at least this size wait for the GPU, so
+/// that at most one generation of them is alive besides the current one.
+const LARGE: u64 = 4 * 1024 * 1024;
+
+fn bytes(t: &Texture) -> u64 {
+    u64::from(t.width()) * u64::from(t.height()) * 4
 }
 
 struct Renderer {
     wake: Arc<WakeHook>,
-    policy: AtlasPolicy,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
     lost: Arc<AtomicBool>,
     instances: Vec<InstanceData>,
     buffer: Option<Buffer>,
-    layout: AtlasLayout,
+    sheet: Sheet,
+    /// Textures by page id.
+    textures: Vec<(u64, Texture)>,
+    group: Option<BindGroup>,
+    /// Bound in place of missing pages.
+    empty: Texture,
     uploaded: u64,
     #[cfg(test)]
     retirement: Option<std::time::Duration>,
@@ -345,8 +250,23 @@ struct Renderer {
     throttle: Option<std::time::Duration>,
     vulkan: bool,
     pending: std::collections::VecDeque<SubmissionIndex>,
-    spare: Option<SpareAtlas>,
-    atlas: Option<(Texture, BindGroup)>,
+}
+
+fn page(device: &Device, width: u32, height: u32) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("image atlas"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
 }
 
 impl Renderer {
@@ -390,6 +310,8 @@ impl Renderer {
         if let Some(e) = pollster::block_on(device.pop_error_scope()) {
             return Err(e.to_string());
         }
+        let side = device.limits().max_texture_dimension_2d.min(SIDE);
+        let empty = page(&device, 1, 1);
         Ok(Self {
             device,
             queue,
@@ -398,11 +320,11 @@ impl Renderer {
             wake,
             instances: Vec::new(),
             buffer: None,
-            policy: AtlasPolicy::default(),
             pending: Default::default(),
-            spare: None,
-            atlas: None,
-            layout: AtlasLayout::default(),
+            sheet: Sheet::new(side),
+            textures: Vec::new(),
+            group: None,
+            empty,
             uploaded: 0,
             #[cfg(test)]
             retirement: None,
@@ -414,185 +336,192 @@ impl Renderer {
     fn failed(&self) -> bool {
         self.lost.load(Ordering::Acquire)
     }
-    fn draw(&mut self, scene: &Scene, view: &TextureView) -> Result<()> {
-        let device = &self.device;
-        let max = device.limits().max_texture_dimension_2d.min(4096);
-        let width = scene
-            .items
-            .iter()
-            .filter_map(|i| i.image.as_ref().map(|im| im.width))
-            .max()
-            .unwrap_or(1)
-            .max(512);
-        if width > max
-            || scene.items.len() as u64
-                > device.limits().max_buffer_size / size_of::<InstanceData>() as u64
-        {
-            return Err("scene exceeds GPU budget".into());
+    fn atlas_bytes(&self) -> u64 {
+        self.textures.iter().map(|(_, t)| bytes(t)).sum()
+    }
+    fn draw(&mut self, scene: &Scene, view: &TextureView) -> std::result::Result<(), PresentError> {
+        // Every image of the scene is known before anything is placed, so
+        // making room never hits an image that is still needed.
+        self.sheet.begin();
+        for item in &scene.items {
+            if let Some(im) = &item.image {
+                for (tile, part) in Sheet::tiles(self.sheet.side, im.size(), item.visible()) {
+                    self.sheet.want(im, tile, part);
+                }
+            }
         }
+        self.sheet
+            .commit()
+            .map_err(|_| PresentError::Limit("visible images exceed the atlas budget".into()))?;
+        self.collect(scene);
+        let bytes = self.instances.len() as u64 * size_of::<InstanceData>() as u64;
+        if bytes > self.device.limits().max_buffer_size {
+            self.sheet.clear();
+            return Err(PresentError::Limit("too many shapes".into()));
+        }
+        self.update_atlas()?;
+        self.submit(scene, view);
+        if self.failed() {
+            return Err(PresentError::DeviceLost("lost while drawing".into()));
+        }
+        Ok(())
+    }
+    fn collect(&mut self, scene: &Scene) {
         self.instances.clear();
-        self.layout.begin();
         for item in &scene.items {
             let r = item.rect;
-            let c = item.clip;
-            let [red, g, b, a] = item.color.map(|v| v as f32 / 255.);
-            let (u, v, image) = if let Some(im) = &item.image {
-                self.layout.place(im, width, max)?
-            } else {
-                (0., 0., 0.)
+            let color = item.color.map(|v| v as f32 / 255.);
+            let mut push = |c: Rect, u: f32, v: f32, page: f32| {
+                let [red, g, b, a] = color;
+                self.instances.push([
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    c.x,
+                    c.y,
+                    c.w,
+                    c.h,
+                    red,
+                    g,
+                    b,
+                    a,
+                    item.radius,
+                    u,
+                    v,
+                    page,
+                    scene.width as f32,
+                    scene.height as f32,
+                ]);
             };
-            self.instances.push([
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                c.x,
-                c.y,
-                c.w,
-                c.h,
-                red,
-                g,
-                b,
-                a,
-                item.radius,
-                u,
-                v,
-                image,
-                scene.width as f32,
-                scene.height as f32,
-            ]);
-        }
-        let height = self.layout.y + self.layout.row;
-        // A rapid regrowth after reclamation identifies alternating scenes.
-        // Save the small atlas only for Vulkan pairs bounded to 8 + 1 MiB.
-        const LARGE: u32 = 1024 * 1024;
-        let mut retire = false;
-        if let Some(spare) = &mut self.spare {
-            let t = &spare.atlas.0;
-            if (t.width(), t.height()) == (width, height) {
-                std::mem::swap(self.atlas.as_mut().unwrap(), &mut spare.atlas);
-                std::mem::swap(&mut self.layout.previous, &mut spare.previous);
-                spare.age = 0;
-                // Changed content still needs staging space. Bound outstanding
-                // large uploads even when the texture itself can be reused.
-                retire = width * height >= LARGE && self.layout.uploads().next().is_some();
-            } else {
-                spare.age += 1;
-                if spare.age >= 2 {
-                    retire = t.width() * t.height() >= LARGE;
-                    self.spare = None;
+            let Some(im) = &item.image else {
+                push(item.clip, 0., 0., 0.);
+                continue;
+            };
+            for (tile, [x, y, w, h]) in Sheet::tiles(self.sheet.side, im.size(), item.visible()) {
+                let part = Rect::new(r.x + x as f32, r.y + y as f32, w as f32, h as f32);
+                if let Some(clip) = item.clip.intersect(part) {
+                    let (page, px, py, [sx, sy, ..]) = self.sheet.find(im, tile);
+                    let (u, v) = (px as f32 - sx as f32, py as f32 - sy as f32);
+                    push(clip, u, v, page as f32 + 1.);
                 }
             }
         }
-        let resize = self
-            .atlas
-            .as_ref()
-            .is_none_or(|(t, _)| self.policy.resize((t.width(), t.height()), width, height));
-        if resize && self.vulkan {
-            if let Some(spare) = self.spare.take() {
-                let t = spare.atlas.0;
-                retire |= t.width() * t.height() >= LARGE;
+    }
+    /// Bring textures in line with the pages and write new images.
+    fn update_atlas(&mut self) -> std::result::Result<(), PresentError> {
+        let mut retired = 0;
+        let pages = &self.sheet.pages;
+        self.textures.retain(|(id, t)| {
+            let keep = pages.iter().any(|p| p.id == *id);
+            if !keep {
+                retired += bytes(t);
+                self.group = None;
             }
-            if let Some((t, _)) = &self.atlas {
-                let pixels = t.width() * t.height();
-                retire |= pixels >= LARGE;
-                if matches!(self.policy, AtlasPolicy::Alternating)
-                    && pixels <= LARGE / 4
-                    && (LARGE..=2 * LARGE).contains(&(width * height))
-                {
-                    self.spare = Some(SpareAtlas {
-                        atlas: self.atlas.take().unwrap(),
-                        previous: std::mem::take(&mut self.layout.previous),
-                        age: 0,
-                    });
-                }
+            keep
+        });
+        self.uploaded = self
+            .sheet
+            .uploads()
+            .map(|u| u64::from(u.part[2]) * u64::from(u.part[3]) * 4)
+            .sum();
+        // Released textures and staging buffers live until the GPU is done
+        // with them. Vulkan drivers also keep them reserved, so large ones are
+        // drained before new ones are created.
+        let drain = retired >= LARGE || self.uploaded >= LARGE;
+        self.throttle(self.vulkan && drain && !self.pending.is_empty())
+            .map_err(|e| PresentError::DeviceLost(e.to_string()))?;
+        let device = &self.device;
+        for p in &self.sheet.pages {
+            if self.textures.iter().any(|(id, _)| *id == p.id) {
+                continue;
             }
+            device.push_error_scope(ErrorFilter::OutOfMemory);
+            let texture = page(device, p.width, p.height);
+            if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+                self.sheet.clear();
+                self.textures.clear();
+                self.group = None;
+                return Err(PresentError::Limit(e.to_string()));
+            }
+            self.textures.push((p.id, texture));
+            self.group = None;
         }
-        if retire {
-            #[cfg(test)]
-            let before = std::time::Instant::now();
-            device
-                .poll(PollType::wait_indefinitely())
-                .map_err(|e| e.to_string())?;
+        let texture = |page: usize| {
+            let id = self.sheet.pages.get(page)?.id;
+            Some(&self.textures.iter().find(|(t, _)| *t == id)?.1)
+        };
+        if self.group.is_none() {
+            let views: [_; PAGES] = std::array::from_fn(|i| {
+                texture(i)
+                    .unwrap_or(&self.empty)
+                    .create_view(&Default::default())
+            });
+            let entries: [_; PAGES] = std::array::from_fn(|i| BindGroupEntry {
+                binding: i as u32,
+                resource: BindingResource::TextureView(&views[i]),
+            });
+            self.group = Some(device.create_bind_group(&BindGroupDescriptor {
+                label: None,
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            }));
+        }
+        for u in self.sheet.uploads() {
+            let [sx, sy, width, height] = u.part;
+            self.queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture: texture(u.page).expect("every page has a texture"),
+                    mip_level: 0,
+                    origin: Origin3d {
+                        x: u.x,
+                        y: u.y,
+                        z: 0,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                bytemuck::cast_slice(&u.image.pixels),
+                TexelCopyBufferLayout {
+                    offset: (u64::from(sy) * u64::from(u.image.width) + u64::from(sx)) * 4,
+                    bytes_per_row: Some(u.image.width * 4),
+                    rows_per_image: None,
+                },
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        Ok(())
+    }
+    /// Wait for all submitted draws, or just keep their number bounded.
+    fn throttle(&mut self, drain: bool) -> std::result::Result<(), PollError> {
+        #[cfg(test)]
+        let before = std::time::Instant::now();
+        if drain {
+            self.device.poll(PollType::wait_indefinitely())?;
+            self.pending.clear();
             #[cfg(test)]
             {
                 self.retirement = Some(before.elapsed());
             }
-            self.pending.clear();
         } else if self.pending.len() == 3 {
             // Limit driver command pools even on cache hits without draining
             // the two newer draws. Windowless targets have no present throttle.
-            #[cfg(test)]
-            let before = std::time::Instant::now();
-            device
-                .poll(PollType::Wait {
-                    submission_index: self.pending.pop_front(),
-                    timeout: None,
-                })
-                .map_err(|e| e.to_string())?;
+            self.device.poll(PollType::Wait {
+                submission_index: self.pending.pop_front(),
+                timeout: None,
+            })?;
             #[cfg(test)]
             {
                 self.throttle = Some(before.elapsed());
             }
         }
-        if resize {
-            let texture = device.create_texture(&TextureDescriptor {
-                label: Some("image atlas"),
-                size: Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let group = device.create_bind_group(&BindGroupDescriptor {
-                label: None,
-                layout: &self.pipeline.get_bind_group_layout(0),
-                entries: &[BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(
-                        &texture.create_view(&Default::default()),
-                    ),
-                }],
-            });
-            self.atlas = Some((texture, group));
-            self.layout.previous.clear();
-        }
-        let (texture, group) = self.atlas.as_ref().unwrap();
-        self.uploaded = 0;
-        for p in self.layout.uploads() {
-            let im = p.image.upgrade().expect("scene holds the image");
-            self.uploaded += im.pixels.len() as u64 * 4;
-            self.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: p.x,
-                        y: p.y,
-                        z: 0,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                bytemuck::cast_slice(&im.pixels),
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(im.width * 4),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: im.width,
-                    height: im.height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-        self.layout.finish();
+        Ok(())
+    }
+    fn submit(&mut self, scene: &Scene, view: &TextureView) {
+        let device = &self.device;
         let bytes: &[u8] = bytemuck::cast_slice(&self.instances);
         if self
             .buffer
@@ -626,7 +555,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &self.group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..6, 0..self.instances.len() as u32);
         }
@@ -634,10 +563,6 @@ impl Renderer {
         if self.vulkan {
             self.pending.push_back(submitted);
         }
-        if self.failed() {
-            return Err("GPU lost".into());
-        }
-        Ok(())
     }
 }
 #[cfg(test)]

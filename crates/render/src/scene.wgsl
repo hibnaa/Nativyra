@@ -5,7 +5,19 @@ struct Output {
     @location(2) params: vec4f,
 }
 
-@group(0) @binding(0) var atlas: texture_2d<f32>;
+@group(0) @binding(0) var page0: texture_2d<f32>;
+@group(0) @binding(1) var page1: texture_2d<f32>;
+@group(0) @binding(2) var page2: texture_2d<f32>;
+@group(0) @binding(3) var page3: texture_2d<f32>;
+
+fn texel(page: u32, p: vec2i) -> vec4f {
+    switch page {
+        case 0u: { return textureLoad(page0,p,0); }
+        case 1u: { return textureLoad(page1,p,0); }
+        case 2u: { return textureLoad(page2,p,0); }
+        default: { return textureLoad(page3,p,0); }
+    }
+}
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32, @location(0) rect: vec4f,
@@ -22,7 +34,7 @@ fn vertex(@builtin(vertex_index) i: u32, @location(0) rect: vec4f,
 fn fragment(in: Output) -> @location(0) vec4f {
     let p = in.pos.xy - in.rect.xy;
     if in.params.w > 0.0 {
-        return textureLoad(atlas,vec2i(p + in.params.yz),0);
+        return texel(u32(in.params.w + 0.5) - 1u,vec2i(p + in.params.yz));
     }
     let half_size = 0.5 * in.rect.zw;
     let radius = in.params.x;

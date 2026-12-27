@@ -42,6 +42,14 @@ struct Item {
     color: Rgba,
     image: Option<Arc<Image>>,
 }
+impl Item {
+    /// The part of the image inside the clip: x0, y0, x1 and y1 in its pixels.
+    #[cfg(feature = "gpu")]
+    fn visible(&self) -> [f32; 4] {
+        let (x, y) = (self.clip.x - self.rect.x, self.clip.y - self.rect.y);
+        [x, y, x + self.clip.w, y + self.clip.h]
+    }
+}
 pub struct Scene {
     width: u32,
     height: u32,

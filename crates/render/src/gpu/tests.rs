@@ -1,4 +1,4 @@
-use super::*;
+use super::{atlas::AtlasPolicy, *};
 use crate::{Image, rgb};
 use nativyra_core::Rect;
 
@@ -19,28 +19,6 @@ fn alternating_sizes_stop_reallocating_until_demand_settles() {
     assert!(policy.resize(size, 512, 6));
     assert!(!policy.resize((512, 6), 512, 6));
     assert!(policy.resize((512, 6), 513, 1));
-}
-
-#[test]
-fn repacking_invalidates_only_moved_images() {
-    let image = || Arc::new(Image::new(4, 4, vec![rgb(1); 16]).unwrap());
-    let (a, b, c) = (image(), image(), image());
-    let mut layout = AtlasLayout::default();
-    for (images, count) in [
-        (vec![&a, &a, &b], 2),
-        (vec![&a, &b], 0),
-        (vec![&a, &c], 1),
-        (vec![&c, &a], 2),
-    ] {
-        layout.begin();
-        for im in images {
-            layout.place(im, 8, 4).unwrap();
-        }
-        assert_eq!(layout.uploads().count(), count);
-        assert!(layout.place(&image(), 8, 4).is_err());
-        layout.finish();
-    }
-    assert_eq!(Arc::strong_count(&a), 1);
 }
 
 /// Hardware only, as in production, unless a software rasterizer such as WARP
@@ -177,58 +155,50 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
         Arc::new(Image::new(1024, 1024, vec![rgb(0); 1024 * 1024]).unwrap()),
         large.bounds(),
     );
+    const LARGE_IMAGE: u64 = 4 * 1024 * 1024;
+    const SMALL_ATLAS: u64 = 256 * 1024;
     renderer.draw(&large, view).unwrap();
-    assert_eq!(renderer.uploaded, 4 * 1024 * 1024);
+    assert_eq!(renderer.uploaded, LARGE_IMAGE);
     renderer.draw(&scene, view).unwrap();
-    assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
+    assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
     assert_eq!(renderer.uploaded, 192);
     renderer.draw(&scene, view).unwrap();
     assert_eq!(renderer.uploaded, 0);
     renderer.draw(&large, view).unwrap();
+    assert_eq!(renderer.uploaded, LARGE_IMAGE);
     renderer.draw(&scene, view).unwrap();
-    for cycle in 0..4 {
+    // Alternating scenes share the atlas without uploads or waits.
+    for _ in 0..4 {
         renderer.retirement = None;
-        renderer.draw(&large, view).unwrap();
-        if renderer.vulkan {
-            assert_eq!(
-                renderer.uploaded,
-                if cycle == 0 { 4 * 1024 * 1024 } else { 0 }
-            );
-        }
-        renderer.draw(&scene, view).unwrap();
-        if renderer.vulkan {
-            assert!(renderer.retirement.is_none());
+        for frame in [&large, &scene] {
+            renderer.draw(frame, view).unwrap();
             assert_eq!(renderer.uploaded, 0);
-            assert!(renderer.spare.is_some());
             assert!(renderer.pending.len() <= 3);
-        } else {
-            assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 1024);
         }
+        assert!(renderer.retirement.is_none());
+        assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS + LARGE_IMAGE);
     }
     renderer.draw(&scene, view).unwrap();
-    assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
-    if renderer.vulkan {
-        assert_eq!(renderer.uploaded, 0);
-        renderer.draw(&scene, view).unwrap();
-        assert!(renderer.spare.is_none());
-        assert!(renderer.retirement.is_some());
-        renderer.draw(&large, view).unwrap();
-        renderer.draw(&scene, view).unwrap();
-        let mut changed = Scene::new(64, 32, 0);
-        changed.blit(
-            0.,
-            0.,
-            Arc::new(Image::new(1024, 1024, vec![rgb(1); 1024 * 1024]).unwrap()),
-            changed.bounds(),
-        );
-        renderer.retirement = None;
-        renderer.draw(&changed, view).unwrap();
-        assert_eq!(renderer.uploaded, 4 * 1024 * 1024);
-        assert!(renderer.retirement.is_some());
-        renderer.draw(&scene, view).unwrap();
-    } else {
-        assert_eq!(renderer.uploaded, 192);
-    }
+    assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
+    assert_eq!(renderer.uploaded, 192);
+    assert_eq!(renderer.retirement.is_some(), renderer.vulkan);
+    renderer.draw(&large, view).unwrap();
+    renderer.draw(&scene, view).unwrap();
+    // Changed content still needs staging space, so large uploads wait even
+    // when the texture itself can be reused.
+    let mut changed = Scene::new(64, 32, 0);
+    changed.blit(
+        0.,
+        0.,
+        Arc::new(Image::new(1024, 1024, vec![rgb(1); 1024 * 1024]).unwrap()),
+        changed.bounds(),
+    );
+    renderer.retirement = None;
+    renderer.draw(&changed, view).unwrap();
+    assert_eq!(renderer.uploaded, LARGE_IMAGE);
+    assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS + LARGE_IMAGE);
+    assert_eq!(renderer.retirement.is_some(), renderer.vulkan);
+    renderer.draw(&scene, view).unwrap();
     if let Some(duration) = duration {
         let start = std::time::Instant::now();
         let mut baseline = None;
@@ -279,7 +249,8 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
                 );
             }
             assert!(!renderer.failed());
-            assert_eq!(renderer.atlas.as_ref().unwrap().0.height(), 6);
+            // The pattern settles on one allocation for both scenes.
+            assert!(renderer.atlas_bytes() <= SMALL_ATLAS + LARGE_IMAGE);
             if let Some(report) = renderer.device.generate_allocator_report() {
                 let live = report.total_allocated_bytes;
                 let reserved = report.total_reserved_bytes;
@@ -316,5 +287,84 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
     }
+    for _ in 0..17 {
+        renderer.draw(&scene, view).unwrap();
+    }
+    assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
     screen.matches_cpu(&scene, 2);
+}
+
+/// Every pixel differs from its neighbors.
+fn pattern(w: u32, h: u32, seed: u32) -> Arc<Image> {
+    let color = |i: u32| rgb((i + seed).wrapping_mul(0x9e37_79b1) >> 8);
+    Arc::new(Image::new(w, h, (0..w * h).map(color).collect()).unwrap())
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn scrolling_uploads_only_new_images() {
+    let mut screen = Offscreen::new(200, 240);
+    let row = |i: u32| [pattern(90, 20, i * 2), pattern(70, 20, i * 2 + 1)];
+    let mut rows: std::collections::VecDeque<_> = (0..12).map(row).collect();
+    for i in 0..300 {
+        let mut scene = Scene::new(200, 240, 0);
+        for (y, [a, b]) in rows.iter().enumerate() {
+            scene.blit(3., y as f32 * 20., a.clone(), scene.bounds());
+            scene.blit(101., y as f32 * 20., b.clone(), scene.bounds());
+        }
+        screen.renderer.draw(&scene, &screen.view).unwrap();
+        let new = if i == 0 { 12 } else { 1 };
+        assert_eq!(screen.renderer.uploaded, new * 160 * 20 * 4, "{i}");
+        if i % 50 == 0 || i == 299 {
+            screen.matches_cpu(&scene, 0);
+        }
+        rows.pop_front();
+        rows.push_back(row(i + 12));
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn full_pages_continue_on_others_in_paint_order() {
+    let mut screen = Offscreen::new(300, 300);
+    screen.renderer.sheet = Sheet::new(256);
+    // Overlapping images from all four pages, mixed with shapes.
+    let images: Vec<_> = (0..16).map(|i| pattern(128, 128, i)).collect();
+    let mut scene = Scene::new(300, 300, 0x204060);
+    for (i, im) in images.iter().enumerate() {
+        let at = i as f32 * 11.;
+        scene.blit(at, at, im.clone(), scene.bounds());
+        scene.fill(Rect::new(at, 40., 9., 200.), 3., [255, 0, i as u8, 128]);
+    }
+    screen.renderer.draw(&scene, &screen.view).unwrap();
+    assert_eq!(screen.renderer.sheet.pages.len(), 4);
+    screen.matches_cpu(&scene, 1);
+    // Beyond the budget the scene fails alone and the renderer stays usable.
+    let mut over = Scene::new(300, 300, 0);
+    for im in images.iter().chain([&pattern(100, 100, 99)]) {
+        over.blit(0., 0., im.clone(), over.bounds());
+    }
+    let failed = screen.renderer.draw(&over, &screen.view);
+    assert!(matches!(failed, Err(PresentError::Limit(_))), "{failed:?}");
+    assert!(!screen.renderer.failed());
+    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.matches_cpu(&scene, 1);
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn very_wide_and_tall_images() {
+    let mut screen = Offscreen::new(320, 200);
+    let (wide, tall) = (pattern(16384, 24, 1), pattern(10, 9000, 2));
+    let mut uploaded = 0;
+    for x in [0., -4000., -8100., -16100.] {
+        let mut scene = Scene::new(320, 200, 0);
+        scene.blit(x, 5., wide.clone(), scene.bounds());
+        scene.blit(300., x, tall.clone(), Rect::new(0., 3., 320., 150.));
+        screen.renderer.draw(&scene, &screen.view).unwrap();
+        uploaded += screen.renderer.uploaded;
+        screen.matches_cpu(&scene, 0);
+    }
+    // Tiles are uploaded once, and only when they become visible.
+    assert!(uploaded < 4 * (4 * 4096 * 24 + 3 * 4096 * 10));
 }
