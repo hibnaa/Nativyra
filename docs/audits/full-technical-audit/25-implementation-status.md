@@ -25,7 +25,7 @@ Denetim `082bcc0` üzerinde yapıldı. Düzeltmeler `feature/audit-fixes` dalın
 | CPU-03 | Giderildi | Çoğu ekran dışında 10.000 kontrol 0,84 ms yerine 0,25 ms |
 | CPU-04 | Giderildi | 1080p yarı saydam ekran 21,3 ms yerine 1,4 ms. Tek iş parçacığında kaldı |
 | CPU-05 | Giderildi | 10.000 kontrolde işaretçi hareketi 200 µs yerine 31 µs, hâlâ doğrusal |
-| DEP-01 | Kısmen | CI denetliyor. Bakımsız geçişli paketler yukarı akışa bağlı. Yeni `RUSTSEC-2026-0724` (`zbus`) için yükseltme yolu yok, denetim işi bu yüzden kırmızı |
+| DEP-01 | Kısmen | CI denetliyor. Bakımsız geçişli paketler yukarı akışa bağlı. `RUSTSEC-2026-0724` için `zbus` 5.19.0'ın düzeltilmiş kopyası kullanılıyor (`third_party/`) |
 | DEP-02 | Giderildi | En düşük Rust sürümü 1.98 olarak bildirildi |
 | DEX-01 | Kısmen | Form kurucusu, yerleşim ve örnekler var. Canlı yenileme, denetleyici ve proje şablonu yok |
 | FEA-01 | Giderildi | Çoklu pencere, iletişim kutuları ve bildirim alanı simgesi |

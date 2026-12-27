@@ -8,9 +8,9 @@ The UI thread owns window and application state. UI calls require same-thread ha
 
 System fonts are discovered on the local host. Only pass trusted text and images to this preview. Label byte length, physical size and image dimensions are bounded during label generation. Some font-engine allocations, application scene sizes and OS buffer allocations are outside those budgets. Panics from application code and device driver faults have no general recovery guarantee.
 
-## Known advisory
+## Patched dependency
 
-Linux builds contain zbus 5.19.0 through the accessibility support of accesskit. RUSTSEC-2026-0724 lets another program on the local D-Bus disconnect an application from the bus. It is fixed in zbus 6.9.0, which no released accesskit accepts yet.
+Linux builds reach screen readers through zbus 5.19.0. RUSTSEC-2026-0724 let another program on the local D-Bus end an application's connection to the bus. This workspace builds a copy with the fix carried back, see [third_party](third_party/README.md). Applications that use Nativyra from another Cargo workspace need the same patch entry.
 
 ## Before distribution
 
