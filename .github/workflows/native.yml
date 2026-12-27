@@ -52,6 +52,9 @@ jobs:
           for api in "" dx12 vulkan; do
             cargo clippy --locked -p nativyra --no-default-features --features "$api" --all-targets -- -D warnings
           done
+      # Numbers of allocations are the same on every machine, times are not.
+      - if: matrix.os == 'windows-latest'
+        run: python -B tools/bench/run.py --groups tree data table --repeats 1 --compare docs/benchmarks/counts.json --gate counts
       # Software adapters: WARP on Windows and lavapipe on Linux. The macOS
       # runner has none, so Metal needs a machine with a display.
       - if: runner.os != 'macOS'
