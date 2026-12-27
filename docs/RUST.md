@@ -93,6 +93,12 @@ Use ui.text_input(initial) and give the field bounds and an accessible name. Ui:
 
 In Lines, Tab to the search field, type a substring and press Enter for the first case-sensitive match. A background worker searches the in-memory index. Editing the query cancels the search. Pinned-font bidi tests and real IME qualification remain pending.
 
+## Text areas and rich text
+
+Ui::text_area is a field with several lines, wrapping and a scroll bar. It holds up to one MiB. Ui::rich_text shows wrapped text with Span styles that can be selected and copied. Spans do not follow edits of a text area, so set them again after Event::Edited. Assistive technology gets the positions of characters. For texts of more than 1500 lines it sees only the lines around the caret.
+
+Ui::set_text_scale enlarges the text of all controls together with the sizes that come from it, but not sizes given in pixels. Pass it SystemPreferences::text_scale.
+
 ## Wrapping
 
 Flow::arrange wraps tracks by their minima, then distributes remaining width separately on each line. Set the row height and gap in logical units. Use a clipping group for overflow. The Lines header exercises wrapping on resize. For intrinsic sizing, Text::measure returns advance and line height in physical pixels before rasterization.
@@ -113,7 +119,7 @@ Return false from Application::close_requested to keep a window with unsaved wor
 
 WindowOptions::renderer selects the GPU with the CPU as reserve (Auto), requires the GPU or stays on the CPU, which starts faster and suits small tools. See the measurements at Renderer::Cpu.
 
-## Rich text and paragraphs
+## Drawing text
 
 Text::rich_label and Text::rich_paragraph take Span values with colors, weight, slant, lines and a monospaced font. Text::paragraph wraps long text and answers where a caret, a selection or a line is. Keep the returned layout while the text is unchanged.
 
