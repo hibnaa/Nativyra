@@ -1,6 +1,6 @@
 //! Ordered physical-pixel display list with a software reference renderer.
 use nativyra_core::Rect;
-use std::sync::Arc;
+use std::{borrow::Borrow, sync::Arc};
 
 mod cache;
 mod paint;
@@ -142,6 +142,10 @@ impl Scene {
             items: Vec::new(),
         }
     }
+    /// Make room for this many further shapes at once.
+    pub fn reserve(&mut self, shapes: usize) {
+        self.items.reserve(shapes)
+    }
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -155,7 +159,8 @@ impl Scene {
         self.push(rect, rect, clip, Shape::Fill, radius, color, None);
     }
     /// Draw an image at its own size, with the position rounded to pixels.
-    pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
+    pub fn blit(&mut self, x: f32, y: f32, image: impl Borrow<Image>, clip: Rect) {
+        let image = image.borrow();
         let (w, h) = image.size();
         let rect = Rect::new(x.round(), y.round(), w as f32, h as f32);
         let pixels = Some(image.pixels.clone());
@@ -249,7 +254,7 @@ impl Scene {
                 pixels,
                 tint: color,
             };
-            self.blit(x as f32, y as f32, Arc::new(image), clip);
+            self.blit(x as f32, y as f32, image, clip);
         }
     }
     #[allow(clippy::too_many_arguments)]

@@ -481,7 +481,7 @@ impl Ui {
                         }
                     }
                     let color = fade(paint.resolve(theme));
-                    let Some(image) = text.elided_label(line, size, color, r.w) else {
+                    let Some(image) = text.line(line, size, color, r.w) else {
                         continue;
                     };
                     let (w, h) = image.size();

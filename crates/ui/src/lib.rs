@@ -924,6 +924,8 @@ impl Ui {
         let s = v.scale();
         let (painted, themes) = self.painted(s, scene.bounds());
         // Outline of a tree, which goes above its rows.
+        let shapes = |p: &Painted| 2 + self.controls.content(p.slot).pieces.len();
+        scene.reserve(painted.iter().map(shapes).sum());
         let mut outline: Option<(Slot, Rect, Rect, [u8; 4])> = None;
         let ring = |scene: &mut Scene, r: Rect, clip: Rect, color| {
             scene.border(r, 4. * s, 2. * s, color, clip);
@@ -1062,7 +1064,7 @@ impl Ui {
             // The text goes behind the icon and both are aligned together.
             let r = Rect::new(if self.mirrored() { r.x } else { r.x + room }, r.y, w, r.h);
             let image = match c.overflow {
-                Overflow::Elide => text.elided_label(&c.text, size, color, r.w),
+                Overflow::Elide => text.line(&c.text, size, color, r.w),
                 Overflow::Fit { minimum } => {
                     // A bounded height may already be below the minimum.
                     let minimum = (minimum * self.text_scale * s).min(size);
@@ -1075,8 +1077,9 @@ impl Ui {
                     let fitted = fits.then(|| text.fitted_label(&c.text, size, color, r.w));
                     fitted
                         .flatten()
+                        .map(|image| (*image).clone())
                         .filter(|image| image.size().1 >= height)
-                        .or_else(|| text.elided_label(&c.text, minimum, color, r.w))
+                        .or_else(|| text.line(&c.text, minimum, color, r.w))
                 }
             };
             if c.icon.is_some() {

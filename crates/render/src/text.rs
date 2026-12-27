@@ -68,7 +68,43 @@ impl<'a> Borrow<dyn Parts + 'a> for Key {
     }
 }
 /// Line, size bits and byte ranges.
-type SpanKey = (String, u32, Vec<(u32, u32)>);
+#[derive(Eq, PartialEq)]
+struct SpanKey(Box<str>, u32, Box<[(u32, u32)]>);
+type SpanParts<'a> = (&'a str, u32, &'a [(u32, u32)]);
+trait Extent {
+    fn parts(&self) -> SpanParts<'_>;
+}
+impl Extent for SpanKey {
+    fn parts(&self) -> SpanParts<'_> {
+        (&self.0, self.1, &self.2)
+    }
+}
+impl Extent for SpanParts<'_> {
+    fn parts(&self) -> SpanParts<'_> {
+        *self
+    }
+}
+impl Hash for dyn Extent + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state)
+    }
+}
+impl PartialEq for dyn Extent + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+impl Eq for dyn Extent + '_ {}
+impl Hash for SpanKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state)
+    }
+}
+impl<'a> Borrow<dyn Extent + 'a> for SpanKey {
+    fn borrow(&self) -> &(dyn Extent + 'a) {
+        self
+    }
+}
 /// Line of a paragraph by block, row, styles and, for color glyphs, color.
 type RowKey = (u64, u32, Option<[u8; 3]>, Box<[Style]>);
 const MIB: usize = 1024 * 1024;
@@ -226,8 +262,8 @@ impl Text {
     }
     /// Horizontal extents of byte ranges, cached for repeated frames.
     pub fn spans(&mut self, line: &str, size: f32, ranges: &[(u32, u32)]) -> Arc<[(f32, f32)]> {
-        let key = (line.to_owned(), size.to_bits(), ranges.to_vec());
-        if let Some(found) = self.spans.get(&key) {
+        let key: SpanParts = (line, size.to_bits(), ranges);
+        if let Some(found) = self.spans.get(&key as &dyn Extent) {
             return found.clone();
         }
         let mut out = Vec::new();
@@ -239,6 +275,7 @@ impl Text {
         }
         let out: Arc<[_]> = out.into();
         let bytes = line.len() + size_of_val(ranges) + size_of_val(&*out);
+        let key = SpanKey(line.into(), key.1, ranges.into());
         self.spans.insert(key, out.clone(), bytes);
         out
     }
@@ -250,6 +287,10 @@ impl Text {
         color: Rgba,
         width: f32,
     ) -> Option<Arc<Image>> {
+        self.line(label, size, color, width).map(Arc::new)
+    }
+    /// The same as [`Text::elided_label`] without an allocation.
+    pub fn line(&mut self, label: &str, size: f32, color: Rgba, width: f32) -> Option<Image> {
         self.elided(label, &[], size, color, width)
     }
     /// A label with different styles, like [`Text::label`], or with a width
@@ -272,6 +313,7 @@ impl Text {
             Some(width) => self.elided(label, &styles, size, color, width),
             None => self.natural(label, &styles, size, color),
         }
+        .map(Arc::new)
     }
     fn elided(
         &mut self,
@@ -280,7 +322,7 @@ impl Text {
         size: f32,
         color: Rgba,
         width: f32,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Image> {
         if !width.is_finite() || width < 1. {
             return None;
         }
@@ -365,10 +407,10 @@ impl Text {
         if let Some(image) = self.cached(label, &[], wanted, Fit::Natural, color)
             && image.size().0 <= limit
         {
-            return Some(image);
+            return Some(Arc::new(image));
         }
         if let Some(image) = self.cached(label, &[], wanted, Fit::Shrunk(limit), color) {
-            return Some(image);
+            return Some(Arc::new(image));
         }
         for _ in 0..4 {
             if label.is_empty() {
@@ -385,18 +427,12 @@ impl Text {
         }
         let image = self.raster(label, &[], size, color)?;
         self.store(label, &[], wanted, Fit::Shrunk(limit), &image);
-        Some(image)
+        Some(Arc::new(image))
     }
     pub fn label(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
-        self.natural(label, &[], size, color)
+        self.natural(label, &[], size, color).map(Arc::new)
     }
-    fn natural(
-        &mut self,
-        label: &str,
-        styles: &[Style],
-        size: f32,
-        color: Rgba,
-    ) -> Option<Arc<Image>> {
+    fn natural(&mut self, label: &str, styles: &[Style], size: f32, color: Rgba) -> Option<Image> {
         if let Some(image) = self.cached(label, styles, size, Fit::Natural, color) {
             return Some(image);
         }
@@ -411,7 +447,7 @@ impl Text {
         size: f32,
         fit: Fit,
         color: Rgba,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Image> {
         let mut key = (text, (size.to_bits(), fit, None), styles);
         let mut found = self.images.get(&key as &dyn Parts)?.clone();
         if found.is_none() {
@@ -419,10 +455,10 @@ impl Text {
             key.1.2 = Some([r, g, b]);
             found = self.images.get(&key as &dyn Parts)?.clone();
         }
-        Some(Arc::new(Image {
+        Some(Image {
             pixels: found?,
             tint: color,
-        }))
+        })
     }
     fn store(&mut self, text: &str, styles: &[Style], size: f32, fit: Fit, image: &Image) {
         let mut key = Key(text.into(), (size.to_bits(), fit, None), styles.into());
@@ -437,23 +473,17 @@ impl Text {
         self.images.insert(key, Some(image.pixels.clone()), bytes);
     }
 
-    fn raster(
-        &mut self,
-        label: &str,
-        styles: &[Style],
-        size: f32,
-        color: Rgba,
-    ) -> Option<Arc<Image>> {
+    fn raster(&mut self, label: &str, styles: &[Style], size: f32, color: Rgba) -> Option<Image> {
         if label.is_empty() {
             return None;
         }
         let block = self.shape(label, size, &style::fonts(styles))?;
         let width = block.rows[0].width;
         let pixels = self.rasterize(&block, 0, styles, size, (0., width), color)?;
-        Some(Arc::new(Image {
+        Some(Image {
             pixels,
             tint: color,
-        }))
+        })
     }
     /// Draw the glyphs of a row that start within an extent of left edge and
     /// width. Styles are relative to the text of the block.
