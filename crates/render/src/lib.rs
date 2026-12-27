@@ -3,6 +3,8 @@ use nativyra_core::Rect;
 use std::sync::Arc;
 
 #[cfg(feature = "text")]
+mod cache;
+#[cfg(feature = "text")]
 mod text;
 #[cfg(feature = "text")]
 pub use text::*;
