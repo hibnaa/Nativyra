@@ -16,6 +16,7 @@ const SCENARIOS: &[Scenario] = &[
     ("panic", panic),
     ("many", many),
     ("services", services),
+    ("access", access),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -718,5 +719,71 @@ fn display(renderer: Renderer) {
     run(options, Ui::default(), app).unwrap();
     let elapsed = closing.lock().unwrap().unwrap().elapsed();
     println!("closed after {elapsed:?}");
+    driver();
+}
+
+/// Changes a name with every timer and never asks for a frame.
+struct Named {
+    log: Log,
+    label: Id,
+    count: u32,
+    window: Option<Window>,
+}
+impl Application for Named {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        let window = self.window.as_ref().unwrap();
+        window.set_title(format!("Nativyra access {}", self.count));
+        window.after(Duration::from_millis(1));
+        false
+    }
+    fn event(&mut self, ui: &mut Ui, event: Event) -> bool {
+        if let Event::Timer(_) = event {
+            self.count += 1;
+            ui.set_name(self.label, format!("name {}", self.count));
+        }
+        false
+    }
+}
+
+fn access() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra access");
+        seen.wait("layout");
+        let named = |name: &str| {
+            wait(name, || {
+                let names = simulate::names(window);
+                names.iter().any(|n| n == name).then_some(())
+            })
+        };
+        named("name 0");
+        for i in 1..4 {
+            simulate::send(window, System::MouseMove(20 + i, 20));
+            named(&format!("name {i}"));
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let label = ui.button("text", Style::Normal);
+    ui.set_name(label, "name 0");
+    let app = Named {
+        log,
+        label,
+        count: 0,
+        window: None,
+    };
+    run(options("Nativyra access"), ui, app).unwrap();
     driver();
 }

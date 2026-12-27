@@ -125,6 +125,8 @@ pub(crate) struct View<'a> {
     retry: Option<Instant>,
     /// Start of the last animated frame while an animation continues.
     animated: Option<Instant>,
+    /// Viewport that assistive technology knows. None makes it look again.
+    announced: Option<Viewport>,
     /// Shortest time between animated frames.
     period: Duration,
     app: Box<dyn Application + 'a>,
@@ -155,6 +157,7 @@ impl<'a> View<'a> {
             touch: Touch::default(),
             retry: None,
             animated: None,
+            announced: None,
             period: Duration::ZERO,
             app,
             ui,
@@ -184,6 +187,7 @@ impl<'a> View<'a> {
         if let Some(title) = local.title.take() {
             n.window.set_title(&title);
             self.options.title = title;
+            self.announced = None;
         }
         if local.focus.take() {
             n.window.set_minimized(false);
@@ -545,9 +549,6 @@ impl<'a> View<'a> {
         };
         if self.occlusion.hidden {
             // Damage stays in the Ui until the window is visible again.
-            // Assistive technology can still read a covered window.
-            n.adapter
-                .update_if_active(|| self.ui.semantics(v, &self.options.title));
             return Ok(());
         }
         let target = self.ui.editing();
@@ -575,9 +576,23 @@ impl<'a> View<'a> {
             .backend
             .present(&n.window, &scene, self.ui.take_damage(v), now)?;
         self.retry = delay.map(|delay| now + delay);
-        n.adapter
-            .update_if_active(|| self.ui.semantics(v, &self.options.title));
+        self.announce();
         Ok(())
+    }
+    /// Tell assistive technology what changed. Names and live regions change
+    /// without a frame, and a covered window can still be read.
+    pub(crate) fn announce(&mut self) {
+        let (Some(v), Some(n)) = (self.frames.viewport(), &mut self.native) else {
+            return;
+        };
+        let moved = self.announced.replace(v) != Some(v);
+        if self.ui.take_semantics_change() || moved {
+            let (ui, title) = (&mut self.ui, &self.options.title);
+            n.adapter.update_if_active(|| {
+                ui.semantics_update(v, title)
+                    .unwrap_or_else(|| ui.semantics(v, title))
+            });
+        }
     }
     /// Create the native window, or renew its surface. A modal window belongs
     /// to its owner.
@@ -659,13 +674,11 @@ impl<'a> View<'a> {
             }
             AccessEvent::ActionRequested(_) if blocked => {}
             AccessEvent::ActionRequested(a) => {
-                if let Some(id) = self.ui.access_value(a.target_node, a.data) {
+                let access = self.ui.perform(a.action, a.target_node, a.data);
+                if let Some(id) = access.edited {
                     self.app.edited(&mut self.ui, id);
-                    self.changed(true);
-                } else {
-                    let response = self.ui.access(a.target_node, a.action);
-                    self.dispatch(response);
                 }
+                self.dispatch(access.response);
             }
             AccessEvent::AccessibilityDeactivated => {}
         }

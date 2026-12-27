@@ -239,6 +239,9 @@ impl ApplicationHandler<Message> for Host<'_> {
                 break;
             }
         }
+        for view in &mut self.views {
+            view.announce();
+        }
         if self.views.is_empty() {
             events.exit()
         }

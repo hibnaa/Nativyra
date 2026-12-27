@@ -216,6 +216,79 @@ pub fn touch(window: isize, path: &[(i32, i32)]) -> bool {
     inject(last, POINTER_FLAG_UP) && done
 }
 
+/// Names of everything in the window that a screen reader finds. Turns on the
+/// accessibility support of the window like a screen reader does.
+pub fn names(window: isize) -> Vec<String> {
+    use crate::dialog::{Apartment, Com, Unknown};
+    use windows_sys::Win32::{
+        Foundation::SysFreeString,
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        UI::Accessibility::{CUIAutomation, TreeScope_Subtree},
+    };
+    use windows_sys::core::{GUID, HRESULT};
+    // Slots in the order of UIAutomationClient.h.
+    #[repr(C)]
+    struct Automation {
+        unknown: Unknown,
+        skipped: [usize; 3],
+        element_from_handle:
+            unsafe extern "system" fn(*mut c_void, HWND, *mut *mut c_void) -> HRESULT,
+        skipped_too: [usize; 14],
+        create_true_condition: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    }
+    #[repr(C)]
+    struct Element {
+        unknown: Unknown,
+        skipped: [usize; 3],
+        find_all:
+            unsafe extern "system" fn(*mut c_void, i32, *mut c_void, *mut *mut c_void) -> HRESULT,
+        skipped_too: [usize; 16],
+        name: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> HRESULT,
+    }
+    #[repr(C)]
+    struct Elements {
+        unknown: Unknown,
+        length: unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT,
+        get: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT,
+    }
+    const IID_AUTOMATION: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+    let find = || -> Result<Vec<String>, crate::ServiceError> {
+        let _apartment = Apartment::enter()?;
+        // SAFETY: each interface has the table named here, every out pointer
+        // outlives its call, and names are copied before they are freed.
+        unsafe {
+            let automation = Com::<Automation>::create(|out| {
+                let context = CLSCTX_INPROC_SERVER;
+                CoCreateInstance(&CUIAutomation, null_mut(), context, &IID_AUTOMATION, out)
+            })?;
+            let (this, table) = (automation.pointer, automation.table());
+            let root = Com::<Element>::create(|out| {
+                (table.element_from_handle)(this, window as HWND, out)
+            })?;
+            let any = Com::<Unknown>::create(|out| (table.create_true_condition)(this, out))?;
+            let all = Com::<Elements>::create(|out| {
+                (root.table().find_all)(root.pointer, TreeScope_Subtree, any.pointer, out)
+            })?;
+            let mut length = 0;
+            (all.table().length)(all.pointer, &mut length);
+            let mut names = Vec::new();
+            for i in 0..length {
+                let element = Com::<Element>::create(|out| (all.table().get)(all.pointer, i, out))?;
+                let mut name = null_mut();
+                if (element.table().name)(element.pointer, &mut name) >= 0 && !name.is_null() {
+                    let length = (0..).take_while(|&i| *name.add(i) != 0).count();
+                    let text = std::slice::from_raw_parts(name, length);
+                    names.push(String::from_utf16_lossy(text));
+                    SysFreeString(name);
+                }
+            }
+            Ok(names)
+        }
+    };
+    // Elements disappear while the window changes. The caller asks again.
+    find().unwrap_or_default()
+}
+
 static ORIGINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Use the file dialogs of Windows in this process, even where the user has

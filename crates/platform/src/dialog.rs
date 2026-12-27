@@ -80,7 +80,7 @@ pub fn message(owner: Option<isize>, message: &MessageBox) -> Result<Answer> {
 // windows-sys has no COM interfaces. These tables name the methods used here
 // and keep the others as untyped slots in the order of shobjidl_core.h.
 #[repr(C)]
-struct Unknown {
+pub(crate) struct Unknown {
     query_interface: usize,
     add_ref: usize,
     release: unsafe extern "system" fn(*mut c_void) -> u32,
@@ -145,8 +145,8 @@ const IID_FILE_SAVE_DIALOG: GUID = GUID::from_u128(0x84bccd23_5fde_4cdb_aea4_af6
 const IID_SHELL_ITEM: GUID = GUID::from_u128(0x43826d1e_e718_42ee_bc55_a1e261c37bfe);
 
 /// An owned interface pointer whose table is T.
-struct Com<T> {
-    pointer: *mut c_void,
+pub(crate) struct Com<T> {
+    pub(crate) pointer: *mut c_void,
     table: std::marker::PhantomData<*const T>,
 }
 impl<T> Com<T> {
@@ -154,7 +154,7 @@ impl<T> Com<T> {
     ///
     /// # Safety
     /// `create` must store an owned interface with the table T on success.
-    unsafe fn create(create: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<Self> {
+    pub(crate) unsafe fn create(create: impl FnOnce(*mut *mut c_void) -> HRESULT) -> Result<Self> {
         let mut pointer = null_mut();
         check(create(&mut pointer))?;
         if pointer.is_null() {
@@ -165,7 +165,7 @@ impl<T> Com<T> {
             table: std::marker::PhantomData,
         })
     }
-    fn table(&self) -> &T {
+    pub(crate) fn table(&self) -> &T {
         // SAFETY: a live COM object starts with a pointer to its table, which
         // `create` promised to be T.
         unsafe { &**self.pointer.cast::<*const T>() }
@@ -206,9 +206,9 @@ fn path(item: &Com<ShellItemTable>) -> Result<PathBuf> {
     }
 }
 
-struct Apartment;
+pub(crate) struct Apartment;
 impl Apartment {
-    fn enter() -> Result<Self> {
+    pub(crate) fn enter() -> Result<Self> {
         let flags = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
         // SAFETY: paired with CoUninitialize in Drop, on the same thread.
         check(unsafe { CoInitializeEx(null(), flags as u32) })?;
