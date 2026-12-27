@@ -1,23 +1,27 @@
 //! Desktop host and imports for applications.
 pub use nativyra_core::{Rect, Viewport};
-pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
+pub use nativyra_layout::{
+    Axis, Display, Edges, Flow, Grid, GridTrack, Insets, Justify, Layout, Length, Place, Stack,
+    Track,
+};
 pub use nativyra_platform::{
     Answer, Buttons, FileDialog, Level, MessageBox, Pick, ServiceError, Tray, TrayEvent, TrayItem,
     TrayOptions,
 };
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Access, Activation, Align, Column, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem,
-    Overflow, Paint, Phase, Piece, Propagation, Response, RowContent, Scrollbar, Step, Style,
-    Table, TableEvent, TextSignal, Theme, Tokens, Ui, VirtualList,
+    Access, Activation, Added, Align, Builder, Check, Column, Cursor, Direction, Edit,
+    Event as ControlEvent, Id, Ink, Input, Kind, Menu, MenuItem, Overflow, Paint, Phase, Piece,
+    Press, Propagation, Response, RowContent, Scrollbar, Step, Strings, Style, Table, TableEvent,
+    TextSignal, Theme, Tokens, TreeItem, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
 /// One window of an application. Methods run on the window thread. Keep
 /// application state in the implementor.
 ///
-/// Only `layout`, `activate` and `shortcut` are required. The others come in
-/// groups: start and end (`connected` to `save_state`), content (`wake` to
+/// Nothing is required. A form made with `Ui::build` usually needs `attached`
+/// and `control`. The methods come in groups: start and end (`connected` to `save_state`), content (`wake` to
 /// `route`), input (`scroll` to `dropped`), and the desktop (`frame` to
 /// `system_theme`). Requests go the other way through the `Window` handle, and
 /// their answers and all other news arrive in `event`.
@@ -52,8 +56,16 @@ pub trait Application {
     /// A user edit changed the committed value of an input field.
     fn edited(&mut self, _ui: &mut Ui, _target: Id) {}
 
-    fn layout(&mut self, ui: &mut Ui, bounds: Rect);
-    fn activate(&mut self, ui: &mut Ui, id: Id);
+    /// The size of the window changed. Only needed for controls that are
+    /// placed with `Ui::set_bounds` instead of a `Layout`.
+    fn layout(&mut self, _ui: &mut Ui, _bounds: Rect) {}
+    /// A button, link or row was used.
+    fn activate(&mut self, _ui: &mut Ui, _id: Id) {}
+    /// The user did something to a control: a value, a choice, a menu item, a
+    /// dialog to leave. This gets everything in order, also what `activate`
+    /// and `edited` report, so handle those two in one place only. The window
+    /// is redrawn afterwards.
+    fn control(&mut self, _ui: &mut Ui, _event: ControlEvent) {}
     /// Override to intercept ancestor capture or bubbling. The default
     /// calls activate once at the target and permits further propagation.
     fn route(&mut self, ui: &mut Ui, event: Activation) -> Propagation {
@@ -62,7 +74,8 @@ pub trait Application {
         }
         Propagation::Continue
     }
-    /// Vertical scroll in logical pixels, positive towards later rows.
+    /// Vertical scroll in logical pixels, positive towards later rows, where
+    /// no scroll area of the Ui could move.
     fn scroll(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
         false
     }
@@ -72,8 +85,10 @@ pub trait Application {
         false
     }
     /// Return true when a shortcut changed the view.
-    fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool;
-    /// Keys not used by a focused text field, with modifiers. The default
+    fn shortcut(&mut self, _ui: &mut Ui, _key: &Key) -> bool {
+        false
+    }
+    /// Keys not used by the focused control, a menu or dialog, with modifiers. The default
     /// forwards to `shortcut`.
     fn key(&mut self, ui: &mut Ui, key: &Key, _modifiers: Modifiers) -> bool {
         self.shortcut(ui, key)

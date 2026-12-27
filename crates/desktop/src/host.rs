@@ -243,7 +243,7 @@ impl ApplicationHandler<Message> for Host<'_> {
             }
         }
         for view in &mut self.views {
-            view.announce();
+            view.announce(&mut self.shared);
         }
         if self.views.is_empty() {
             events.exit()

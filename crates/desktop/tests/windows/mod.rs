@@ -20,6 +20,7 @@ const SCENARIOS: &[Scenario] = &[
     ("regions", regions),
     ("editing", editing),
     ("caret", caret),
+    ("widgets", widgets),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -1032,5 +1033,110 @@ fn caret() {
     ui.set_bounds(field, Rect::new(0., 0., 320., 40.));
     ui.input(Input::Focus(field));
     run(options(title), ui, Still(log)).unwrap();
+    driver();
+}
+
+/// A button with a menu above a scroll area.
+struct Widgets {
+    log: Log,
+    button: Id,
+    area: Id,
+}
+impl Application for Widgets {
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.log.add("layout")
+    }
+    fn control(&mut self, ui: &mut Ui, event: ControlEvent) {
+        if event == ControlEvent::Activated(self.button) {
+            let more = vec![MenuItem::new("Inner")];
+            let items = vec![MenuItem::new("Outer").submenu(more)];
+            assert!(ui.open_menu(self.button, None, 150., items));
+        }
+        self.log.add(match event {
+            ControlEvent::Activated(_) => "activated".into(),
+            ControlEvent::Chosen { path, .. } => format!("chosen {path:?}"),
+            event => format!("{event:?}"),
+        });
+    }
+    fn hover(&mut self, ui: &mut Ui, x: f32, _: f32) -> bool {
+        // Turned from here, the wheel comes before Windows notices that the
+        // real mouse is elsewhere.
+        let window = simulate::find("Nativyra widgets").unwrap();
+        if x < 100. {
+            self.log
+                .add(format!("offset {:?}", ui.scroll_offset(self.area)));
+        } else {
+            simulate::send(window, System::Wheel(if x < 200. { -100 } else { 100 }));
+        }
+        false
+    }
+    fn scroll(&mut self, _: &mut Ui, _: f64) -> bool {
+        self.log.add("application scrolls");
+        false
+    }
+}
+
+fn widgets() {
+    let title = "Nativyra widgets";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        let scale = simulate::client_size(window).0 as f32 / 320.;
+        let to = |x: f32, y: f32| {
+            let at = System::MouseMove((x * scale) as u16, (y * scale) as u16);
+            simulate::send(window, at);
+        };
+        let shown = |name: &str, shown: bool| {
+            wait(name, || {
+                let names = simulate::names(window);
+                (names.iter().any(|n| n == name) == shown).then_some(())
+            })
+        };
+        let key = |key| simulate::send(window, System::Key(key));
+        let (tab, enter, right, down) = (9, 13, 0x27, 0x28);
+        // Only a timer can show it, as nothing else happens.
+        key(tab);
+        shown("Explanation", true);
+        key(enter);
+        shown("Outer", true);
+        for pressed in [down, right, enter] {
+            key(pressed);
+        }
+        seen.wait("chosen [0, 0]");
+        shown("Outer", false);
+        key(enter);
+        shown("Outer", true);
+        // Like the menus of the system it closes with the focus.
+        simulate::send(window, System::Active(true));
+        simulate::send(window, System::Active(false));
+        shown("Outer", false);
+        // The area moves until its end, then the application is asked.
+        to(150., 150.);
+        to(50., 150.);
+        wait("a scrolled area", || {
+            let log = seen.0.lock().unwrap();
+            let last = log.iter().rfind(|e| e.starts_with("offset"))?;
+            (last != "offset Some(0.0)").then_some(())
+        });
+        assert_eq!(seen.count("application scrolls"), 0);
+        to(151., 150.);
+        seen.wait("application scrolls");
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let page = ui.group(Rect::default());
+    let (button, area) = ui.build(page, |b| {
+        let button = b.button("Menu").tooltip("Explanation").id();
+        let area = b.scroll(|b| {
+            for i in 0..40 {
+                b.checkbox(format!("Option {i}"), false);
+            }
+            b.parent()
+        });
+        (button, area)
+    });
+    run(options(title), ui, Widgets { log, button, area }).unwrap();
     driver();
 }

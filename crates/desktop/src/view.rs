@@ -1,11 +1,12 @@
 //! State and event handling of one native window.
 use crate::{
-    Application, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey,
-    Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
+    Application, Axis, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers,
+    NamedKey, Press, Response, SystemPreferences, Text, Ui, Viewport, Window as Handle,
+    WindowOptions,
     backend::Presenter,
     caret::{Blink, Caret},
     clipboard::{Clipboard, copy_selection},
-    editing::{Action, Clicks, Limits},
+    editing::{Action, Clicks, Limits, press},
     host::{Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
@@ -87,6 +88,14 @@ fn owned_by(mut attributes: WindowAttributes, owner: &Window) -> WindowAttribute
     }
     attributes
 }
+/// Place the controls. What moved below the pointer is not the same as before.
+fn arrange(ui: &mut Ui, text: &mut Text, v: Viewport, pointer: Option<(f32, f32)>) {
+    if ui.layout(text, v)
+        && let Some((x, y)) = pointer
+    {
+        ui.input(Input::Move(x, y));
+    }
+}
 /// Input that a window ignores while a modal one is open.
 fn is_input(event: &WindowEvent) -> bool {
     matches!(
@@ -127,6 +136,8 @@ pub(crate) struct View<'a> {
     caret: Caret,
     /// The window has the keyboard focus.
     active: bool,
+    /// Shape of the pointer that the window has.
+    cursor: CursorIcon,
     /// When to repeat a frame that could not be shown.
     retry: Option<Instant>,
     /// Start of the last animated frame while an animation continues.
@@ -164,6 +175,7 @@ impl<'a> View<'a> {
             clicks: Clicks::default(),
             caret: Caret::default(),
             active: false,
+            cursor: CursorIcon::Default,
             retry: None,
             animated: None,
             announced: None,
@@ -384,13 +396,34 @@ impl<'a> View<'a> {
             self.ui
                 .route_activation(id, |ui, event| self.app.route(ui, event));
         }
+        while let Some(event) = self.ui.next_event() {
+            self.app.control(&mut self.ui, event);
+            response.changed = true;
+        }
         if let Some((x, y)) = self.pointer
             && (response.changed || response.activated.is_some())
         {
             self.ui.input(Input::Move(x, y));
         }
+        self.point();
         if response.changed || response.activated.is_some() {
             self.redraw();
+        }
+    }
+    /// Give the pointer the shape for what is below it.
+    fn point(&mut self) {
+        let Some(n) = self.native.as_ref().filter(|_| self.pointer.is_some()) else {
+            return;
+        };
+        let icon = match (self.ui.resizing(), self.ui.cursor()) {
+            (Some(Axis::Horizontal), _) => CursorIcon::EwResize,
+            (Some(Axis::Vertical), _) => CursorIcon::NsResize,
+            (_, Cursor::Text) => CursorIcon::Text,
+            (_, Cursor::Hand) => CursorIcon::Pointer,
+            (_, Cursor::Default) => CursorIcon::Default,
+        };
+        if std::mem::replace(&mut self.cursor, icon) != icon {
+            n.window.set_cursor(icon)
         }
     }
     fn input(&mut self, input: Input) {
@@ -398,7 +431,7 @@ impl<'a> View<'a> {
         self.dispatch(response)
     }
     fn pointer_moved(&mut self, shared: &mut Shared, x: f32, y: f32) {
-        let (Some(v), Some(n)) = (self.frames.viewport(), &self.native) else {
+        let Some(v) = self.frames.viewport() else {
             return;
         };
         self.pointer = Some((x, y));
@@ -407,13 +440,6 @@ impl<'a> View<'a> {
             self.ui
                 .caret_at(LazyCell::force_mut(&mut shared.text), v, x, true);
             response.changed = true;
-        }
-        if response.changed {
-            n.window.set_cursor(match self.ui.cursor() {
-                Cursor::Text => CursorIcon::Text,
-                Cursor::Hand => CursorIcon::Pointer,
-                Cursor::Default => CursorIcon::Default,
-            })
         }
         response.changed |= if self.ui.pressed().is_some() {
             self.drag()
@@ -441,7 +467,12 @@ impl<'a> View<'a> {
         let dragged = self.drag();
         response.changed |= dragged;
         self.dispatch(response);
-        dragged || self.ui.dragging_text()
+        // Sliders and splitters have a value.
+        let valued = self
+            .ui
+            .pressed()
+            .is_some_and(|id| self.ui.value(id).is_some());
+        dragged || valued || self.ui.dragging_text()
     }
     fn release(&mut self) {
         self.end_drag();
@@ -454,7 +485,7 @@ impl<'a> View<'a> {
     fn scroll(&mut self, x: f64, y: f64) {
         let mut changed = false;
         if y.is_finite() && y != 0. {
-            changed |= self.app.scroll(&mut self.ui, y);
+            changed |= self.ui.wheel(y) || self.app.scroll(&mut self.ui, y);
         }
         if x.is_finite() && x != 0. {
             changed |= self.app.scroll_horizontal(&mut self.ui, x);
@@ -508,7 +539,8 @@ impl<'a> View<'a> {
         changed
     }
     fn editing_key(&mut self, shared: &mut Shared, event: &KeyEvent) -> bool {
-        if self.ui.editing().is_none() {
+        // An open menu of the field gets the keys.
+        if self.ui.editing().is_none_or(|id| self.ui.is_expanded(id)) {
             return false;
         }
         let mac = cfg!(target_os = "macos");
@@ -564,15 +596,6 @@ impl<'a> View<'a> {
             // Damage stays in the Ui until the window is visible again.
             return Ok(());
         }
-        let target = self.ui.editing();
-        if self.ime_target != target {
-            n.window.set_ime_allowed(target.is_some());
-            self.ime_target = target;
-        }
-        if let Some(r) = self.ui.input_bounds() {
-            n.window
-                .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
-        }
         let now = Instant::now();
         if self.handle.local().frame.replace(false) {
             if self.animated.is_none() {
@@ -584,27 +607,43 @@ impl<'a> View<'a> {
             }
         }
         self.animated = self.handle.local().frame.get().then_some(now);
+        let text = LazyCell::force_mut(&mut shared.text);
+        arrange(&mut self.ui, text, v, self.pointer);
+        let target = self.ui.editing();
+        if self.ime_target != target {
+            n.window.set_ime_allowed(target.is_some());
+            self.ime_target = target;
+        }
+        if let Some(r) = self.ui.input_bounds() {
+            n.window
+                .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+        }
         let damage = self.ui.take_damage_rects(v);
         if damage.is_empty() && n.backend.repeat(&n.window)? {
-            self.announce();
+            self.point();
+            self.announce(shared);
             return Ok(());
         }
-        let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
+        let scene = self.ui.scene(v, text);
         let delay = n.backend.present(&n.window, &scene, damage, now)?;
         self.retry = delay.map(|delay| now + delay);
-        self.announce();
+        self.point();
+        self.announce(shared);
         Ok(())
     }
     /// Tell assistive technology what changed. Names and live regions change
     /// without a frame, and a covered window can still be read.
-    pub(crate) fn announce(&mut self) {
+    pub(crate) fn announce(&mut self, shared: &mut Shared) {
         let (Some(v), Some(n)) = (self.frames.viewport(), &mut self.native) else {
             return;
         };
         let moved = self.announced.replace(v) != Some(v);
         if self.ui.take_semantics_change() || moved {
             let (ui, title) = (&mut self.ui, &self.options.title);
+            let pointer = self.pointer;
             n.adapter.update_if_active(|| {
+                let text = LazyCell::force_mut(&mut shared.text);
+                arrange(ui, text, v, pointer);
                 ui.semantics_update(v, title)
                     .unwrap_or_else(|| ui.semantics(v, title))
             });
@@ -660,6 +699,12 @@ impl<'a> View<'a> {
             let Some(timer) = due else { break };
             self.event(Event::Timer(timer));
         }
+        // Also passes on events that came up outside of input.
+        let changed = self.ui.tick(now);
+        self.dispatch(Response {
+            changed,
+            ..Default::default()
+        });
         self.blink(now);
     }
     /// Request a frame that is due and return when to look again.
@@ -674,7 +719,8 @@ impl<'a> View<'a> {
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
         let timer = self.handle.local().schedule.borrow().next();
-        let next = timer.into_iter().chain(self.caret.next).min();
+        let own = [timer, self.caret.next, self.ui.deadline()];
+        let next = own.into_iter().flatten().min();
         let Some(at) = frame else { return next };
         if at > now {
             return next.into_iter().chain([at]).min();
@@ -773,7 +819,9 @@ impl<'a> View<'a> {
                 self.pointer = None;
                 self.touch.reset();
                 self.end_drag();
-                self.input(Input::Cancel)
+                let closed = self.ui.close_popups();
+                self.input(Input::Cancel);
+                self.changed(closed)
             }
             // Some systems repeat a contact as mouse input.
             WindowEvent::CursorMoved { .. }
@@ -866,6 +914,14 @@ impl<'a> View<'a> {
                 ..
             } if event.state == ElementState::Pressed => {
                 if self.editing_key(shared, &event) {
+                    return Ok(());
+                }
+                // Holding a key that opened a dialog must not answer it.
+                if let Some(key) = press(&event.logical_key, self.modifiers)
+                    && !(event.repeat && matches!(key, Press::Enter | Press::Escape))
+                    && let Some(response) = self.ui.key(key)
+                {
+                    self.dispatch(response);
                     return Ok(());
                 }
                 match event.logical_key {

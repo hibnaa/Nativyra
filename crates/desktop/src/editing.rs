@@ -1,5 +1,5 @@
 //! Keys and clicks of text fields.
-use crate::{Edit, Id, Key, NamedKey};
+use crate::{Edit, Id, Key, NamedKey, Press};
 use std::time::{Duration, Instant};
 use winit::keyboard::ModifiersState;
 
@@ -93,6 +93,31 @@ impl Action {
     }
 }
 
+/// The meaning of a key for other controls, menus and dialogs. Shortcuts
+/// belong to the application.
+pub(crate) fn press(key: &Key, modifiers: ModifiersState) -> Option<Press> {
+    let (control, alt) = (modifiers.control_key(), modifiers.alt_key());
+    // Control and Alt together type characters on many keyboards.
+    let typed = matches!(key, Key::Character(_)) && control && alt;
+    if (control || alt || modifiers.super_key()) && !typed {
+        return None;
+    }
+    Some(match key {
+        Key::Character(c) => Press::Char(c.chars().next()?),
+        Key::Named(NamedKey::ArrowUp) => Press::Up,
+        Key::Named(NamedKey::ArrowDown) => Press::Down,
+        Key::Named(NamedKey::ArrowLeft) => Press::Left,
+        Key::Named(NamedKey::ArrowRight) => Press::Right,
+        Key::Named(NamedKey::Home) => Press::Home,
+        Key::Named(NamedKey::End) => Press::End,
+        Key::Named(NamedKey::PageUp) => Press::PageUp,
+        Key::Named(NamedKey::PageDown) => Press::PageDown,
+        Key::Named(NamedKey::Enter) => Press::Enter,
+        Key::Named(NamedKey::Escape) => Press::Escape,
+        _ => return None,
+    })
+}
+
 /// How close two presses must be to count together, in logical pixels.
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -155,6 +180,21 @@ impl Clicks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shortcuts_are_no_presses() {
+        const NONE: ModifiersState = ModifiersState::empty();
+        let (control, alt) = (ModifiersState::CONTROL, ModifiersState::ALT);
+        let at = Key::Character("@".into());
+        let down = Key::Named(NamedKey::ArrowDown);
+        assert_eq!(press(&at, NONE), Some(Press::Char('@')));
+        assert_eq!(press(&at, control | alt), Some(Press::Char('@')));
+        assert_eq!(press(&at, control), None);
+        assert_eq!(press(&down, ModifiersState::SHIFT), Some(Press::Down));
+        for held in [control, alt, control | alt, ModifiersState::SUPER] {
+            assert_eq!(press(&down, held), None);
+        }
+        assert_eq!(press(&Key::Named(NamedKey::Tab), NONE), None);
+    }
     use crate::{Style, Ui};
 
     #[test]
