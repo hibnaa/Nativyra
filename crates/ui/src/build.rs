@@ -231,6 +231,16 @@ impl Builder<'_> {
         self.ui.set_font(id, SIZE, Align::Center, true);
         self.place(id, true)
     }
+    /// See [`Ui::icon_button`].
+    pub fn icon_button(&mut self, icon: impl Into<Picture>, name: &str) -> Added<'_> {
+        let id = self.ui.icon_button(icon, name, Style::Flat);
+        self.place(id, true)
+    }
+    /// See [`Ui::image`].
+    pub fn image(&mut self, image: impl Into<Picture>, name: &str) -> Added<'_> {
+        let id = self.ui.image(image, name);
+        self.place(id, true)
+    }
     /// See [`Ui::link`].
     pub fn link(&mut self, text: impl Into<String>) -> Added<'_> {
         let id = self.ui.link(text);
@@ -381,6 +391,16 @@ impl Added<'_> {
     /// See [`Ui::set_tooltip`].
     pub fn tooltip(self, text: impl Into<String>) -> Self {
         self.ui.set_tooltip(self.id, text);
+        self
+    }
+    /// See [`Ui::set_look`].
+    pub fn look(self, look: Look) -> Self {
+        self.ui.set_look(self.id, look);
+        self
+    }
+    /// Icon before the text of a button, see [`Ui::set_icon`].
+    pub fn icon(self, icon: impl Into<Picture>) -> Self {
+        self.ui.set_icon(self.id, Some(icon.into()), 18.);
         self
     }
     pub fn placeholder(self, text: impl Into<String>) -> Self {

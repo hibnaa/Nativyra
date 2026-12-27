@@ -129,6 +129,8 @@ impl VirtualList {
                 c.cells = None;
                 c.widget = None;
                 c.tooltip = None;
+                c.look = None;
+                c.icon = None;
                 slot
             } else {
                 let id = ui.button("", self.style);

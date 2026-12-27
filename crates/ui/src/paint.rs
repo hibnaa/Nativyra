@@ -55,6 +55,44 @@ pub enum Piece {
         /// Byte ranges drawn on a tinted background.
         marks: Vec<(u32, u32)>,
     },
+    /// Scaled to the rectangle. `tint` is for images made with
+    /// [`Image::mask`].
+    Image {
+        rect: Rect,
+        image: Picture,
+        radius: f32,
+        tint: Option<Paint>,
+    },
+    /// Line inside the edge.
+    Border {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        paint: Paint,
+    },
+    Gradient {
+        rect: Rect,
+        radius: f32,
+        gradient: Gradient,
+    },
+    /// Cut off at the control like every piece. [`Look::shadow`] is not.
+    Shadow {
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        paint: Paint,
+    },
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        paint: Paint,
+    },
+    /// Closed automatically.
+    Polygon {
+        points: Vec<(f32, f32)>,
+        paint: Paint,
+    },
 }
 impl Piece {
     pub fn fill(rect: Rect, radius: f32, paint: Paint) -> Self {
@@ -72,6 +110,36 @@ impl Piece {
             paint,
             align: Align::Start,
             marks: Vec::new(),
+        }
+    }
+    pub fn image(rect: Rect, image: impl Into<Picture>) -> Self {
+        Self::Image {
+            rect,
+            image: image.into(),
+            radius: 0.,
+            tint: None,
+        }
+    }
+    pub fn border(rect: Rect, radius: f32, width: f32, paint: Paint) -> Self {
+        Self::Border {
+            rect,
+            radius,
+            width,
+            paint,
+        }
+    }
+    pub fn line(from: (f32, f32), to: (f32, f32), width: f32, paint: Paint) -> Self {
+        Self::Line {
+            from,
+            to,
+            width,
+            paint,
+        }
+    }
+    pub fn polygon(points: impl Into<Vec<(f32, f32)>>, paint: Paint) -> Self {
+        Self::Polygon {
+            points: points.into(),
+            paint,
         }
     }
     pub fn aligned(mut self, to: Align) -> Self {
@@ -359,12 +427,8 @@ impl Ui {
         let c = self.controls.content(item.slot);
         let bounds = self.controls.node(item.slot).rect;
         let clip = item.clip;
-        let dim = if item.enabled { 255 } else { 100 };
         let place = |r: Rect| self.inside(bounds, r).scale(scale);
-        let fade = |mut color: [u8; 4]| {
-            color[3] = (u32::from(color[3]) * dim / 255) as u8;
-            color
-        };
+        let fade = |color| item.dim(color);
         for piece in &c.pieces {
             match piece {
                 Piece::Fill {
@@ -408,6 +472,7 @@ impl Ui {
                         clip,
                     );
                 }
+                shape => self.draw_shape(item, shape, theme, scene, scale),
             }
         }
     }

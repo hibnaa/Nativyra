@@ -168,7 +168,7 @@ fn incremental_painting_and_semantics_equal_full_ones() {
             );
             let ui = &mut h.ui;
             let id = (!ids.is_empty()).then(|| ids[r.below(ids.len())]);
-            let op = match (r.below(38), id) {
+            let op = match (r.below(41), id) {
                 (0, _) | (_, None) => {
                     let id = match r.below(5) {
                         0 => ui.label("Label", 14., Align::Start),
@@ -464,6 +464,63 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                         ui.set_caret_visible(r.flip());
                     }
                     "tooltip"
+                }
+                (38, Some(i)) => {
+                    let paint = Paint(Ink::Accent, 200);
+                    let blur = r.range(0., 9.);
+                    let offset = (r.range(-9., 9.), r.range(-9., 9.));
+                    let look = Look {
+                        radius: r.flip().then_some(5.),
+                        border: r.flip().then_some((2., Paint::TEXT)),
+                        gradient: r.flip().then_some(Gradient {
+                            from: paint,
+                            to: Paint(Ink::Surface, 255),
+                            vertical: r.flip(),
+                        }),
+                        shadow: (r.below(3) > 0).then_some(Shadow {
+                            blur,
+                            offset,
+                            paint,
+                        }),
+                    };
+                    ui.set_look(i, look);
+                    "look"
+                }
+                (39, Some(i)) => {
+                    let icon = Image::mask(4, 4, (0..16).map(|n| n * 16).collect(), [255; 4]);
+                    let icon = Picture::from(icon.unwrap());
+                    match r.below(4) {
+                        0 => {
+                            let id = ui.image(icon, r.pick(&["Picture", ""]));
+                            ui.set_bounds(id, rect);
+                            ids.push(id);
+                        }
+                        1 => {
+                            ui.set_image_style(i, r.pick(&[Fit::Contain, Fit::Cover]), None);
+                            ui.set_image(i, icon);
+                        }
+                        _ => {
+                            ui.set_icon(i, r.flip().then_some(icon), 12.);
+                        }
+                    }
+                    "image"
+                }
+                (40, Some(i)) => {
+                    let paint = Paint::ACCENT;
+                    let pieces = vec![
+                        Piece::border(rect, 3., 1.5, paint),
+                        Piece::line((0., 0.), (rect.w, rect.h), 2., paint),
+                        Piece::polygon([(0., 9.), (20., 0.), (9., 30.)], Paint::TEXT),
+                        Piece::Shadow {
+                            rect,
+                            radius: 2.,
+                            blur: 6.,
+                            paint,
+                        },
+                    ];
+                    let some = r.below(5);
+                    ui.set_pieces(i, pieces.into_iter().take(some).collect());
+                    "pieces"
                 }
                 (_, Some(i)) => {
                     match r.below(5) {

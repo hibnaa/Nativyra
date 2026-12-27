@@ -102,6 +102,12 @@ impl Ui {
                 let w = width(&c.text) + 2. * EDGE;
                 (limit.map_or(w, |l| l.min(w)), line + 4.)
             }
+            Widget::Picture { image, .. } => {
+                let (w, h) = image.0.size();
+                let (w, h) = (w as f32, h as f32);
+                let width = limit.map_or(w, |l| l.min(w));
+                (width, h * width / w)
+            }
             Widget::Progress(_) => (field(NARROW), 8.),
             Widget::Splitter { .. } => (8., 8.),
             _ => return None,
@@ -129,6 +135,10 @@ impl Ui {
                 | Widget::Branch { .. }
         ) {
             return false;
+        }
+        if matches!(widget, Widget::Picture { .. }) {
+            self.draw_picture(item, t, scene, s);
+            return true;
         }
         let node = self.controls.node(item.slot);
         let (w, h) = (node.rect.w, node.rect.h);

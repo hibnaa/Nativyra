@@ -6,6 +6,7 @@ mod draw;
 mod edit;
 mod event;
 mod list;
+mod look;
 mod menu;
 mod outline;
 mod overlay;
@@ -24,13 +25,14 @@ pub use arrange::Direction;
 pub use build::{Added, Builder};
 pub use event::{Check, Event};
 pub use list::VirtualList;
+pub use look::{Fit, Gradient, Look, Picture, Shadow};
 pub use menu::{Menu, MenuItem};
 pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{
     Axis, Display, Edges, GridTrack, Insets, Justify, Layout, Length, Place,
 };
 use nativyra_render::rgb;
-pub use nativyra_render::{Scene, Text};
+pub use nativyra_render::{Image, Scene, Text};
 pub use outline::TreeItem;
 pub use paint::{Cursor, Ink, Kind, Overflow, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
@@ -147,6 +149,9 @@ struct Control {
     cells: Option<Box<semantics::Cells>>,
     widget: Option<Box<widget::Widget>>,
     tooltip: Option<String>,
+    look: Option<Box<Look>>,
+    /// With its size.
+    icon: Option<(Picture, f32)>,
     scroller: Option<Box<arrange::Scroller>>,
     /// Scroll area that this control is the bar of.
     bar_of: Option<Id>,
@@ -274,8 +279,18 @@ struct Painted {
     /// Index of its resolved theme.
     theme: u32,
     enabled: bool,
-    /// Physical pixels.
+    /// Physical pixels. Empty when only the shadow is visible.
     clip: Rect,
+    /// Where the shadow may be.
+    around: Rect,
+}
+impl Painted {
+    fn dim(&self, mut color: [u8; 4]) -> [u8; 4] {
+        if !self.enabled {
+            color[3] = (u32::from(color[3]) * 100 / 255) as u8;
+        }
+        color
+    }
 }
 
 impl Ui {
@@ -534,8 +549,8 @@ impl Ui {
         let Some(slot) = self.slot(id) else { return };
         let old = std::mem::replace(&mut self.controls.node_mut(slot).rect, rect);
         if old != rect {
-            self.damage(old);
-            self.damage(rect);
+            self.damage(self.extent(slot, old));
+            self.damage(self.extent(slot, rect));
             self.touch(slot, Stale::Tree);
             self.cancel_subtree(slot);
             self.refresh_tree(id);
@@ -794,8 +809,22 @@ impl Ui {
         self.controls
             .walk(ROOT, start, |slot, node, (outer, theme)| {
                 let (clip, inner) = outer.enter(node, &self.modal);
-                let clip = clip?.scale(scale);
-                clip.intersect(screen)?;
+                let clip = clip.map(|c| c.scale(scale));
+                let clip = clip.filter(|c| c.intersect(screen).is_some());
+                let mut around = screen;
+                if self.controls.content(slot).look.is_some() {
+                    around = outer.clip.map_or(screen, |c| c.scale(scale));
+                    let extent = self.extent(slot, node.rect).scale(scale);
+                    let seen = extent.intersect(around).and_then(|r| r.intersect(screen));
+                    if clip.is_none() && (!node.rect.valid() || seen.is_none()) {
+                        return None;
+                    }
+                }
+                let visible = clip.is_some();
+                if !visible && self.controls.content(slot).look.is_none() {
+                    return None;
+                }
+                let clip = clip.unwrap_or_default();
                 let mut theme: u32 = theme;
                 if !self.tokens.is_empty()
                     && let Some(tokens) = self.tokens.get(&node.id)
@@ -812,9 +841,10 @@ impl Ui {
                         theme,
                         enabled: inner.enabled,
                         clip,
+                        around,
                     });
                 }
-                Some((inner, theme))
+                visible.then_some((inner, theme))
             });
         if !sorted {
             painted.sort_unstable_by_key(|p| p.key);
@@ -834,6 +864,10 @@ impl Ui {
             let t = &themes[item.theme as usize];
             let (id, clip) = (Some(node.id), item.clip);
             let r = node.rect.scale(s);
+            self.draw_shadow(&item, t, &mut scene, s);
+            if !clip.valid() {
+                continue;
+            }
             if node.group && node.target && self.focus == id && self.keyboard {
                 // Outline of a tree, whose rows show the selection.
                 scene.fill_clipped(r, 4. * s, rgb(t.focus), clip);
@@ -843,9 +877,12 @@ impl Ui {
             if self.draw_widget(&item, t, text, &mut scene, s) {
                 continue;
             }
-            if let Some((paint, radius)) = c.panel {
-                let color = paint.resolve(t);
-                scene.fill_clipped(r, radius * s, color, clip);
+            let radius = self.corner(c, t) * s;
+            if let Some((paint, _)) = c.panel {
+                if !self.draw_gradient(&item, t, &mut scene, r, radius) {
+                    scene.fill_clipped(r, radius, paint.resolve(t), clip);
+                }
+                self.draw_border(&item, t, &mut scene, s);
                 self.draw_pieces(&item, t, text, &mut scene, s);
                 continue;
             }
@@ -871,7 +908,7 @@ impl Ui {
                         _ => 0,
                     };
                 }
-                let mut rad = t.radius * s;
+                let mut rad = radius;
                 let mut face = r;
                 if self.focus == id && self.keyboard {
                     let mut ring = rgb(t.focus);
@@ -891,7 +928,7 @@ impl Ui {
                     face = r.inset(2. * s);
                     rad -= 2. * s;
                 }
-                if bg[3] > 0 {
+                if !self.draw_gradient(&item, t, &mut scene, face, rad) && bg[3] > 0 {
                     scene.fill_clipped(face, rad, bg, clip);
                 }
                 if self.hover == id {
@@ -908,7 +945,10 @@ impl Ui {
                         clip,
                     );
                 }
+            } else {
+                self.draw_gradient(&item, t, &mut scene, r, radius);
             }
+            self.draw_border(&item, t, &mut scene, s);
             if !c.pieces.is_empty() {
                 self.draw_pieces(&item, t, text, &mut scene, s);
                 continue;
@@ -925,6 +965,10 @@ impl Ui {
                 0.
             };
             let r = Rect::new(r.x + pad, r.y, r.w - 2. * pad, r.h);
+            let (whole, room) = (r, Self::icon_room(c) * s);
+            let w = (r.w - room).max(0.);
+            // The text goes behind the icon and both are aligned together.
+            let r = Rect::new(if self.mirrored() { r.x } else { r.x + room }, r.y, w, r.h);
             let image = match c.overflow {
                 Overflow::Elide => text.elided_label(&c.text, size, color, r.w),
                 Overflow::Fit { minimum } => {
@@ -943,6 +987,10 @@ impl Ui {
                         .or_else(|| text.elided_label(&c.text, minimum, color, r.w))
                 }
             };
+            if c.icon.is_some() {
+                let width = image.as_ref().map_or(0., |i| i.size().0 as f32);
+                self.draw_icon(&item, &mut scene, whole, width, color, s);
+            }
             if let Some(image) = image {
                 let (w, h) = image.size();
                 scene.blit(
