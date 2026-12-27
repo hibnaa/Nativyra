@@ -104,5 +104,8 @@ impl Default for WindowOptions {
 
 mod worker;
 pub use worker::{Cancellation, Dispatcher, Worker};
+mod backend;
+mod clipboard;
 mod host;
+mod view;
 pub use host::run;
