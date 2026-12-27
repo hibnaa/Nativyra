@@ -33,10 +33,11 @@ Scroll with the wheel or Page keys. Tab into the search field and press Enter to
 | Package | Purpose |
 |---|---|
 | nativyra-core | Logical geometry, DPI conversion and frame requests |
-| nativyra-layout | Constrained stacks, wrapping flow, uniform grids and visible ranges |
+| nativyra-layout | Retained layout tree with rows, columns, grids and stacks, wrapping flow and visible ranges |
 | nativyra-render | CPU scenes, optional text shaping and optional native GPU backend |
-| nativyra-ui | Dynamic controls, text inputs, signals, virtual lists, focus and semantics |
-| nativyra | Native desktop loop and presentation |
+| nativyra-ui | Controls, forms, text inputs, menus, dialogs, tables, signals, virtual lists, focus and semantics |
+| nativyra-platform | Dialogs, notification area, preferences and session handling of the operating system |
+| nativyra | Native windows, events, services and presentation |
 | nativyra-ffi | Preview shared library for layout and host-driven UI |
 
 ## Verify
