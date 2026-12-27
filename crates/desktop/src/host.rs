@@ -1,7 +1,7 @@
 use super::*;
 use crate::{clipboard::Clipboard, view::View};
 use accesskit_winit::Event as AccessKitEvent;
-use std::{cell::LazyCell, error::Error, sync::Arc};
+use std::{cell::LazyCell, error::Error, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -117,6 +117,9 @@ impl ApplicationHandler<Event> for Host<'_> {
         if self.views.is_empty() {
             events.exit()
         }
+        let now = Instant::now();
+        let next = self.views.iter_mut().filter_map(|v| v.tick(now)).min();
+        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
     fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(i) = self.view(id) else { return };
@@ -147,7 +150,6 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         });
     let font = options.font.clone();
     let events = EventLoop::<Event>::with_user_event().build()?;
-    events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         views: vec![View::new(options, ui, Box::new(app))],
         #[cfg(target_os = "macos")]

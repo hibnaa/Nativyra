@@ -2,14 +2,14 @@
 use crate::{
     Application, Cursor, Edit, Id, Input, Key, Modifiers, NamedKey, Response, Ui, Viewport,
     WindowOptions,
-    backend::Backend,
+    backend::Presenter,
     clipboard::clipboard_action,
     host::{Event, Result, Shared},
     window::Local,
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
-use std::{rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc, time::Instant};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
@@ -19,7 +19,7 @@ use winit::{
 
 struct Native {
     adapter: Adapter,
-    backend: Backend,
+    backend: Presenter,
     #[cfg(windows)]
     watch: Option<nativyra_platform::Watch>,
     window: Arc<Window>,
@@ -43,6 +43,8 @@ pub(crate) struct View<'a> {
     ime_target: Option<Id>,
     dragging: bool,
     pointer: Option<(f32, f32)>,
+    /// When to repeat a frame that could not be shown.
+    retry: Option<Instant>,
     app: Box<dyn Application + 'a>,
     ui: Ui,
     options: WindowOptions,
@@ -58,6 +60,7 @@ impl<'a> View<'a> {
             ime_target: None,
             dragging: false,
             pointer: None,
+            retry: None,
             app,
             ui,
             options,
@@ -126,7 +129,7 @@ impl<'a> View<'a> {
             }));
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
-        let backend = Backend::new(&window, o.software)?;
+        let backend = Presenter::new(&window, o.software)?;
         self.native = Some(Native {
             adapter,
             backend,
@@ -277,9 +280,7 @@ impl<'a> View<'a> {
     }
     pub(crate) fn resume_surface(&mut self) {
         if let Some(n) = &mut self.native {
-            n.backend = Backend::Offline {
-                software: self.options.software,
-            };
+            n.backend.reset();
             self.pointer = None;
             self.modifiers = Default::default();
             self.ui.input(Input::Cancel);
@@ -303,8 +304,11 @@ impl<'a> View<'a> {
         let scene = self
             .ui
             .scene(v, std::cell::LazyCell::force_mut(&mut shared.text));
-        n.backend
-            .present(&n.window, &scene, self.ui.take_damage(v))?;
+        let now = Instant::now();
+        let delay = n
+            .backend
+            .present(&n.window, &scene, self.ui.take_damage(v), now)?;
+        self.retry = delay.map(|delay| now + delay);
         n.adapter
             .update_if_active(|| self.ui.semantics(v, &self.options.title));
         Ok(())
@@ -318,10 +322,21 @@ impl<'a> View<'a> {
     }
     pub(crate) fn suspend(&mut self) {
         self.frames.resize(None);
+        self.retry = None;
         self.native = None;
         self.ui.input(Input::Cancel);
         self.ime_target = None;
         self.modifiers = Default::default();
+    }
+    /// Start work that became due and return the time of the next.
+    pub(crate) fn tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.retry.is_some_and(|at| at <= now) {
+            self.retry = None;
+            if let Some(n) = &self.native {
+                n.window.request_redraw();
+            }
+        }
+        self.retry
     }
     pub(crate) fn wake(&mut self, target: Id) {
         let changed = self.app.wake(&mut self.ui, target);

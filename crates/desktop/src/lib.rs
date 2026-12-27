@@ -124,6 +124,8 @@ pub use worker::{Cancellation, Dispatcher, Worker};
 mod backend;
 mod clipboard;
 mod host;
+#[cfg(feature = "gpu")]
+mod recovery;
 mod view;
 mod window;
 pub use host::run;
