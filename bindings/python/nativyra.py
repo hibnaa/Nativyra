@@ -107,6 +107,12 @@ class Edit(IntEnum):
     DELETE_WORD = 12
     UNDO = 13
     REDO = 14
+    UP = 15
+    DOWN = 16
+    PAGE_UP = 17
+    PAGE_DOWN = 18
+    TEXT_START = 19
+    TEXT_END = 20
 
 
 class Property(IntEnum):
@@ -271,8 +277,8 @@ class Ui:
 
     def _text(self, widget: int, kind: int, text: str) -> _Result:
         data = text.encode("utf-8")
-        if len(data) > 4096:
-            raise ValueError("Text exceeds 4096 bytes")
+        if len(data) > 1 << 20:
+            raise ValueError("Text exceeds 1 MiB")
         result = self._lib.nativyra_v1_ui_text(
             self._handle, _unsigned(widget, 64), kind, data, len(data)
         )
@@ -287,6 +293,10 @@ class Ui:
 
     def text_input(self, value: str = "") -> int:
         return self._text(0, 4, value).value
+
+    def text_area(self, value: str = "") -> int:
+        """Text field with several lines and up to 1 MiB."""
+        return self._text(0, 20, value).value
 
     def insert(self, widget: int, value: str) -> bool:
         return bool(self._text(widget, 5, value).changed)

@@ -17,7 +17,8 @@ public enum Input : uint
 public enum Edit : uint
 {
     Left = 1, Right, Home, End, Backspace, Delete, SelectAll, CancelPreedit,
-    WordLeft, WordRight, BackspaceWord, DeleteWord, Undo, Redo
+    WordLeft, WordRight, BackspaceWord, DeleteWord, Undo, Redo,
+    Up, Down, PageUp, PageDown, TextStart, TextEnd
 }
 
 public enum Property : uint { Checked = 1, Selected, Value, Part, Scroll, Hidden }
@@ -196,7 +197,7 @@ public sealed class Ui : IDisposable
     private Native.Result Text(Widget widget, uint kind, string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        if (value.Length > 4096 || Utf8.GetByteCount(value) > 4096)
+        if (value.Length > 1 << 20 || Utf8.GetByteCount(value) > 1 << 20)
             throw new ArgumentOutOfRangeException(nameof(value));
         var bytes = Utf8.GetBytes(value);
         return Native.Text(Handle, widget.Value, kind, bytes, (uint)bytes.Length).Checked();
@@ -205,6 +206,8 @@ public sealed class Ui : IDisposable
     public Widget Label(string text) => new(Text(default, 1, text).Value);
     public Widget Button(string text) => new(Text(default, 2, text).Value);
     public Widget TextInput(string value = "") => new(Text(default, 4, value).Value);
+    /// <summary>Text field with several lines and up to 1 MiB.</summary>
+    public Widget TextArea(string value = "") => new(Text(default, 20, value).Value);
     public bool Insert(Widget field, string value) => Text(field, 5, value).Changed != 0;
     public bool Preedit(Widget field, string value) => Text(field, 6, value).Changed != 0;
     /// <summary>Clean the text, insert what fits and return the bytes left out.</summary>
