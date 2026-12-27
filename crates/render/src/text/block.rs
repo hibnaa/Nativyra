@@ -1,4 +1,5 @@
 //! A shaped line of text, possibly wrapped to several rows.
+use super::characters::Cluster;
 use cosmic_text::{
     AttrsList, BufferLine, Cursor, Ellipsize, FontSystem, Hinting, LayoutGlyph, LayoutRun,
     LineEnding, Shaping, Wrap,
@@ -37,7 +38,8 @@ pub(super) struct Block {
     pub rows: Vec<Row>,
     glyphs: Vec<Glyph>,
     styles: Vec<LayoutGlyph>,
-    rtl: bool,
+    /// Direction of the text as a whole.
+    pub rtl: bool,
 }
 /// Characters that end a paragraph for the bidirectional algorithm. Shaping
 /// does not accept them within a line.
@@ -153,6 +155,29 @@ impl Block {
             .map(|g| (g.start as usize, g.end as usize, g.w))
             .collect();
         out.sort_by_key(|g| g.0);
+        out
+    }
+    /// Extents of the clusters of a row, in logical order.
+    pub fn extents(&self, row: usize) -> Vec<Cluster> {
+        let glyphs = &self.glyphs[self.rows[row].glyphs.clone()];
+        let mut out: Vec<Cluster> = Vec::with_capacity(glyphs.len());
+        for g in glyphs {
+            let (start, end) = (g.start as usize, g.end as usize);
+            let (left, right) = (g.x, g.x + g.w);
+            // Glyphs of the same cluster are neighbors.
+            if let Some(c) = out.last_mut().filter(|c| c.start == start) {
+                (c.left, c.right) = (c.left.min(left), c.right.max(right));
+                continue;
+            }
+            out.push(Cluster {
+                start,
+                end,
+                left,
+                right,
+                rtl: self.styles[g.style as usize].level.is_rtl(),
+            });
+        }
+        out.sort_by_key(|c| c.start);
         out
     }
     /// Left edge and width of the part of a row that contains glyphs.

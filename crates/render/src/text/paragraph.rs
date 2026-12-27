@@ -144,6 +144,10 @@ impl ParagraphLayout {
         let p = &self.blocks[self.blocks.partition_point(|p| p.line <= line) - 1];
         Some((p, line - p.line))
     }
+    /// The block of a line and the row within it.
+    pub(super) fn block(&self, line: usize) -> Option<(&Block, usize)> {
+        self.row(line).map(|(p, row)| (&*p.block, row))
+    }
     /// The block of a byte and the index within its text.
     fn locate(&self, index: usize) -> (&Placed, usize) {
         let p = &self.blocks[self.blocks.partition_point(|p| p.start <= index).max(1) - 1];
