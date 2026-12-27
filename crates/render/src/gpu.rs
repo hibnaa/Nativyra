@@ -69,6 +69,38 @@ fn checkpoint(stage: &str, device: Option<&Device>, owned: u64) {
     let _ = std::io::stdin().read_line(&mut String::new());
 }
 
+/// Graphics objects that do not depend on a window, see [`prepare`].
+pub struct Prepared(std::thread::JoinHandle<Result<(Instance, Adapter, Renderer)>>);
+
+/// Start loading the graphics driver on another thread.
+///
+/// Creating the instance, the device and the pipeline takes most of the time
+/// until a window can show its first frame, and none of it needs the window.
+/// Call this at the very start of the program, create the event loop and the
+/// window in the meantime, and pass the result to [`Gpu::desktop_prepared`].
+/// Dropping the handle instead is fine: the thread ends by itself.
+///
+/// Like [`Gpu::desktop`] this prefers Vulkan on Windows and follows an
+/// explicit `WGPU_BACKEND`.
+pub fn prepare() -> Prepared {
+    Prepared(std::thread::spawn(|| {
+        let instance = native_instance(preferred())?;
+        let adapter = select(&instance, None)?;
+        // Practically every surface supports this format. If not, only the
+        // device and the pipeline are created again.
+        let renderer = Renderer::new(adapter.clone(), TextureFormat::Bgra8Unorm, false)?;
+        Ok((instance, adapter, renderer))
+    }))
+}
+/// Backends to try first.
+fn preferred() -> Backends {
+    Backends::from_env().unwrap_or(if cfg!(windows) {
+        Backends::VULKAN
+    } else {
+        Backends::all()
+    })
+}
+
 fn native_instance(requested: Backends) -> Result<Instance> {
     let backends = requested & Instance::enabled_backend_features();
     if backends.is_empty() {
@@ -94,6 +126,30 @@ impl Gpu {
         Self::new(window)
     }
 
+    /// Like [`Gpu::desktop`], with the driver already loaded by [`prepare`].
+    /// Waits for it if necessary, and starts over without it if the prepared
+    /// device failed or cannot present to this window.
+    pub fn desktop_prepared(
+        prepared: Prepared,
+        window: impl Into<SurfaceTarget<'static>> + Clone,
+    ) -> Result<Self> {
+        let ready = match prepared.0.join() {
+            Ok(ready) => ready,
+            Err(_) => Err("preparing the graphics driver panicked".into()),
+        };
+        ready
+            .and_then(|(instance, adapter, renderer)| {
+                let surface = instance
+                    .create_surface(window.clone())
+                    .map_err(|e| e.to_string())?;
+                if !adapter.is_surface_supported(&surface) {
+                    return Err("prepared adapter cannot present".into());
+                }
+                Self::assemble(surface, adapter, Some(renderer), false)
+            })
+            .or_else(|_: String| Self::desktop(window))
+    }
+
     fn with_backends(
         window: impl Into<SurfaceTarget<'static>>,
         backends: Backends,
@@ -109,6 +165,14 @@ impl Gpu {
         }
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = select(&instance, Some(&surface))?;
+        Self::assemble(surface, adapter, None, profiling)
+    }
+    fn assemble(
+        surface: Surface<'static>,
+        adapter: Adapter,
+        renderer: Option<Renderer>,
+        profiling: bool,
+    ) -> Result<Self> {
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("no surface configuration")?;
@@ -123,7 +187,10 @@ impl Gpu {
             eprintln!("{:?}", adapter.get_info());
             checkpoint("adapter", None, 0);
         }
-        let renderer = Renderer::new(adapter, config.format, profiling)?;
+        let renderer = match renderer {
+            Some(r) if r.format == config.format && !r.failed() => r,
+            _ => Renderer::new(adapter, config.format, profiling)?,
+        };
         if profiling {
             checkpoint("pipeline", Some(&renderer.device), 0);
         }
@@ -247,6 +314,7 @@ fn bytes(t: &Texture) -> u64 {
 
 struct Renderer {
     wake: Arc<WakeHook>,
+    format: TextureFormat,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
@@ -357,6 +425,7 @@ impl Renderer {
             pipeline,
             lost,
             wake,
+            format,
             instances: Vec::new(),
             buffer: None,
             buffer_policy: AtlasPolicy::default(),

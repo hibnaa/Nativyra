@@ -21,11 +21,14 @@ fn alternating_sizes_stop_reallocating_until_demand_settles() {
     assert!(policy.resize((512, 6), 513, 1));
 }
 
+fn software() -> bool {
+    std::env::var_os("NATIVYRA_TEST_SOFTWARE_ADAPTER").is_some_and(|v| v == "1")
+}
 /// Hardware only, as in production, unless a software rasterizer such as WARP
 /// or llvmpipe is explicitly requested for machines without a GPU.
 fn adapter() -> Adapter {
     let instance = native_instance(Backends::from_env().unwrap_or_else(Backends::all)).unwrap();
-    let adapter = if std::env::var_os("NATIVYRA_TEST_SOFTWARE_ADAPTER").is_some_and(|v| v == "1") {
+    let adapter = if software() {
         pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
             force_fallback_adapter: true,
             ..Default::default()
@@ -499,4 +502,16 @@ fn scaled_images_match_the_cpu() {
             s.image(r, icon.clone(), 0., 1., clip);
         });
     }
+}
+
+#[test]
+#[ignore = "requires a native hardware GPU"]
+fn preparing_yields_a_working_renderer() {
+    if software() {
+        return; // Production code refuses software adapters.
+    }
+    let (_, _, renderer) = prepare().0.join().unwrap().unwrap();
+    assert!(!renderer.failed() && renderer.format == TextureFormat::Bgra8Unorm);
+    // An unused handle must not block or fail.
+    drop(prepare());
 }
