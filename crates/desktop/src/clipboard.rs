@@ -1,5 +1,5 @@
 //! Text clipboard shared by all windows, opened on first use.
-use crate::{ClipboardError, Edit, Ui};
+use crate::{ClipboardError, Ui};
 
 pub(crate) trait Clipboard {
     fn read(&mut self) -> Option<String>;
@@ -76,25 +76,20 @@ impl Clipboard for SystemClipboard {
         self.attempt(true, |source| source.set(text)).is_some()
     }
 }
-pub(crate) fn clipboard_action(ui: &mut Ui, clipboard: &mut impl Clipboard, action: &str) -> bool {
-    if action == "v" {
-        return clipboard
-            .read()
-            .is_some_and(|s| !s.is_empty() && ui.edit(Edit::Insert(&s), false));
-    }
-    let Some(text) = ui.selected_text() else {
-        return false;
-    };
-    !text.is_empty() && clipboard.write(text) && action == "x" && ui.edit(Edit::Delete, false)
+/// Copy the selection of the focused field. Returns whether the clipboard has
+/// it now. A masked field never gives its text away.
+pub(crate) fn copy_selection(ui: &Ui, clipboard: &mut impl Clipboard) -> bool {
+    ui.selected_text()
+        .is_some_and(|text| !text.is_empty() && clipboard.write(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Input, Rect};
+    use crate::{Edit, Input, Rect};
 
     #[test]
-    fn cut_requires_successful_copy() {
+    fn cutting_requires_a_successful_copy_and_masked_text_stays_inside() {
         struct Local(Option<String>);
         impl Clipboard for Local {
             fn read(&mut self) -> Option<String> {
@@ -111,13 +106,20 @@ mod tests {
         ui.set_bounds(field, Rect::new(0., 0., 150., 40.));
         ui.input(Input::Focus(field));
         ui.edit(Edit::SelectAll, false);
-        assert!(!clipboard_action(&mut ui, &mut Local(None), "x"));
+        assert!(!copy_selection(&ui, &mut Local(None)));
         assert_eq!(ui.text(field), Some("İşlem"));
         let mut clip = Local(Some(String::new()));
-        assert!(clipboard_action(&mut ui, &mut clip, "x"));
+        assert!(copy_selection(&ui, &mut clip));
+        assert!(ui.edit(Edit::Delete, false));
         assert_eq!(ui.text(field), Some(""));
-        assert!(clipboard_action(&mut ui, &mut clip, "v"));
+        assert!(!copy_selection(&ui, &mut clip), "nothing selected");
+        assert!(ui.edit(Edit::Insert(&clip.read().unwrap()), false));
         assert_eq!(ui.text(field), Some("İşlem"));
+        ui.set_masked(field, true);
+        ui.edit(Edit::SelectAll, false);
+        clip.write("before");
+        assert!(!copy_selection(&ui, &mut clip));
+        assert_eq!(clip.read().unwrap(), "before");
     }
 
     #[test]

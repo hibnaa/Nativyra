@@ -18,6 +18,7 @@ const SCENARIOS: &[Scenario] = &[
     ("services", services),
     ("access", access),
     ("regions", regions),
+    ("editing", editing),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -862,6 +863,105 @@ fn regions() {
         buttons,
         accent: false,
     };
+    run(options(title), ui, app).unwrap();
+    driver();
+}
+
+/// One text field above areas that change the keyboard and the mouse.
+struct Field {
+    log: Log,
+    field: Id,
+}
+impl Application for Field {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.field, Rect::new(0., 0., bounds.w, 40.));
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, x: f32, y: f32) -> bool {
+        if y > 100. {
+            // Only the thread of the window can change its keys.
+            simulate::hold_control(y > 150.);
+            self.log.add(format!("control {}", y > 150.));
+        } else if y > 50. {
+            // Below 60, 70 and so on for as many clicks into the field. Sent
+            // from here they stay together. The real mouse is elsewhere, so
+            // Windows reports soon that the pointer has left.
+            let window = simulate::find("Nativyra editing").unwrap();
+            let scale = simulate::client_size(window).0 as f32 / 320.;
+            let at = System::MouseMove((x * scale) as u16, (20. * scale) as u16);
+            simulate::send(window, at);
+            for _ in 0..(y - 50.) as u32 / 10 {
+                simulate::send(window, System::Button(true));
+                simulate::send(window, System::Button(false));
+            }
+            self.log.add(format!("clicked at {x}"));
+        }
+        false
+    }
+    fn edited(&mut self, ui: &mut Ui, id: Id) {
+        self.log.add(ui.text(id).unwrap())
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Truncated { field, bytes } = event {
+            assert_eq!(field, self.field);
+            self.log.add(format!("{bytes} missing"));
+        }
+        false
+    }
+}
+
+fn editing() {
+    let title = "Nativyra editing";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        let scale = simulate::client_size(window).0 as f32 / 320.;
+        let to = |x: f32, y: f32| {
+            let at = System::MouseMove((x * scale) as u16, (y * scale) as u16);
+            simulate::send(window, at);
+        };
+        let key = |key| simulate::send(window, System::Key(key));
+        // The second word is replaced after a double click.
+        to(60., 75.);
+        seen.wait("clicked at 60");
+        key(b'X');
+        seen.wait("one x three");
+        to(60., 180.);
+        seen.wait("control true");
+        let backspace = 8;
+        key(backspace);
+        seen.wait("one  three");
+        key(b'Z');
+        wait("undo", || (seen.count("one x three") == 2).then_some(()));
+        key(b'Y');
+        wait("redo", || (seen.count("one  three") == 2).then_some(()));
+        key(b'A');
+        to(60., 120.);
+        seen.wait("control false");
+        key(b'1');
+        seen.wait("1");
+        // The field takes 13 bytes.
+        for _ in 0..13 {
+            key(b'2');
+        }
+        seen.wait("1222222222222");
+        seen.wait("1 missing");
+        to(100., 85.);
+        seen.wait("clicked at 100");
+        key(b'3');
+        seen.wait("3");
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let field = ui.text_input("one two three").unwrap();
+    assert!(ui.set_max_len(field, 13));
+    let app = Field { log, field };
     run(options(title), ui, app).unwrap();
     driver();
 }

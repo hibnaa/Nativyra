@@ -1,5 +1,5 @@
 //! Notifications from the desktop that are not part of using a control.
-use crate::{Answer, Dialog, ServiceError, SystemPreferences, Timer, TrayEvent, WindowId};
+use crate::{Answer, Dialog, Id, ServiceError, SystemPreferences, Timer, TrayEvent, WindowId};
 use std::path::PathBuf;
 
 /// Passed to `Application::event`. More kinds can be added, so match the ones
@@ -13,6 +13,9 @@ pub enum Event {
     Preferences(SystemPreferences),
     /// Copying, cutting or pasting failed. The selection is unchanged.
     ClipboardFailed(ClipboardError),
+    /// Typed or pasted text did not fit into this text field, and so many
+    /// bytes at its end are missing. See `Ui::set_max_len`.
+    Truncated { field: Id, bytes: usize },
     /// A window opened by this one closed, by failure if there is an error.
     /// Other windows are not affected.
     Closed {

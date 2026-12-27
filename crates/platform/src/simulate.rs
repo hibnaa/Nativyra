@@ -11,7 +11,9 @@ use windows_sys::Win32::{
     System::Threading::GetCurrentProcessId,
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW},
+        Input::KeyboardAndMouse::{
+            GetKeyboardState, MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState, VK_CONTROL,
+        },
         Input::Pointer::{
             InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
             POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_TOUCH_INFO,
@@ -22,8 +24,9 @@ use windows_sys::Win32::{
             IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PT_TOUCH, PostMessageW, SW_SHOWMINNOACTIVE,
             SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
             ShowWindow, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED, WM_ENDSESSION,
-            WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
-            WM_QUERYENDSESSION, WM_SETTINGCHANGE, WindowFromPoint,
+            WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+            WindowFromPoint,
         },
     },
 };
@@ -35,6 +38,8 @@ pub enum Event {
     Minimize(bool),
     Resume,
     SettingChange,
+    /// Press or release the primary button at the last `MouseMove`.
+    Button(bool),
     /// Queue a press and release of a letter or digit key. Text input is
     /// translated from the queue, so this returns before it is handled.
     Key(u8),
@@ -64,6 +69,17 @@ pub fn client_size(window: isize) -> (i32, i32) {
     (area.right, area.bottom)
 }
 
+/// Let the calling thread believe that Control is held, for the keys it handles
+/// next. Other threads and programs do not see this.
+pub fn hold_control(held: bool) {
+    let mut keys = [0; 256];
+    // SAFETY: both calls take 256 bytes that outlive them.
+    unsafe {
+        GetKeyboardState(keys.as_mut_ptr());
+        keys[usize::from(VK_CONTROL)] = if held { 0x80 } else { 0 };
+        SetKeyboardState(keys.as_ptr());
+    }
+}
 /// Color of a client pixel as 0x00RRGGBB, as the window last drew it.
 pub fn pixel(window: isize, x: i32, y: i32) -> u32 {
     // SAFETY: the context belongs to this call and is released. Reading
@@ -157,6 +173,14 @@ pub fn send(window: isize, event: Event) -> bool {
             long = isize::from(x as i16) | isize::from(y as i16) << 16;
             (WM_MOUSEMOVE, 0)
         }
+        Event::Button(pressed) => (
+            if pressed {
+                WM_LBUTTONDOWN
+            } else {
+                WM_LBUTTONUP
+            },
+            0,
+        ),
         Event::Key(key) => {
             // SAFETY: neither message carries a pointer.
             return unsafe {

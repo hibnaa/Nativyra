@@ -180,6 +180,7 @@ mod worker;
 pub use worker::{Cancellation, Dispatcher, Worker};
 mod backend;
 mod clipboard;
+mod editing;
 mod event;
 pub use event::{ClipboardError, Event};
 mod host;
