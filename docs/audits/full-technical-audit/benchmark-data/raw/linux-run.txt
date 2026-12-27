@@ -1,0 +1,31 @@
+ls: cannot access '/var/tmp/nvaudit/t/release/*.so': No such file or directory
+tivyra v0.1.0-dev.1 (/var/tmp/nvaudit/src/crates/desktop)
+    Finished `release` profile [optimized] target(s) in 1m 51s
+build 104.91s
+-rwxr-xr-x 2 root root 21771528 Dec 27 13:13 /var/tmp/nvaudit/t/release/examples/calculator
+-rwxr-xr-x 2 root root 21786488 Dec 27 13:13 /var/tmp/nvaudit/t/release/examples/lines
+LINUXDONE
+wayland [--cpu] exited rc=1
+Io error: Broken pipe (os error 32)
+Io error: Broken pipe (os error 32)
+Error: ExitFailure(1)
+x11 [--cpu] exited rc=101
+
+thread 'main' (5770) panicked at /var/tmp/nvaudit/ch/registry/src/index.crates.io-1949cf8c6b5b557f/xkbcommon-dl-0.4.2/src/x11.rs:59:28:
+Library libxkbcommon-x11.so could not be loaded.
+wayland [] alive rss=103.301MiB threads=4 idle_ticks_5s=0
+libEGL warning: failed to get driver name for fd -1
+
+libEGL warning: MESA-LOADER: failed to retrieve device information
+x11 [] exited rc=101
+
+thread 'main' (5852) panicked at /var/tmp/nvaudit/ch/registry/src/index.crates.io-1949cf8c6b5b557f/xkbcommon-dl-0.4.2/src/x11.rs:59:28:
+Library libxkbcommon-x11.so could not be loaded.
+asahi_icd.json
+gfxstream_vk_icd.json
+intel_hasvk_icd.json
+intel_icd.json
+lvp_icd.json
+nouveau_icd.json
+radeon_icd.json
+virtio_icd.json

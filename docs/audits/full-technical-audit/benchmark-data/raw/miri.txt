@@ -1,0 +1,64 @@
+Preparing a sysroot for Miri (target: x86_64-pc-windows-msvc)... done
+   Compiling nativyra-core v0.1.0-dev.1 (<scratch>\repo-a\crates\core)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.53s
+     Running unittests src\lib.rs (<scratch>/tgt-miri\miri\x86_64-pc-windows-msvc\debug\build\nativyra-core/fd3dae8d47728488\out\nativyra_core-fd3dae8d47728488.exe)
+
+running 2 tests
+test tests::resize_and_suspend ... ok
+test tests::shared_edges ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+RC nativyra-core 0
+   Compiling nativyra-core v0.1.0-dev.1 (<scratch>\repo-a\crates\core)
+   Compiling nativyra-layout v0.1.0-dev.1 (<scratch>\repo-a\crates\layout)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.43s
+     Running unittests src\lib.rs (<scratch>/tgt-miri\miri\x86_64-pc-windows-msvc\debug\build\nativyra-layout/6f875d1870c77154\out\nativyra_layout-6f875d1870c77154.exe)
+
+running 4 tests
+test tests::million_rows ... ok
+test tests::nested_fractional ... ok
+test tests::redistribution_and_resize ... ok
+test tests::wrap_respects_minima_gaps_and_row_caps ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+
+RC nativyra-layout 0
+   Compiling nativyra-render v0.1.0-dev.1 (<scratch>\repo-a\crates\render)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.24s
+     Running unittests src\lib.rs (<scratch>/tgt-miri\miri\x86_64-pc-windows-msvc\debug\build\nativyra-render/1f08a587c2ee57f3\out\nativyra_render-1f08a587c2ee57f3.exe)
+
+running 3 tests
+test tests::compositing_and_damage ... ok
+test tests::opaque_spans_match_reference_coverage ... ok
+test tests::rounded_corners_and_blit ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.97s
+
+RC render-core 0
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 0.82s
+     Running unittests src\lib.rs (<scratch>/tgt-miri\miri\x86_64-pc-windows-msvc\debug\build\nativyra-ffi/2b69ef500720de10\out\nativyra_ffi-2b69ef500720de10.exe)
+
+running 2 tests
+test tests::sizes_and_errors ... ok
+test ui::tests::context_thread_and_teardown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+UI edit::tests::grapheme_selection_and_preedit rc=1 test edit::tests::grapheme_selection_and_preedit ... error: unsupported operation: can't call foreign function `GetUserPreferredUILanguages` on OS `windows`
+UI paint::tests::assistive_technology_sets_text rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.91s
+UI menu::tests::stays_inside_navigates_and_restores_focus rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 2.33s
+UI paint::tests::labels_with_a_kind_have_a_name rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.95s
+UI paint::tests::panels_block_and_modals_capture rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.78s
+UI paint::tests::kinds_reach_assistive_technology rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 3.78s
+UI paint::tests::pieces_follow_theme_clip_and_damage rc=1 test paint::tests::pieces_follow_theme_clip_and_damage ... error: unsupported operation: can't call foreign function `GetUserPreferredUILanguages` on OS `windows`
+UI scroll::tests::dragging_covers_the_whole_range rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.72s
+UI route::tests::order_stop_and_reparent rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 2.18s
+UI state::tests::batch_rebind_and_dispose rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.27s
+UI style::tests::nested_tokens_change_pixels_and_damage_only_the_group rc=1 test style::tests::nested_tokens_change_pixels_and_damage_only_the_group ... error: unsupported operation: can't call foreign function `GetUserPreferredUILanguages` on OS `windows`
+UI tests::capture_and_disabling rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.00s
+UI tests::incremental_matches_full_with_clipping_focus_and_removal rc=1 test tests::incremental_matches_full_with_clipping_focus_and_removal ... error: unsupported operation: can't call foreign function `GetUserPreferredUILanguages` on OS `windows`
+UI table::tests::selection_scrolling_and_header rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 6.01s
+UI tests::keyboard_and_accessibility rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.03s
+UI tests::remove_captured_group_and_reject_late_actions rc=0 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 1.66s
+UI list::tests::scroll_reuses_storage_without_retargeting_input rc=124 test list::tests::scroll_reuses_storage_without_retargeting_input ... error: test failed, to rerun pass `-p nativyra-ui --lib`

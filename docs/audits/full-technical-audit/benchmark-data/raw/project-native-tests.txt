@@ -1,0 +1,16 @@
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.100s
+
+OK
+['--cpu'] UIA 7 x 6 = 42 passed
+['default'] UIA 7 x 6 = 42 passed
+GPU initialization failed, switching to CPU: no enabled backend matches WGPU_BACKEND
+
+metal UIA 7 x 6 = 42 passed
+    self._execute_child(args, executable, preexec_fn, close_fds,
+  File "<home>\AppData\Local\Programs\Python\Python311\Lib\subprocess.py", line 1538, in _execute_child
+    hp, ht, pid, tid = _winapi.CreateProcess(executable, args,
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [WinError 2] Sistem belirtilen dosyay� bulam�yor
+Million-line wheel, End, activation, search and shutdown passed

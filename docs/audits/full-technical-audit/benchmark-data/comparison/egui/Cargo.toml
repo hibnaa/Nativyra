@@ -1,0 +1,10 @@
+[package]
+name = "cmp-egui"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+eframe = "0.33"
+[workspace]
+[profile.release]
+debug = false
+

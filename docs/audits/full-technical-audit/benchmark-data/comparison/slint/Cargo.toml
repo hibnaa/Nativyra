@@ -1,0 +1,10 @@
+[package]
+name = "cmp-slint"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+slint = "1.14"
+[workspace]
+[profile.release]
+debug = false
+
