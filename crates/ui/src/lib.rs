@@ -879,6 +879,14 @@ impl Ui {
                         // Nothing opaque covers the inside of the ring.
                         ring[3] = 110;
                     }
+                    if let Some(kind) = c.kind
+                        && kind.in_popup()
+                    {
+                        // The item that Enter would choose. It follows the
+                        // pointer or arrows and is no focus of the page.
+                        ring = rgb(t.accent);
+                        ring[3] = 90;
+                    }
                     scene.fill_clipped(r, rad, ring, clip);
                     face = r.inset(2. * s);
                     rad -= 2. * s;

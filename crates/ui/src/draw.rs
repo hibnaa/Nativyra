@@ -10,6 +10,8 @@ use nativyra_layout::Axis;
 const MARK: f32 = 18.;
 const TRACK: f32 = 34.;
 const SPACE: f32 = 8.;
+/// Room for the focus ring on both sides of the content.
+const EDGE: f32 = 5.;
 /// Room for the arrow of a combo box.
 const ARROW: f32 = 26.;
 
@@ -83,7 +85,8 @@ impl Ui {
                 SPACE + width(&c.text)
             };
             // The text can be cut off, the mark can not.
-            let w = limit.map_or(mark + text, |l| l.max(mark).min(mark + text));
+            let (mark, whole) = (mark + 2. * EDGE, mark + text + 2. * EDGE);
+            let w = limit.map_or(whole, |l| l.max(mark).min(whole));
             (w, line.max(MARK) + 8.)
         };
         let field = |least: f32| limit.map_or(FIELD, |l| l.clamp(least, FIELD));
@@ -96,7 +99,7 @@ impl Ui {
             Widget::Number { .. } => (field(NARROW + STEPPER), line + 12.),
             Widget::Combo { .. } => (field(NARROW + ARROW), line + 12.),
             Widget::Link => {
-                let w = width(&c.text);
+                let w = width(&c.text) + 2. * EDGE;
                 (limit.map_or(w, |l| l.min(w)), line + 4.)
             }
             Widget::Progress(_) => (field(NARROW), 8.),
@@ -155,7 +158,7 @@ impl Ui {
         let mut shown = c.text.as_str();
         match widget {
             Widget::Check(state) => {
-                let r = pen.place(1., (h - MARK) * 0.5, MARK, MARK);
+                let r = pen.place(EDGE, (h - MARK) * 0.5, MARK, MARK);
                 self.draw_mark(&mut pen, t, r, 4., *state != Check::Off, touched);
                 let on = pen.color(t.on_accent, 255);
                 match state {
@@ -163,7 +166,7 @@ impl Ui {
                     Check::On => pen.lines(r, &[(0.24, 0.52), (0.43, 0.7), (0.77, 0.32)], 2., on),
                     Check::Mixed => pen.lines(r, &[(0.27, 0.5), (0.73, 0.5)], 2., on),
                 }
-                caption = (MARK + SPACE, w - MARK - SPACE);
+                caption = (EDGE + MARK + SPACE, w - MARK - SPACE - 2. * EDGE);
             }
             Widget::Item { tab: true } => {
                 align = Align::Center;
@@ -182,26 +185,26 @@ impl Ui {
             }
             Widget::Item { tab: false } => {
                 let on = self.is_chosen(node.id);
-                let r = pen.place(1., (h - MARK) * 0.5, MARK, MARK);
+                let r = pen.place(EDGE, (h - MARK) * 0.5, MARK, MARK);
                 self.draw_mark(&mut pen, t, r, MARK * 0.5, on, touched);
                 if on {
                     let dot = pen.color(t.on_accent, 255);
                     pen.fill(r.inset(5.5 * s), MARK, dot);
                 }
-                caption = (MARK + SPACE, w - MARK - SPACE);
+                caption = (EDGE + MARK + SPACE, w - MARK - SPACE - 2. * EDGE);
             }
             Widget::Switch(on) => {
-                let r = pen.place(0., (h - MARK) * 0.5, TRACK, MARK);
+                let r = pen.place(EDGE, (h - MARK) * 0.5, TRACK, MARK);
                 self.draw_mark(&mut pen, t, r, MARK * 0.5, *on, touched);
                 let x = if *on { TRACK - MARK + 4. } else { 4. };
-                let knob = pen.place(x, (h - MARK) * 0.5 + 4., MARK - 8., MARK - 8.);
+                let knob = pen.place(EDGE + x, (h - MARK) * 0.5 + 4., MARK - 8., MARK - 8.);
                 let color = if *on {
                     pen.color(t.on_accent, 255)
                 } else {
                     pen.color(t.foreground, 200)
                 };
                 pen.fill(knob, MARK, color);
-                caption = (TRACK + SPACE, w - TRACK - SPACE);
+                caption = (EDGE + TRACK + SPACE, w - TRACK - SPACE - 2. * EDGE);
             }
             Widget::Combo { .. } => {
                 let face = pen.color(t.surface, 255);
@@ -222,7 +225,10 @@ impl Ui {
                 }
                 caption = (9., w - 9. - ARROW);
             }
-            Widget::Link => ink = pen.color(t.accent, 255),
+            Widget::Link => {
+                ink = pen.color(t.accent, 255);
+                caption = (EDGE, w - 2. * EDGE);
+            }
             Widget::Slider(span) => {
                 let way = (w - 2. * KNOB).max(0.);
                 let part = way * span.fraction() as f32;
