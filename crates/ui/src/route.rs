@@ -26,7 +26,7 @@ impl Ui {
         target: Id,
         mut handle: impl FnMut(&mut Self, Activation) -> Propagation,
     ) {
-        if !self.interactive(target) || self.controls[&target].button.is_none() {
+        if !self.interactive(target) || self.control(target).button.is_none() {
             return;
         }
         let path: Vec<_> = self.path(target).collect();

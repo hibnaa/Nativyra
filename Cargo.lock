@@ -1481,6 +1481,7 @@ name = "nativyra-ui"
 version = "0.1.0-dev.1"
 dependencies = [
  "accesskit",
+ "accesskit_consumer",
  "nativyra-core",
  "nativyra-layout",
  "nativyra-render",

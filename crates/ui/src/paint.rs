@@ -89,6 +89,7 @@ impl Piece {
 
 /// Accessible meaning of a control beyond label, button and text field.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Kind {
     Heading,
     Tab {
@@ -97,12 +98,44 @@ pub enum Kind {
     Row {
         selected: bool,
     },
+    /// Group of menu items.
+    Menu,
     MenuItem,
+    /// Menu item that is checked or can be.
+    MenuCheck(bool),
+    /// Line between groups of items.
+    Separator,
+    /// Group of rows in a list.
+    List,
+    /// Group of column headers and [`Kind::TableRows`].
+    Table {
+        rows: usize,
+        columns: usize,
+    },
+    TableRows,
+    /// Sorted ascending with false and descending with true.
+    ColumnHeader {
+        sorted: Option<bool>,
+    },
     Toggle(bool),
     /// Fraction from zero to one.
     Progress(f64),
     ScrollBar(f64),
     Image,
+}
+/// What happens to a line that is wider than its control.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Overflow {
+    /// Keep the size and end in an ellipsis.
+    #[default]
+    Elide,
+    /// Set the text smaller, down to `minimum` logical pixels, and only then
+    /// end in an ellipsis. For short values such as a calculator result.
+    Fit { minimum: f32 },
+}
+impl Overflow {
+    /// Smallest size that [`Ui::set_font`] shrinks to.
+    pub const READABLE: f32 = 9.;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cursor {
@@ -112,62 +145,96 @@ pub enum Cursor {
 }
 
 impl Ui {
-    /// Replace the drawn content. Returns false when nothing changed.
+    /// Replace the drawn content. Returns false when nothing changed. Pieces
+    /// of a panel lie between its background and its children.
     pub fn set_pieces(&mut self, id: Id, pieces: Vec<Piece>) -> bool {
-        let Some(c) = self.controls.get_mut(&id) else {
+        let Some(c) = self.control_mut(id) else {
             return false;
         };
         if c.pieces == pieces {
             return false;
         }
         c.pieces = pieces;
+        if c.cells.is_some() {
+            // The cells of a table row are read from its pieces.
+            self.changed(id);
+        }
         self.mark(id);
         true
     }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
-        if let Some(c) = self.controls.get_mut(&id)
+        if let Some(c) = self.control_mut(id)
             && c.kind != Some(kind)
         {
             c.kind = Some(kind);
+            self.changed(id);
+        }
+    }
+    /// Text size, placement and whether long text ends in an ellipsis. Pass
+    /// false to shrink it first, but never below [`Overflow::READABLE`].
+    pub fn set_font(&mut self, id: Id, size: f32, align: Align, elide: bool) {
+        let overflow = if elide {
+            Overflow::Elide
+        } else {
+            let minimum = Overflow::READABLE;
+            Overflow::Fit { minimum }
+        };
+        if let Some(c) = self.control_mut(id)
+            && (c.size, c.align, c.overflow) != (size, align, overflow)
+        {
+            (c.size, c.align, c.overflow) = (size, align, overflow);
             self.mark(id);
         }
     }
-    /// Text size, placement and whether long text ends in an ellipsis instead
-    /// of being set smaller.
-    pub fn set_font(&mut self, id: Id, size: f32, align: Align, elide: bool) {
-        if let Some(c) = self.controls.get_mut(&id)
-            && (c.size, c.align, c.elide) != (size, align, elide)
+    /// Choose how a label or button treats text that is too wide.
+    pub fn set_overflow(&mut self, id: Id, overflow: Overflow) {
+        if let Some(c) = self.control_mut(id)
+            && c.overflow != overflow
         {
-            (c.size, c.align, c.elide) = (size, align, elide);
+            c.overflow = overflow;
             self.mark(id);
         }
     }
     /// Leave a control out of Tab navigation, for example list rows that are
     /// reached with arrow keys. Pointer and accessibility focus still work.
     pub fn set_tab_stop(&mut self, id: Id, stop: bool) {
-        if let Some(c) = self.controls.get_mut(&id) {
-            c.tab_stop = stop
+        if let Some(slot) = self.slot(id) {
+            self.controls.node_mut(slot).tab_stop = stop
         }
     }
     /// A group with a background that keeps pointer input from reaching
     /// controls behind it.
     pub fn panel(&mut self, bounds: Rect, paint: Paint, radius: f32) -> Id {
         let id = self.group(bounds);
-        self.controls.get_mut(&id).unwrap().panel = Some((paint, radius));
+        if let Some(slot) = self.slot(id) {
+            self.controls.content_mut(slot).panel = Some((paint, radius));
+            self.controls.node_mut(slot).panel = true;
+        }
         self.mark(id);
         id
     }
     /// Restrict all input to one group until it is removed or cleared.
     pub fn set_modal(&mut self, group: Option<Id>) -> bool {
-        if group.is_some_and(|g| !self.controls.get(&g).is_some_and(|c| c.group)) {
+        if group.is_some_and(|g| !self.is_group(g)) {
             return false;
         }
+        if self.modal != group {
+            // Every control outside the group gains or loses its actions.
+            self.semantics.restart();
+        }
         self.modal = group;
-        self.hover = None;
-        self.pressed = None;
+        // Both change how a control looks, so its old pixels are stale.
+        for id in [self.hover.take(), self.pressed.take()]
+            .into_iter()
+            .flatten()
+        {
+            self.mark(id);
+        }
         if let Some(old) = self.focus
             && !self.interactive(old)
         {
+            // Also drop a composition, which would reappear on refocus.
+            self.edit(Edit::Cancel, false);
             self.mark(old);
             self.focus = None;
         }
@@ -176,9 +243,27 @@ impl Ui {
     pub fn modal(&self) -> Option<Id> {
         self.modal
     }
-    pub(super) fn reachable(&self, id: Id) -> bool {
+    /// Number of items in a list or menu, which may exist only in part.
+    pub(super) fn set_size_of_set(&mut self, group: Id, size: usize) {
+        let Some(slot) = self.slot(group) else { return };
+        let c = self.controls.content_mut(slot);
+        if c.set_size.replace(size) != Some(size) {
+            self.touch(slot, Stale::Own);
+        }
+    }
+    pub(super) fn set_position_in_set(&mut self, id: Id, position: usize) {
+        let Some(slot) = self.slot(id) else { return };
+        let c = self.controls.content_mut(slot);
+        if c.set_position.replace(position) != Some(position) {
+            self.touch(slot, Stale::Own);
+        }
+    }
+    pub(super) fn is_group(&self, id: Id) -> bool {
+        self.slot(id).is_some_and(|s| self.controls.node(s).group)
+    }
+    pub(super) fn reachable(&self, slot: Slot) -> bool {
         self.modal
-            .is_none_or(|m| self.path(id).any(|ancestor| ancestor == m))
+            .is_none_or(|m| self.controls.path(slot).any(|s| self.id(s) == m))
     }
     /// Last pointer position in logical window coordinates.
     pub fn pointer(&self) -> Option<(f32, f32)> {
@@ -189,10 +274,10 @@ impl Ui {
         self.pressed
     }
     pub fn bounds(&self, id: Id) -> Option<Rect> {
-        self.controls.get(&id).map(|c| c.rect)
+        self.slot(id).map(|s| self.controls.node(s).rect)
     }
     pub fn cursor(&self) -> Cursor {
-        let Some(c) = self.hover.map(|id| &self.controls[&id]) else {
+        let Some(c) = self.hover.map(|id| self.control(id)) else {
             return Cursor::Default;
         };
         if c.editor.is_some() {
@@ -214,16 +299,17 @@ impl Ui {
 
     pub(super) fn draw_pieces(
         &self,
-        key: Id,
+        item: &Painted,
+        theme: &Theme,
         text: &mut Text,
         scene: &mut Scene,
         scale: f32,
-        clip: Rect,
     ) {
-        let c = &self.controls[&key];
-        let theme = self.theme_for(key).unwrap();
-        let dim = if self.enabled(key) { 255 } else { 100 };
-        let place = |r: Rect| Rect::new(c.rect.x + r.x, c.rect.y + r.y, r.w, r.h).scale(scale);
+        let c = self.controls.content(item.slot);
+        let bounds = self.controls.node(item.slot).rect;
+        let clip = item.clip;
+        let dim = if item.enabled { 255 } else { 100 };
+        let place = |r: Rect| Rect::new(bounds.x + r.x, bounds.y + r.y, r.w, r.h).scale(scale);
         let fade = |mut color: [u8; 4]| {
             color[3] = (u32::from(color[3]) * dim / 255) as u8;
             color
@@ -235,7 +321,7 @@ impl Ui {
                     radius,
                     paint,
                 } => {
-                    let color = fade(paint.resolve(&theme));
+                    let color = fade(paint.resolve(theme));
                     scene.fill_clipped(place(*rect), radius * scale, color, clip)
                 }
                 Piece::Text {
@@ -259,7 +345,7 @@ impl Ui {
                             scene.fill_clipped(mark, 2. * scale, tint, clip);
                         }
                     }
-                    let color = fade(paint.resolve(&theme));
+                    let color = fade(paint.resolve(theme));
                     let Some(image) = text.elided_label(line, size, color, r.w) else {
                         continue;
                     };
@@ -288,6 +374,7 @@ impl Align {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accesskit::Role;
 
     #[test]
     fn pieces_follow_theme_clip_and_damage() {
@@ -346,6 +433,40 @@ mod tests {
         u.input(Input::Move(30., 30.));
         assert_eq!(u.input(Input::Secondary).secondary, Some(behind));
         assert_eq!(u.pressed(), None);
+    }
+
+    #[test]
+    fn long_labels_stay_readable() {
+        let mut u = Ui::default();
+        let v = Viewport::new(80, 30, 1.).unwrap();
+        let id = u.label("A fairly ordinary sentence", 14., Align::Start);
+        u.set_bounds(id, Rect::new(0., 0., 80., 30.));
+        let mut text = Text::default();
+        let mut drawn = |u: &Ui| {
+            let mut pixels = vec![0; 80 * 30];
+            u.scene(v, &mut text)
+                .paint(&mut pixels, v.bounds())
+                .unwrap();
+            pixels
+        };
+        let elided = drawn(&u);
+        u.set_overflow(id, Overflow::Fit { minimum: 14. });
+        assert!(drawn(&u) == elided, "no room to shrink");
+        u.set_overflow(id, Overflow::Fit { minimum: 1. });
+        assert!(u.take_damage(v).is_some());
+        let tiny = drawn(&u);
+        assert!(tiny != elided);
+        // The former behavior shrank without a limit.
+        u.set_font(id, 14., Align::Start, false);
+        let limited = drawn(&u);
+        assert!(limited != tiny && limited != elided);
+        u.set_font(id, 14., Align::Start, true);
+        assert!(drawn(&u) == elided);
+        // Text that fits looks the same either way.
+        u.set_text(id, "Short");
+        let short = drawn(&u);
+        u.set_overflow(id, Overflow::Fit { minimum: 9. });
+        assert!(drawn(&u) == short);
     }
 
     #[test]

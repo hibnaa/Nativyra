@@ -26,30 +26,31 @@ impl Ui {
         self.signals.get(&signal).map(|s| s.value.as_str())
     }
     pub fn bind_text(&mut self, id: Id, signal: TextSignal) -> bool {
-        if !self.controls.get(&id).is_some_and(|c| !c.group) || !self.signals.contains_key(&signal)
-        {
+        if self.slot(id).is_none() || self.is_group(id) || !self.signals.contains_key(&signal) {
             return false;
         }
-        if self.controls[&id].editor.is_some() && !super::edit::valid(&self.signals[&signal].value)
-        {
+        let value = &self.signals[&signal].value;
+        let editor = self.control(id).editor.as_ref();
+        if editor.is_some_and(|e| !super::edit::valid(value, e.limit)) {
             return false;
         }
         self.unbind_text(id);
         let state = self.signals.get_mut(&signal).unwrap();
         state.subscribers.insert(id);
-        let control = self.controls.get_mut(&id).unwrap();
+        let slot = self.controls.slot(id).unwrap();
+        let control = self.controls.content_mut(slot);
         control.signal = Some(signal);
         if state.value != control.text {
             control.text.clone_from(&state.value);
-            if control.editor.is_some() {
-                control.editor = Some(super::edit::Editor::end(control.text.len()));
+            if let Some(editor) = &mut control.editor {
+                editor.reset(control.text.len());
             }
-            self.mark(id);
+            self.changed(id);
         }
         true
     }
     pub fn unbind_text(&mut self, id: Id) -> bool {
-        let Some(key) = self.controls.get_mut(&id).and_then(|c| c.signal.take()) else {
+        let Some(key) = self.control_mut(id).and_then(|c| c.signal.take()) else {
             return false;
         };
         self.signals.get_mut(&key).unwrap().subscribers.remove(&id)
@@ -60,12 +61,13 @@ impl Ui {
             return false;
         };
         for id in state.subscribers {
-            self.controls.get_mut(&id).unwrap().signal = None;
+            self.control_mut(id).unwrap().signal = None;
         }
         true
     }
     /// Validate all keys before writing. Last write wins per key. Returns
-    /// None for a foreign or disposed key and Some(false) for a no-op.
+    /// None for a foreign or disposed key or a value that a bound text field
+    /// cannot hold, see [`Ui::set_text`], and Some(false) for a no-op.
     pub fn publish<'a>(
         &mut self,
         writes: impl IntoIterator<Item = (TextSignal, &'a str)>,
@@ -73,11 +75,10 @@ impl Ui {
         let batch: HashMap<_, _> = writes.into_iter().collect();
         if batch.iter().any(|(key, value)| {
             self.signals.get(key).is_none_or(|state| {
-                !super::edit::valid(value)
-                    && state
-                        .subscribers
-                        .iter()
-                        .any(|id| self.controls[id].editor.is_some())
+                state.subscribers.iter().any(|&id| {
+                    let editor = self.control(id).editor.as_ref();
+                    editor.is_some_and(|e| !super::edit::valid(value, e.limit))
+                })
             })
         }) {
             return None;
@@ -90,14 +91,17 @@ impl Ui {
             }
             changed = true;
             value.clone_into(&mut state.value);
-            for &id in &state.subscribers {
-                let control = self.controls.get_mut(&id).unwrap();
+            let subscribers = std::mem::take(&mut state.subscribers);
+            for &id in &subscribers {
+                let slot = self.controls.slot(id).unwrap();
+                let control = self.controls.content_mut(slot);
                 value.clone_into(&mut control.text);
-                if control.editor.is_some() {
-                    control.editor = Some(super::edit::Editor::end(value.len()));
+                if let Some(editor) = &mut control.editor {
+                    editor.reset(value.len());
                 }
-                Self::include(&mut self.damage, control.rect);
+                self.changed(id);
             }
+            self.signals.get_mut(&key).unwrap().subscribers = subscribers;
         }
         Some(changed)
     }

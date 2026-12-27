@@ -13,11 +13,23 @@ pub struct Tokens {
     pub radius: Option<f32>,
 }
 
+impl Tokens {
+    pub(super) fn over(&self, base: &Theme) -> Theme {
+        Theme {
+            background: base.background,
+            foreground: self.foreground.unwrap_or(base.foreground),
+            surface: self.surface.unwrap_or(base.surface),
+            secondary: self.secondary.unwrap_or(base.secondary),
+            accent: self.accent.unwrap_or(base.accent),
+            on_accent: self.on_accent.unwrap_or(base.on_accent),
+            focus: self.focus.unwrap_or(base.focus),
+            radius: self.radius.unwrap_or(base.radius),
+        }
+    }
+}
 impl Ui {
     pub fn set_tokens(&mut self, id: Id, tokens: Tokens) -> bool {
-        if tokens.radius.is_some_and(|v| !v.is_finite() || v < 0.)
-            || !self.controls.contains_key(&id)
-        {
+        if tokens.radius.is_some_and(|v| !v.is_finite() || v < 0.) || self.slot(id).is_none() {
             return false;
         }
         if self.tokens.get(&id).copied().unwrap_or_default() == tokens {
@@ -33,33 +45,14 @@ impl Ui {
     }
     pub fn theme_for(&self, id: Id) -> Option<Theme> {
         self.resolve(id.raw())?;
-        let base = self.theme;
-        if self.tokens.is_empty() {
-            return Some(base);
+        let mut theme = self.theme;
+        if !self.tokens.is_empty() {
+            let path: Vec<Id> = self.path(id).collect();
+            for tokens in path.iter().rev().filter_map(|id| self.tokens.get(id)) {
+                theme = tokens.over(&theme);
+            }
         }
-        let mut values = Tokens::default();
-        for tokens in self
-            .path(id)
-            .filter_map(|ancestor| self.tokens.get(&ancestor))
-        {
-            values.foreground = values.foreground.or(tokens.foreground);
-            values.surface = values.surface.or(tokens.surface);
-            values.secondary = values.secondary.or(tokens.secondary);
-            values.accent = values.accent.or(tokens.accent);
-            values.on_accent = values.on_accent.or(tokens.on_accent);
-            values.focus = values.focus.or(tokens.focus);
-            values.radius = values.radius.or(tokens.radius);
-        }
-        Some(Theme {
-            background: base.background,
-            foreground: values.foreground.unwrap_or(base.foreground),
-            surface: values.surface.unwrap_or(base.surface),
-            secondary: values.secondary.unwrap_or(base.secondary),
-            accent: values.accent.unwrap_or(base.accent),
-            on_accent: values.on_accent.unwrap_or(base.on_accent),
-            focus: values.focus.unwrap_or(base.focus),
-            radius: values.radius.unwrap_or(base.radius),
-        })
+        Some(theme)
     }
 }
 
