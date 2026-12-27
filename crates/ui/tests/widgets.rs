@@ -733,6 +733,59 @@ fn forms_put_captions_first() {
     assert_eq!(a.ui.focused(), Some(option));
 }
 
+/// Pages keep their distance to the window, and only once.
+#[test]
+fn pages_have_padding() {
+    let mut a = App::new();
+    let deep = a.build(|b| {
+        b.column(|b| b.column(|b| b.label("Deep").layout(|l| l.align_self = None).id()))
+    });
+    let r = a.ui.bounds(deep).unwrap();
+    assert_eq!((r.x, r.y, r.w), (16., 16., 400. - 32.));
+    let bare = a.ui.group(Rect::default());
+    a.ui.set_parent(bare, Some(a.page));
+    a.ui.build(bare, |_| {});
+    assert_eq!(a.ui.layout_of(bare).unwrap().padding, Edges::default());
+}
+
+/// The ring of the focus must not touch the text.
+#[test]
+fn focus_ring_leaves_the_text_alone() {
+    let mut a = App::new();
+    let (ids, group) = a.build(|b| {
+        let ids = vec![
+            b.checkbox("Check mm", true).id(),
+            b.switch("Switch mm", true).id(),
+            b.link("Link mm").id(),
+        ];
+        let group = b.radio_group("R", ["One mm"], None);
+        let group = group.layout(|l| l.align_self = Some(Place::Start)).id();
+        (ids, group)
+    });
+    let radio = a.ui.children(group).next().unwrap();
+    let mut shot = |ui: &Ui| {
+        let mut pixels = vec![0; 400 * 300];
+        let scene = ui.scene(a.v, &mut a.text);
+        scene.paint(&mut pixels, scene.bounds()).unwrap();
+        pixels
+    };
+    let plain = shot(&a.ui);
+    for id in ids.into_iter().chain([radio]) {
+        while a.ui.focused() != Some(id) {
+            a.ui.input(Input::Tab { reverse: false });
+        }
+        let focused = shot(&a.ui);
+        let r = a.ui.bounds(id).unwrap();
+        let empty = plain[(r.y as usize + 1) * 400 + r.x as usize + r.w as usize / 2];
+        let mut ring = 0;
+        for i in (0..plain.len()).filter(|&i| focused[i] != plain[i]) {
+            assert_eq!(plain[i], empty, "ring over content of {r:?}");
+            ring += 1;
+        }
+        assert!(ring > 100);
+    }
+}
+
 #[test]
 fn links_and_progress() {
     let mut a = App::new();

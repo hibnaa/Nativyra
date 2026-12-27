@@ -135,6 +135,15 @@ pub enum Kind {
     ScrollBar(f64),
     Image,
 }
+impl Kind {
+    /// Items of menus and combo box lists.
+    pub(super) fn in_popup(self) -> bool {
+        matches!(
+            self,
+            Self::MenuItem | Self::MenuCheck(_) | Self::Submenu(_) | Self::ListOption { .. }
+        )
+    }
+}
 /// What happens to a line that is wider than its control.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Overflow {

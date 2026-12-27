@@ -17,9 +17,9 @@ pub struct Added<'a> {
 }
 
 impl Ui {
-    /// Fill a group, which becomes a column unless it has a layout. The
-    /// result of the closure is passed on, usually the Ids that are needed
-    /// later.
+    /// Fill a group. Unless it has a layout already, it becomes a column, and
+    /// a page without a parent also gets padding. The result of the closure is
+    /// passed on, usually the Ids that are needed later.
     ///
     /// ```
     /// use nativyra_ui::*;
@@ -48,7 +48,14 @@ impl Ui {
     /// ```
     pub fn build<R>(&mut self, parent: Id, content: impl FnOnce(&mut Builder) -> R) -> R {
         if self.layout_of(parent).is_none() {
-            self.set_layout(parent, Some(Layout::column(GAP)));
+            // Inside another group, that one keeps the distance to the window.
+            let page = self.path(parent).nth(1).is_none();
+            let padding = Edges::all(if page { MARGIN } else { 0. });
+            let layout = Layout {
+                padding,
+                ..Layout::column(GAP)
+            };
+            self.set_layout(parent, Some(layout));
         }
         content(&mut Builder {
             ui: self,
@@ -58,6 +65,8 @@ impl Ui {
     }
 }
 const GAP: f32 = 8.;
+/// Between a page and the edge of the window.
+const MARGIN: f32 = 16.;
 const SIZE: f32 = 14.;
 
 impl Builder<'_> {

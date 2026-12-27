@@ -1,5 +1,8 @@
 //! Wrapped text with several lines, for editors and long labels.
-use super::{Fit, Key, MIB, Parts, Text, block};
+use super::{
+    Fit, Key, MIB, Parts, Span, Text, block,
+    style::{self, Style, normalize},
+};
 use crate::{Data, Image, Rgba};
 use block::Block;
 use nativyra_core::Rect;
@@ -22,6 +25,7 @@ struct Placed {
 /// Get one from [`Text::paragraph`]. It stays valid when caches are cleared.
 pub struct ParagraphLayout {
     blocks: Vec<Placed>,
+    styles: Box<[Style]>,
     params: (u32, u32),
     /// Identifies the font family it was made with.
     generation: u64,
@@ -188,6 +192,27 @@ impl Text {
     /// again, as long as the previous layout is still in use. The first layout
     /// of a long text takes about as long as shaping all of it.
     pub fn paragraph(&mut self, text: &str, size: f32, width: f32) -> Arc<ParagraphLayout> {
+        self.styled(text, Box::default(), size, width)
+    }
+    /// The same with different styles, see [`Text::rich_label`] for what they
+    /// cost. Changing only colors, underlines and strikethroughs shapes nothing
+    /// again. All lines have the same height.
+    pub fn rich_paragraph(
+        &mut self,
+        text: &str,
+        spans: &[Span],
+        size: f32,
+        width: f32,
+    ) -> Arc<ParagraphLayout> {
+        self.styled(text, normalize(text, spans), size, width)
+    }
+    fn styled(
+        &mut self,
+        text: &str,
+        styles: Box<[Style]>,
+        size: f32,
+        width: f32,
+    ) -> Arc<ParagraphLayout> {
         let size = if size.is_nan() {
             1.
         } else {
@@ -196,12 +221,13 @@ impl Text {
         let width = if width.is_nan() { 16384. } else { width };
         let width = width.clamp(1., 16384.);
         let params = (size.to_bits(), Fit::Wrapped(width.to_bits()), None);
-        if let Some(found) = self.paragraphs.get(&(text, params) as &dyn Parts) {
+        if let Some(found) = self.paragraphs.get(&(text, params, &*styles) as &dyn Parts) {
             return found.clone();
         }
         let lines: Vec<_> = split(text).collect();
         let params = (size.to_bits(), width.to_bits());
-        let (head, tail) = self.unchanged(&lines, params);
+        let fonts = style::fonts(&styles);
+        let (head, tail) = self.unchanged(&lines, &fonts, params);
         let mut out = ParagraphLayout {
             blocks: Vec::with_capacity(lines.len()),
             params,
@@ -210,7 +236,8 @@ impl Text {
             len: text.len(),
             lines: 0,
             width: 0.,
-            bytes: lines.len() * size_of::<Placed>(),
+            bytes: lines.len() * size_of::<Placed>() + size_of_val(&*styles),
+            styles,
         };
         let middle = lines.len() - tail.len();
         for (i, &(start, line)) in lines.iter().enumerate() {
@@ -219,7 +246,8 @@ impl Text {
             } else if i >= middle {
                 tail[i - middle].clone()
             } else {
-                self.wrap(line, size, width)
+                let fonts: Vec<_> = style::cut(&fonts, start..start + line.len(), start).collect();
+                self.wrap(line, size, width, &fonts)
             };
             out.bytes += block.bytes();
             let widest = block.rows.iter().map(|r| r.width).fold(0., f32::max);
@@ -236,9 +264,10 @@ impl Text {
         self.recent.retain(|p| p.strong_count() > 0);
         self.recent.truncate(7);
         self.recent.insert(0, Arc::downgrade(&out));
-        let key = Key(text.into(), (params.0, Fit::Wrapped(params.1), None));
-        self.paragraphs
-            .insert(key, out.clone(), text.len() + out.bytes);
+        let bytes = text.len() + size_of_val(&*out.styles) + out.bytes;
+        let params = (params.0, Fit::Wrapped(params.1), None);
+        let key = Key(text.into(), params, out.styles.clone());
+        self.paragraphs.insert(key, out.clone(), bytes);
         out
     }
     /// Blocks at the start and end that a recent layout already has. Comparing
@@ -247,10 +276,20 @@ impl Text {
     fn unchanged(
         &self,
         lines: &[(usize, &str)],
+        fonts: &[Style],
         params: (u32, u32),
     ) -> (Vec<Arc<Block>>, Vec<Arc<Block>>) {
         let recent = self.recent.iter().filter_map(Weak::upgrade);
-        let same = |(line, p): &(&(usize, &str), &Placed)| *line.1 == *p.block.text;
+        let same = |(line, p): &(&(usize, &str), &Placed)| {
+            let (start, text) = **line;
+            *text == *p.block.text
+                && (fonts.is_empty() && p.block.fonts.is_empty()
+                    || style::cut(fonts, start..start + text.len(), start).eq(p
+                        .block
+                        .fonts
+                        .iter()
+                        .copied()))
+        };
         let mut best = (Vec::new(), Vec::new());
         for old in recent.filter(|p| p.params == params && p.generation == self.generation) {
             let old = &old.blocks;
@@ -265,17 +304,15 @@ impl Text {
         }
         best
     }
-    fn wrap(&mut self, line: &str, size: f32, width: f32) -> Arc<Block> {
+    fn wrap(&mut self, line: &str, size: f32, width: f32, fonts: &[Style]) -> Arc<Block> {
         let params = (size.to_bits(), Fit::Wrapped(width.to_bits()), None);
-        if let Some(found) = self.blocks.get(&(line, params) as &dyn Parts) {
+        if let Some(found) = self.blocks.get(&(line, params, fonts) as &dyn Parts) {
             return found.clone();
         }
-        let attrs = self.attrs();
-        let block = Block::new(&mut self.fonts, line, attrs, size, Some(width));
-        let block = Arc::new(block);
+        let block = Arc::new(self.block(line, size, Some(width), fonts));
         let bytes = line.len() + block.bytes();
         self.blocks
-            .insert(Key(line.into(), params), block.clone(), bytes);
+            .insert(Key(line.into(), params, fonts.into()), block.clone(), bytes);
         block
     }
     /// Images of a range of lines with the positions of their top left corners
@@ -293,13 +330,16 @@ impl Text {
             };
             let block = &p.block;
             let r = &block.rows[row];
-            if block.text[r.start..r.end].trim().is_empty() {
+            let range = p.start + r.start..p.start + r.end;
+            let styles: Box<[_]> = style::cut(&layout.styles, range, p.start).collect();
+            let blank = block.text[r.start..r.end].trim().is_empty();
+            if blank && styles.iter().all(|s| s.flags & style::DECORATION == 0) {
                 continue;
             }
             let (left, width) = block.extent(row);
             // Whole pixels keep glyphs where the caret expects them.
             let (left, width) = (left.floor(), width + left.fract().abs());
-            let mut key = (block.id, row as u32, None);
+            let mut key = (block.id, row as u32, None, styles);
             let mut found = self.rows.get(&key).cloned();
             if let Some(None) = found {
                 key.2 = Some([color[0], color[1], color[2]]);
@@ -309,14 +349,15 @@ impl Text {
                 pixels
             } else {
                 let extent = (left, width.min(16384.));
-                let Some(pixels) = self.rasterize(block, row, layout.size, extent, color) else {
+                let pixels = self.rasterize(block, row, &key.3, layout.size, extent, color);
+                let Some(pixels) = pixels else {
                     continue;
                 };
                 if let (Data::Color(_), None) = (&pixels.data, key.2) {
-                    self.rows.insert(key, None, 0);
+                    self.rows.insert(key.clone(), None, size_of_val(&*key.3));
                     key.2 = Some([color[0], color[1], color[2]]);
                 }
-                let bytes = pixels.bytes();
+                let bytes = pixels.bytes() + size_of_val(&*key.3);
                 self.rows.insert(key, Some(pixels.clone()), bytes);
                 pixels
             };
@@ -489,6 +530,91 @@ mod tests {
             assert_eq!(p.index_at(1e9, 1e9), text.len());
             assert!(p.selection(0..text.len(), end - 20..end).len() >= 20);
             t.paragraph_lines(&p, end - 40..end + 1, rgb(0));
+        }
+    }
+    #[test]
+    fn rich_paragraphs_share_unchanged_lines() {
+        let mut t = Text::default();
+        let text: String = (0..300)
+            .map(|i| format!("let line_{i} = value; // note\n"))
+            .collect();
+        let shared = |a: &ParagraphLayout, b: &ParagraphLayout| {
+            let pairs = a.blocks.iter().zip(&b.blocks);
+            pairs
+                .filter(|(a, b)| Arc::ptr_eq(&a.block, &b.block))
+                .count()
+        };
+        let color = |range, c| Span {
+            color: Some(rgb(c)),
+            ..Span::new(range)
+        };
+        let plain = t.paragraph(&text, 14., 400.);
+        let mut spans: Vec<_> = text
+            .match_indices("let")
+            .map(|(i, m)| color(i..i + m.len(), 0xff))
+            .collect();
+        spans.push(Span {
+            underline: true,
+            ..Span::new(40..90)
+        });
+        // Colors and decorations need no shaping.
+        let colored = t.rich_paragraph(&text, &spans, 14., 400.);
+        assert_eq!(shared(&plain, &colored), 301);
+        assert!(Arc::ptr_eq(
+            &colored,
+            &t.rich_paragraph(&text, &spans, 14., 400.)
+        ));
+        // A bold part affects its line only, and other lines still find the
+        // earlier layout.
+        let bold = |start| Span {
+            bold: true,
+            ..Span::new(start..start + 3)
+        };
+        spans.push(bold(0));
+        let one = t.rich_paragraph(&text, &spans, 14., 400.);
+        assert_eq!(shared(&colored, &one), 300);
+        // An edit before styled lines moves them without shaping.
+        let edited = format!("new\n{text}");
+        let moved: Vec<_> = spans
+            .iter()
+            .map(|s| Span {
+                range: s.range.start + 4..s.range.end + 4,
+                ..s.clone()
+            })
+            .collect();
+        let after = t.rich_paragraph(&edited, &moved, 14., 400.);
+        assert!(Arc::ptr_eq(&after.blocks[1].block, &one.blocks[0].block));
+        // Geometry follows the fonts.
+        assert!(one.caret(3).0 > plain.caret(3).0);
+        assert_eq!(one.index_at(one.caret(8).0, 1.), 8);
+        // Lines that look the same share their image, others do not.
+        let black = rgb(0);
+        let image = |t: &mut Text, p: &ParagraphLayout, line: usize| {
+            t.paragraph_lines(p, line..line + 1, black)[0]
+                .2
+                .pixels
+                .clone()
+        };
+        let (a, b) = (image(&mut t, &colored, 9), image(&mut t, &one, 9));
+        assert!(Arc::ptr_eq(&a, &b) && matches!(a.data, Data::Color(_)));
+        assert!(!Arc::ptr_eq(&a, &image(&mut t, &plain, 9)));
+    }
+    #[test]
+    fn styles_survive_wrapping() {
+        let mut t = Text::default();
+        let text = "Underlined words that wrap to several lines";
+        let spans = [Span {
+            underline: true,
+            ..Span::new(0..text.len())
+        }];
+        let p = t.rich_paragraph(text, &spans, 16., 100.);
+        let lines = t.paragraph_lines(&p, 0..p.line_count(), rgb(0));
+        assert!(lines.len() > 3 && lines.len() == p.line_count());
+        for (_, _, image) in lines {
+            let w = image.size().0 as usize;
+            let pixels = image.rgba();
+            let full = |r: &&[Rgba]| r[..w - 1].iter().all(|p| p[3] == 255);
+            assert_eq!(pixels.chunks(w).filter(full).count(), 1);
         }
     }
 }
