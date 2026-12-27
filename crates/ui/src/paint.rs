@@ -349,6 +349,24 @@ mod tests {
     }
 
     #[test]
+    fn assistive_technology_sets_text() {
+        use accesskit::{Action, ActionData};
+        let mut u = Ui::default();
+        let id = u.text_input("a").unwrap();
+        let value = |s: &str| Some(ActionData::Value(s.into()));
+        assert_eq!(u.access_value(id.node(), value("b")), None, "not visible");
+        u.set_bounds(id, Rect::new(0., 0., 20., 20.));
+        let tree = u.semantics(Viewport::new(20, 20, 1.).unwrap(), "");
+        assert!(tree.nodes[0].1.supports_action(Action::SetValue));
+        assert_eq!(u.access_value(id.node(), value("b\n")), None);
+        assert_eq!(u.access_value(id.node(), None), None);
+        assert_eq!(u.access_value(id.node(), value("b")), Some(id));
+        assert_eq!(u.text(id), Some("b"));
+        u.set_enabled(id, false);
+        assert_eq!(u.access_value(id.node(), value("c")), None);
+    }
+
+    #[test]
     fn kinds_reach_assistive_technology() {
         let mut u = Ui::default();
         let bounds = Rect::new(0., 0., 20., 20.);

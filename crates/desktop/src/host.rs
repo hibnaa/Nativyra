@@ -377,8 +377,13 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                 }
             }
             AccessEvent::ActionRequested(a) => {
-                let response = self.ui.access(a.target_node, a.action);
-                self.dispatch(response);
+                if let Some(id) = self.ui.access_value(a.target_node, a.data) {
+                    self.app.edited(&mut self.ui, id);
+                    self.changed(true);
+                } else {
+                    let response = self.ui.access(a.target_node, a.action);
+                    self.dispatch(response);
+                }
             }
             AccessEvent::AccessibilityDeactivated => {}
         }

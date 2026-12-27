@@ -5,6 +5,8 @@
 - Added theme-aware drawn content inside controls, ellipsis for long text, highlight ranges and flat buttons for tables and charts.
 - Added panels, modal groups, a pop-up menu, a draggable scroll bar and accessible roles for tabs, rows, toggles and progress.
 - Added a virtual table with sortable headers, selection and keyboard steps, text field placeholders and pointer hover events.
+- Fixed text ignoring the opacity of its color, which made disabled labels look enabled.
+- Text fields accept values set by assistive technology.
 - Added key modifiers, secondary clicks, pointer drags, file drops, clipboard requests, system theme notifications, window icons and preferred fonts to the desktop host.
 - **Breaking:** `WindowOptions` gained `font` and `icon`, `Style` gained `Flat`, `Input` gained `Secondary` and `Response` gained `secondary` and `outside`. Use `..Default::default()` when constructing `WindowOptions` or `Response`.
 - Focus rings now appear only after keyboard navigation. Ctrl+C without a selection and Escape without a composition reach the application while a text field has focus.

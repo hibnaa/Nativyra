@@ -9,7 +9,7 @@ mod scroll;
 mod state;
 mod style;
 mod table;
-use accesskit::{Action, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{Action, ActionData, Live, Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
 use nativyra_core::{Rect, Viewport};
@@ -539,6 +539,16 @@ impl Ui {
             _ => Response::default(),
         }
     }
+    /// Apply a text value set by assistive technology. Returns the field when
+    /// its text changed.
+    pub fn access_value(&mut self, target: NodeId, data: Option<ActionData>) -> Option<Id> {
+        let id = self.resolve(target.0)?;
+        let Some(ActionData::Value(text)) = data else {
+            return None;
+        };
+        let field = self.controls[&id].editor.is_some() && self.interactive(id);
+        (field && self.set_text(id, &text)).then_some(id)
+    }
     pub fn semantics(&self, v: Viewport, title: &str) -> TreeUpdate {
         let root = NodeId(0);
         let mut parent = Node::new(Role::Window);
@@ -602,6 +612,7 @@ impl Ui {
                 node.set_value(c.text.as_str());
                 if c.editor.is_some() && self.interactive(key) {
                     node.add_action(Action::Focus);
+                    node.add_action(Action::SetValue);
                 }
                 if let Some(name) = &c.name {
                     node.set_label(name.as_str())

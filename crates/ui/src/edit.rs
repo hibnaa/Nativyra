@@ -29,6 +29,11 @@ fn boundary(s: &str, i: usize) -> usize {
         .find(|&offset| offset >= i)
         .unwrap_or(s.len())
 }
+/// Text area of a field in physical pixels.
+fn interior(r: Rect, scale: f32) -> Rect {
+    let (x, y) = ((8. * scale).min(r.w * 0.1), 4. * scale);
+    Rect::new(r.x + x, r.y + y, r.w - 2. * x, r.h - 2. * y)
+}
 pub(super) fn valid(s: &str) -> bool {
     s.len() <= 512
         && !s
@@ -189,7 +194,7 @@ impl Ui {
         let c = self.controls.get_mut(&id).unwrap();
         let e = c.editor.as_mut().unwrap();
         e.cancel();
-        let r = c.rect.scale(v.scale()).inset(4. * v.scale());
+        let r = interior(c.rect.scale(v.scale()), v.scale());
         let size = (c.size * v.scale()).min(r.h / 1.4);
         let Some(layout) = text.line_geometry(&c.text, size, e.caret, e.selection(), None) else {
             return;
@@ -232,11 +237,11 @@ impl Ui {
         scene.fill_clipped(
             bounds,
             4. * scale,
-            rgb(if focused { t.focus } else { t.secondary }),
+            rgb(if focused { t.accent } else { t.secondary }),
             clip,
         );
         scene.fill_clipped(bounds.inset(scale), 3. * scale, rgb(t.surface), clip);
-        let r = bounds.inset(4. * scale);
+        let r = interior(bounds, scale);
         let Some(clip) = clip.intersect(r) else {
             return;
         };
