@@ -6,7 +6,7 @@ use crate::{
     backend::Presenter,
     caret::{Blink, Caret},
     clipboard::{Clipboard, copy_selection},
-    editing::{Action, Clicks, Limits, press},
+    editing::{Action, Clicks, Limits, plain},
     host::{Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
@@ -451,17 +451,39 @@ impl<'a> View<'a> {
         };
         self.dispatch(response)
     }
+    fn set_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
+        self.modifiers = state;
+        self.ui.set_modifiers(Modifiers {
+            shift: state.shift_key(),
+            command: if cfg!(target_os = "macos") {
+                state.super_key()
+            } else {
+                state.control_key()
+            },
+            alt: state.alt_key(),
+        });
+    }
     /// Returns whether the pressed control follows the pointer.
     fn press(&mut self, shared: &mut Shared) -> bool {
         self.caret.restart();
         let mut response = self.ui.input(Input::Down);
+        let id = if self.ui.dragging_text() {
+            self.ui.editing()
+        } else {
+            self.ui.pressed()
+        };
+        let clicks = match (id, self.pointer) {
+            (Some(id), Some((x, y))) => {
+                let limits = Limits::system(self.touch.active());
+                self.clicks.press(Instant::now(), x, y, id, limits)
+            }
+            _ => 1,
+        };
+        self.ui.set_clicks(clicks);
         // Not for a press elsewhere that leaves the focus in the field.
         if self.ui.dragging_text()
-            && let Some(id) = self.ui.editing()
-            && let (Some(v), Some((x, y))) = (self.frames.viewport(), self.pointer)
+            && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
         {
-            let limits = Limits::system(self.touch.active());
-            let clicks = self.clicks.press(Instant::now(), x, y, id, limits);
             let text = LazyCell::force_mut(&mut shared.text);
             let extend = self.modifiers.shift_key();
             self.ui.click_at(text, v, x, clicks, extend);
@@ -589,10 +611,10 @@ impl<'a> View<'a> {
     pub(crate) fn resume_surface(&mut self) {
         if let Some(n) = &mut self.native {
             n.backend.reset();
-            self.pointer = None;
-            self.modifiers = Default::default();
-            self.ui.input(Input::Cancel);
             n.window.request_redraw();
+            self.pointer = None;
+            self.set_modifiers(Default::default());
+            self.ui.input(Input::Cancel);
             self.resize();
         }
     }
@@ -628,6 +650,7 @@ impl<'a> View<'a> {
         }
         let damage = self.ui.take_damage_rects(v);
         if damage.is_empty() && n.backend.repeat(&n.window)? {
+            self.dispatch(Response::default());
             self.point();
             self.announce(shared);
             return Ok(());
@@ -635,6 +658,8 @@ impl<'a> View<'a> {
         let scene = self.ui.scene(v, text);
         let delay = n.backend.present(&n.window, &scene, damage, now)?;
         self.retry = delay.map(|delay| now + delay);
+        // Texts are measured by the layout.
+        self.dispatch(Response::default());
         self.point();
         self.announce(shared);
         Ok(())
@@ -677,7 +702,7 @@ impl<'a> View<'a> {
         self.native = None;
         self.ui.input(Input::Cancel);
         self.ime_target = None;
-        self.modifiers = Default::default();
+        self.set_modifiers(Default::default());
     }
     /// Selecting goes on in a text area while the pointer rests outside, which
     /// scrolls it, faster with more distance.
@@ -846,7 +871,7 @@ impl<'a> View<'a> {
             }
             WindowEvent::Focused(false) => {
                 self.active = false;
-                self.modifiers = Default::default();
+                self.set_modifiers(Default::default());
                 self.pointer = None;
                 self.touch.reset();
                 self.end_drag();
@@ -940,7 +965,7 @@ impl<'a> View<'a> {
                     Ime::Enabled => false,
                 };
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => self.set_modifiers(m.state()),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
@@ -950,7 +975,7 @@ impl<'a> View<'a> {
                     return Ok(());
                 }
                 // Holding a key that opened a dialog must not answer it.
-                if let Some(key) = press(&event.logical_key, self.modifiers)
+                if let Some(key) = plain(&event.logical_key, self.modifiers)
                     && !(event.repeat && matches!(key, Press::Enter | Press::Escape))
                     && let Some(response) = self.ui.key(key)
                 {
@@ -961,21 +986,14 @@ impl<'a> View<'a> {
                     Key::Named(NamedKey::Tab) => self.input(Input::Tab {
                         reverse: self.modifiers.shift_key(),
                     }),
-                    Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
+                    Key::Named(NamedKey::Space) if self.ui.activates() => {
+                        if !event.repeat {
+                            self.input(Input::Activate)
+                        }
+                    }
                     key => {
-                        if self.app.key(
-                            &mut self.ui,
-                            &key,
-                            Modifiers {
-                                shift: self.modifiers.shift_key(),
-                                command: if cfg!(target_os = "macos") {
-                                    self.modifiers.super_key()
-                                } else {
-                                    self.modifiers.control_key()
-                                },
-                                alt: self.modifiers.alt_key(),
-                            },
-                        ) {
+                        let modifiers = self.ui.modifiers();
+                        if self.app.key(&mut self.ui, &key, modifiers) {
                             self.changed(true);
                         } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
                             self.input(Input::Activate)

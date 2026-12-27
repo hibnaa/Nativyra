@@ -10,11 +10,11 @@ pub use nativyra_platform::{
 };
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Access, Activation, Added, Align, Builder, Check, Column, Cursor, Direction, Edit,
+    Access, Activation, Added, Align, Builder, Cell, Check, Column, Cursor, Direction, Edit,
     Event as ControlEvent, Fit, Gradient, Id, Image, Ink, Input, Kind, Look, Menu, MenuItem,
-    Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, RowContent, Scrollbar,
-    Shadow, Span, Step, Strings, Style, Table, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui,
-    VirtualList,
+    Modifiers, Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, Row,
+    RowContent, RowKeys, Scrollbar, SelectionMode, Shadow, Span, Step, Strings, Style, Table,
+    TableChange, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
@@ -89,8 +89,9 @@ pub trait Application {
     fn shortcut(&mut self, _ui: &mut Ui, _key: &Key) -> bool {
         false
     }
-    /// Keys not used by the focused control, a menu or dialog, with modifiers. The default
-    /// forwards to `shortcut`.
+    /// Keys not used by the focused control, a menu or dialog, with modifiers. This
+    /// includes the space bar unless a button has the focus. The default
+    /// forwards to `shortcut`. Tables take `press(key)`.
     fn key(&mut self, ui: &mut Ui, key: &Key, _modifiers: Modifiers) -> bool {
         self.shortcut(ui, key)
     }
@@ -132,13 +133,6 @@ pub trait Application {
     fn system_theme(&mut self, _ui: &mut Ui, _dark: bool) -> bool {
         false
     }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modifiers {
-    pub shift: bool,
-    /// Command on macOS, Control elsewhere.
-    pub command: bool,
-    pub alt: bool,
 }
 
 /// What draws a window. Both give the same picture.
@@ -202,6 +196,7 @@ mod backend;
 mod caret;
 mod clipboard;
 mod editing;
+pub use editing::press;
 mod event;
 pub use event::{ClipboardError, Event};
 mod host;

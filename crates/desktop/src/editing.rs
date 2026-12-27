@@ -141,15 +141,23 @@ impl Action {
 
 /// The meaning of a key for other controls, menus and dialogs. Shortcuts
 /// belong to the application.
-pub(crate) fn press(key: &Key, modifiers: ModifiersState) -> Option<Press> {
+pub(crate) fn plain(key: &Key, modifiers: ModifiersState) -> Option<Press> {
     let (control, alt) = (modifiers.control_key(), modifiers.alt_key());
     // Control and Alt together type characters on many keyboards.
     let typed = matches!(key, Key::Character(_)) && control && alt;
     if (control || alt || modifiers.super_key()) && !typed {
         return None;
     }
+    // The space bar and F2 have no meaning there.
+    press(key).filter(|p| !matches!(p, Press::F2 | Press::Char(' ')))
+}
+/// The key as [`Table::key`](crate::Table::key) and
+/// [`Ui::key`](crate::Ui::key) expect it, whatever modifiers are held.
+pub fn press(key: &Key) -> Option<Press> {
     Some(match key {
         Key::Character(c) => Press::Char(c.chars().next()?),
+        Key::Named(NamedKey::Space) => Press::Char(' '),
+        Key::Named(NamedKey::F2) => Press::F2,
         Key::Named(NamedKey::ArrowUp) => Press::Up,
         Key::Named(NamedKey::ArrowDown) => Press::Down,
         Key::Named(NamedKey::ArrowLeft) => Press::Left,
@@ -232,14 +240,17 @@ mod tests {
         let (control, alt) = (ModifiersState::CONTROL, ModifiersState::ALT);
         let at = Key::Character("@".into());
         let down = Key::Named(NamedKey::ArrowDown);
-        assert_eq!(press(&at, NONE), Some(Press::Char('@')));
-        assert_eq!(press(&at, control | alt), Some(Press::Char('@')));
-        assert_eq!(press(&at, control), None);
-        assert_eq!(press(&down, ModifiersState::SHIFT), Some(Press::Down));
+        assert_eq!(plain(&at, NONE), Some(Press::Char('@')));
+        assert_eq!(plain(&at, control | alt), Some(Press::Char('@')));
+        assert_eq!(plain(&at, control), None);
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(plain(&space, NONE), None, "it activates controls");
+        assert_eq!(press(&space), Some(Press::Char(' ')));
+        assert_eq!(plain(&down, ModifiersState::SHIFT), Some(Press::Down));
         for held in [control, alt, control | alt, ModifiersState::SUPER] {
-            assert_eq!(press(&down, held), None);
+            assert_eq!(plain(&down, held), None);
         }
-        assert_eq!(press(&Key::Named(NamedKey::Tab), NONE), None);
+        assert_eq!(plain(&Key::Named(NamedKey::Tab), NONE), None);
     }
     use crate::{Style, Ui};
 
