@@ -40,10 +40,16 @@ enum NvKind { NV_SET_TEXT, NV_LABEL, NV_BUTTON, NV_GROUP,
                  for its content, a column unless given another layout. */
               NV_DIALOG,
               /* Opens a menu at an existing control, one item per line. */
-              NV_MENU };
+              NV_MENU,
+              /* Text field with several lines and up to 1 MiB, which also
+                 applies to later calls with its id. */
+              NV_TEXT_AREA };
 enum NvEdit { NV_LEFT = 1, NV_RIGHT, NV_HOME, NV_END, NV_BACKSPACE, NV_DELETE,
               NV_SELECT_ALL, NV_CANCEL_PREEDIT, NV_WORD_LEFT, NV_WORD_RIGHT,
-              NV_BACKSPACE_WORD, NV_DELETE_WORD, NV_UNDO, NV_REDO };
+              NV_BACKSPACE_WORD, NV_DELETE_WORD, NV_UNDO, NV_REDO,
+              /* Home and End go to the ends of a line in a text area. */
+              NV_LINE_UP, NV_LINE_DOWN, NV_PAGE_UP, NV_PAGE_DOWN,
+              NV_TEXT_START, NV_TEXT_END };
 /* The last three apply to text fields. The limit is in bytes, 512 for a new
    field and at most 4096. */
 enum NvControlOp { NV_REMOVE = 1, NV_ENABLE, NV_PARENT, NV_MAX_LENGTH,

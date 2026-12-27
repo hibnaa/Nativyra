@@ -2,6 +2,7 @@
 //! They share one placement, one stack that decides who gets input, and one
 //! clock that the host reads.
 use super::*;
+use accesskit::Action;
 use std::time::{Duration, Instant};
 
 /// Groups that get input together, for example a menu and its open submenu.
@@ -221,7 +222,8 @@ impl Ui {
             (None, Some(r)) => r,
             _ => return false,
         };
-        self.open_list(owner, owner_rect, width, items, None)
+        // The width is meant for the normal size of text.
+        self.open_list(owner, owner_rect, width * self.text_scale, items, None)
     }
     /// `selected` makes it the list of a combo box.
     pub(super) fn open_list(
@@ -316,6 +318,23 @@ impl Ui {
         });
         self.set_kind(row, Kind::Submenu(true));
         true
+    }
+    /// Open or close a submenu for assistive technology. None for others.
+    pub(super) fn submenu_action(&mut self, id: Id, action: Action) -> Option<bool> {
+        let Some(Kind::Submenu(open)) = self.control(id).kind else {
+            return None;
+        };
+        let (level, index) = self.item(id)?;
+        Some(match action {
+            Action::Expand => !open && self.open_submenu(level, index, true),
+            Action::Collapse if open => {
+                while self.overlays.popups.len() > level + 1 {
+                    self.close_level();
+                }
+                true
+            }
+            _ => false,
+        })
     }
     /// Handle the activation of an item. False for other controls.
     pub(super) fn choose(&mut self, id: Id, keyboard: bool) -> bool {
@@ -655,6 +674,14 @@ impl Ui {
         let panel = self.panel(Rect::default(), Paint(Ink::Surface, 255), 10.);
         self.set_parent(panel, Some(scrim));
         self.set_kind(panel, Kind::Dialog);
+        let border = Some((1., Paint(Ink::Foreground, 110)));
+        self.set_look(
+            panel,
+            Look {
+                border,
+                ..Default::default()
+            },
+        );
         self.set_name(panel, name);
         let mut layout = Layout {
             align_self: Some(Place::Center),
@@ -677,7 +704,8 @@ impl Ui {
         panel
     }
     /// The button that Enter activates in a dialog when the focus is not on
-    /// another one.
+    /// another one. It also gets the first focus, unless the dialog starts
+    /// with a text field.
     pub fn set_default(&mut self, dialog: Id, button: Id) -> bool {
         let found = self.overlays.dialogs.iter_mut().find(|d| d.panel == dialog);
         found.map(|d| d.default = Some(button)).is_some()
@@ -705,7 +733,11 @@ impl Ui {
             return;
         };
         if std::mem::take(&mut dialog.fresh) && self.focus.is_none() {
-            self.focus = self.next_focus(false);
+            let default = dialog.default;
+            let first = self.next_focus(false);
+            let typing = first.is_some_and(|id| self.control(id).editor.is_some());
+            let default = default.filter(|&id| !typing && self.interactive(id));
+            self.focus = default.or(first);
             if let Some(id) = self.focus {
                 self.mark(id);
             }

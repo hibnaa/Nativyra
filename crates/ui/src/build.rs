@@ -98,7 +98,12 @@ impl Builder<'_> {
         self.ui.set_parent(id, Some(self.parent));
         let display = self.ui.layout_of(self.parent).map(|l| l.display);
         let form = self.form;
+        let tree = matches!(self.ui.state(id), Some(widget::Widget::Tree(_)));
         self.ui.adjust(id, |l| {
+            // What scrolls has no height of its own, or one that is too large.
+            if (tree || l.scroll) && display == Some(Display::Row) && l.align_self.is_none() {
+                l.align_self = Some(Place::Stretch);
+            }
             if form {
                 l.span.0 = 2;
             }
@@ -363,7 +368,10 @@ impl Builder<'_> {
         let id = self.ui.tree_view(24.).expect("a sensible height");
         self.ui.set_items(id, items);
         self.ui.set_name(id, name);
-        self.place(id, false).grow()
+        // Some rows show even where nothing gives it a height.
+        self.place(id, false)
+            .grow()
+            .layout(|l| l.min_height = Some(3. * 24.))
     }
     /// See [`Ui::splitter`].
     ///

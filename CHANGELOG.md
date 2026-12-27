@@ -17,6 +17,7 @@
 - Added menus with submenus, tooltips, dialogs with default buttons, an event queue and a compact form builder.
 - Added borders, gradients, shadows, images, lines and polygons for controls and drawn content.
 - Text fields hold up to 4096 bytes and gained undo, word keys, masked and read-only modes and cleaned pasting. Double and triple clicks select a word or everything.
+- Added a multi-line editor for up to one MiB, a text scale for all controls and character positions for assistive technology.
 - Added rich text with bold, italic, underlined, struck, monospaced and colored parts, and wrapped paragraphs.
 - Menus that are taller than the window scroll.
 - Fixed stale pixels of a control that loses hover or press to a modal group.

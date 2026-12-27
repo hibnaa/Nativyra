@@ -38,7 +38,7 @@ class Ui final {
     uint64_t handle_;
 
     NvResult text(Id id, NvKind kind, std::string_view value) {
-        if (value.size() > 4096) throw Error(NV_INVALID);
+        if (value.size() > 1048576) throw Error(NV_INVALID);
         return checked(nativyra_v1_ui_text(handle_, id.value, kind,
             reinterpret_cast<const uint8_t*>(value.data()), static_cast<uint32_t>(value.size())));
     }
@@ -58,6 +58,10 @@ public:
     [[nodiscard]] Id label(std::string_view value) { return {text({}, NV_LABEL, value).value}; }
     [[nodiscard]] Id text_input(std::string_view value = {}) {
         return {text({}, NV_TEXT_INPUT, value).value};
+    }
+    /// Text field with several lines.
+    [[nodiscard]] Id text_area(std::string_view value = {}) {
+        return {text({}, NV_TEXT_AREA, value).value};
     }
     [[nodiscard]] std::string read(Id id) {
         auto length = checked(nativyra_v1_ui_read(handle_, id.value, nullptr, 0)).value;

@@ -105,7 +105,7 @@ These calls were added to v1 without changing earlier ones. A library that is ol
 
 - **ui_layout** lets the parent arrange a control. Clear an NvLayout, set size to sizeof(NvLayout) and change what differs. NV_FORM is a grid with a column for captions and one for controls. A null pointer returns the control to ui_bounds.
 - **ui_arrange** applies layouts for a physical window size. Call it before input when something changed. ui_paint does the same.
-- **ui_text** also creates links, check boxes, switches, radio groups, tab bars, combo boxes, menus and dialogs. Lists take one item per line. **ui_number** creates sliders, number fields and progress bars. Give controls without a text of their own a name with NV_NAME.
+- **ui_text** also creates links, check boxes, switches, radio groups, tab bars, combo boxes, menus and dialogs. Lists take one item per line. NV_TEXT_AREA creates a field with several lines that holds up to 1 MiB. **ui_number** creates sliders, number fields and progress bars. Give controls without a text of their own a name with NV_NAME.
 - **ui_get** and **ui_set** access the state as a double, see NvProperty. ui_set returns NV_INVALID for a property that the control does not have. NV_SELECTED and NV_PART read as -1 for controls without items or progress.
 - **ui_key** takes keys that no text field used and returns zero in value if the UI had no use for one either. **ui_wheel** scrolls the area at the pointer. **ui_tick** returns the milliseconds until it wants to be called again, which tooltips need.
 - **ui_event** returns changes made by the user, one at a time. A button reports its activation there and in the result of ui_input, so handle only one of both.

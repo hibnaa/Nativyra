@@ -327,8 +327,10 @@ impl Ui {
             && !self.interactive(old)
         {
             // Also drop a composition, which would reappear on refocus.
-            self.edit(Edit::Cancel, false);
-            self.mark(old);
+            if let Some(e) = self.control_mut(old).and_then(|c| c.editor.as_mut()) {
+                e.cancel();
+            }
+            self.changed(old);
             self.focus = None;
         }
     }

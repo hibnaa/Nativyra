@@ -15,6 +15,8 @@ const THREAD: u32 = 5;
 const CAPACITY: u32 = 6;
 /// Part of the v1 contract. Fields hold more after NV_MAX_LENGTH.
 const FIELD_BYTES: usize = 512;
+/// Most that a text area holds.
+const AREA_BYTES: u32 = 1024 * 1024;
 
 #[repr(C)]
 pub struct NvResult {
@@ -145,7 +147,10 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
     len: u32,
 ) -> NvResult {
     with_context(handle, |ctx| {
-        if len > 4096 || (len != 0 && data.is_null()) {
+        // Only text areas take more, which also bounds the slice below.
+        let area = kind == 20 || ctx.ui.resolve(id).is_some_and(|id| ctx.ui.is_text_area(id));
+        let limit = if area { AREA_BYTES } else { 4096 };
+        if len > limit || (len != 0 && data.is_null()) {
             return Err(INVALID);
         }
         let bytes = if len == 0 {
@@ -156,7 +161,7 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
         };
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
         // Pasted text is cleaned instead, see below.
-        if kind != 7 && text.contains(['\r', '\0']) || kind < 7 && text.contains('\n') {
+        if kind != 7 && text.contains(['\r', '\0']) || kind < 7 && !area && text.contains('\n') {
             return Err(INVALID);
         }
         let ui = &mut ctx.ui;
@@ -260,6 +265,12 @@ pub extern "C" fn nativyra_v1_ui_edit(handle: u64, id: u64, op: u32, extend: u32
             12 => Edit::DeleteWord,
             13 => Edit::Undo,
             14 => Edit::Redo,
+            15 => Edit::Up,
+            16 => Edit::Down,
+            17 => Edit::PageUp,
+            18 => Edit::PageDown,
+            19 => Edit::TextStart,
+            20 => Edit::TextEnd,
             _ => return Err(INVALID),
         };
         Ok((ctx.ui.edit(edit, extend != 0), id))

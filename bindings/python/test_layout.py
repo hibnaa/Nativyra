@@ -151,6 +151,24 @@ class UiTest(unittest.TestCase):
                 ui.close_dialog(dialog)
             self.assertEqual(ui.input(Event.CLICK, owner).activated, owner)
 
+    def test_text_area(self):
+        with Ui(library) as ui:
+            notes = ui.text_area("First\nSecond")
+            ui.bounds(notes, Rect(0, 0, 200, 100))
+            ui.arrange(300, 200)
+            ui.input(Event.FOCUS, notes)
+            ui.edit(notes, Edit.TEXT_START)
+            ui.edit(notes, Edit.DOWN)
+            ui.edit(notes, Edit.END)
+            ui.insert(notes, "!\n")
+            self.assertEqual(ui.read(notes), "First\nSecond!\n")
+            ui.set_text(notes, "x" * 9000)
+            self.assertEqual(len(ui.read(notes)), 9000)
+            with self.assertRaises(ValueError):
+                ui.set_text(notes, "x" * (1 << 20) + "x")
+            with self.assertRaises(ValueError):
+                ui.label("x" * 5000)
+
     def test_scroll(self):
         with Ui(library) as ui:
             area = ui.group()

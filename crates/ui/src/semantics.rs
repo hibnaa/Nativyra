@@ -299,6 +299,13 @@ impl Ui {
                 node.set_role(Role::MenuItem);
                 node.set_has_popup(accesskit::HasPopup::Menu);
                 node.set_expanded(open);
+                if interactive {
+                    node.add_action(if open {
+                        Action::Collapse
+                    } else {
+                        Action::Expand
+                    });
+                }
             }
             Some(Kind::ListBox) => node.set_role(Role::ListBox),
             Some(Kind::ListOption { selected }) => {

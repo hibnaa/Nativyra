@@ -564,8 +564,11 @@ impl Ui {
         self.mark(id);
         true
     }
+    /// The text field that gets typed text. None while a menu or list is open,
+    /// which takes all keys.
     pub fn editing(&self) -> Option<Id> {
-        self.focus.filter(|&id| self.control(id).editor.is_some())
+        let focus = self.focus.filter(|_| self.overlays.popups.is_empty());
+        focus.filter(|&id| self.control(id).editor.is_some())
     }
     fn active(&self) -> Option<(&str, &Editor)> {
         let c = self.control(self.editing()?);
@@ -875,6 +878,7 @@ impl Ui {
         }
         let r = self.text_area_room(slot, v.scale());
         let mirrored = self.mirrored();
+        let font = self.font(self.controls.content(slot));
         let c = self.controls.content_mut(slot);
         let Some(e) = c.editor.as_mut() else { return };
         e.cancel();
@@ -882,7 +886,7 @@ impl Ui {
         let hit = if lines {
             self.click_area(slot, text, v.scale(), x)
         } else {
-            let size = (c.size * v.scale()).min(r.h / 1.4);
+            let size = (font * v.scale()).min(r.h / 1.4);
             let (line, caret, _) = e.display(&c.text);
             let laid = Line::new(text, &line, size);
             let scroll = laid.scroll(text, caret, r.w, mirrored);
@@ -1021,7 +1025,7 @@ impl Ui {
         let Some(clip) = clip.intersect(r) else {
             return;
         };
-        let size = (c.size * scale).min(r.h / 1.4);
+        let size = (self.font(c) * scale).min(r.h / 1.4);
         let (line, caret, selection) = editor.display(&c.text);
         let laid = Line::new(text, &line, size);
         // Without the focus a long value shows its start.

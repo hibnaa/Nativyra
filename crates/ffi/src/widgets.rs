@@ -13,8 +13,8 @@ use std::time::Instant;
 
 /// Kinds of `nativyra_v1_ui_text` from 8 on. Lists have one item per line.
 pub(super) fn text(ui: &mut Ui, kind: u32, id: u64, text: &str) -> Outcome {
-    let list = matches!(kind, 14..=17 | 19);
-    if !list && text.contains('\n') {
+    let lines = matches!(kind, 14..=17 | 19 | 20);
+    if !lines && text.contains('\n') {
         return Err(INVALID);
     }
     let items = || text.split('\n').filter(|_| !text.is_empty());
@@ -52,6 +52,7 @@ pub(super) fn text(ui: &mut Ui, kind: u32, id: u64, text: &str) -> Outcome {
         (14, 0) => ui.radio_group(items(), None),
         (15, 0) => ui.tab_bar(items(), 0),
         (16, 0) => ui.combo_box(items(), None),
+        (20, 0) => ui.text_area(text).ok_or(INVALID)?,
         (18, 0) => ui.open_dialog(text, Layout::column(8.)),
         _ => return Err(INVALID),
     };
