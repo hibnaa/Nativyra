@@ -43,9 +43,11 @@ pub use semantics::Access;
 pub use state::TextSignal;
 pub use strings::Strings;
 pub use style::Tokens;
-pub use table::{Column, RowContent, Step, Table, TableEvent};
+pub use table::{
+    Cell, Column, Row, RowContent, RowKeys, SelectionMode, Step, Table, TableChange, TableEvent,
+};
 use tree::{IdMap, Key, Node as Entry, ROOT, Slot, Stale, Tree};
-pub use widget::Press;
+pub use widget::{Modifiers, Press};
 
 use std::{
     collections::HashMap,
@@ -196,6 +198,10 @@ pub struct Ui {
     keyboard: bool,
     modal: overlay::Modal,
     pointer: Option<(f32, f32)>,
+    modifiers: Modifiers,
+    clicks: u32,
+    /// Texts to measure with the next layout.
+    measures: Vec<(Id, Vec<(String, f32)>)>,
     copied: Option<String>,
     semantics: semantics::Pending,
     arrange: arrange::Arrange,
@@ -231,6 +237,9 @@ impl Default for Ui {
             strings: Strings::default(),
             text_scale: 1.,
             pointer: None,
+            modifiers: Modifiers::default(),
+            clicks: 1,
+            measures: Vec::new(),
             copied: None,
             semantics: semantics::Pending::default(),
             arrange: arrange::Arrange::default(),
@@ -280,6 +289,7 @@ impl Inherited {
     }
 }
 /// One visible control, ready to paint.
+#[derive(Clone, Copy)]
 struct Painted {
     key: Key,
     slot: Slot,
@@ -657,6 +667,49 @@ impl Ui {
     pub fn hovered(&self) -> Option<Id> {
         self.hover
     }
+    /// Keys held down, for example during a click.
+    pub fn modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+    /// For hosts: call when a modifier key changes.
+    pub fn set_modifiers(&mut self, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+    }
+    /// How often the pointer was pressed in quick succession on the same
+    /// control, 2 for a double click.
+    pub fn clicks(&self) -> u32 {
+        self.clicks
+    }
+    /// For hosts: call before [`Input::Down`]. Without it every click is
+    /// a single one.
+    pub fn set_clicks(&mut self, clicks: u32) {
+        self.clicks = clicks.max(1);
+    }
+    /// Whether Space means anything to the control with the focus. Hosts pass
+    /// it to the application otherwise.
+    pub fn activates(&self) -> bool {
+        self.focus
+            .is_some_and(|id| self.control(id).button.is_some())
+    }
+    /// Ask for the width of the widest of some texts with their sizes in
+    /// logical pixels. The answer is an [`Event::Measured`] for `id` after the
+    /// next layout, because only that knows the fonts.
+    pub fn measure_texts(&mut self, id: Id, texts: Vec<(String, f32)>) {
+        self.measures.retain(|m| m.0 != id);
+        self.measures.push((id, texts));
+    }
+    fn answer_measures(&mut self, text: &mut Text, v: Viewport) {
+        let scale = v.scale();
+        for (id, texts) in std::mem::take(&mut self.measures) {
+            let mut width = |(line, size): &(String, f32)| {
+                let whole = [(0, line.len() as u32)];
+                let spans = text.spans(line, size * scale, &whole);
+                spans.iter().map(|s| s.1).sum::<f32>() / scale
+            };
+            let width = texts.iter().map(&mut width).fold(0., f32::max);
+            self.events.push(Event::Measured { id, width });
+        }
+    }
     pub fn input(&mut self, input: Input) -> Response {
         let moved = matches!(input, Input::Move(..) | Input::Down);
         let chosen = matches!(input, Input::Tab { .. } | Input::Focus(_) | Input::Click(_));
@@ -717,13 +770,17 @@ impl Ui {
                 self.keyboard = true;
                 self.focus = self.next_focus(reverse);
             }
-            Input::Activate => activated = self.focus,
+            Input::Activate => {
+                self.clicks = 1;
+                activated = self.focus
+            }
             Input::Focus(id) => {
                 if self.interactive(id) {
                     self.focus = Some(id)
                 }
             }
             Input::Click(id) => {
+                self.clicks = 1;
                 if self.interactive(id) {
                     self.focus = Some(id);
                     activated = Some(id)
@@ -735,6 +792,7 @@ impl Ui {
             && let Some(editor) = self.control_mut(id).and_then(|c| c.editor.as_mut())
         {
             editor.cancel();
+            self.events.push(Event::Left(id));
         }
         for (old, new) in [
             (before.0, self.focus),
@@ -840,7 +898,7 @@ impl Ui {
                     theme = themes.len() as u32;
                     themes.push(resolved);
                 }
-                if !node.group || node.panel {
+                if !node.group || node.panel || node.target {
                     sorted &= painted.last().is_none_or(|last| last.key < node.key);
                     painted.push(Painted {
                         key: node.key,
@@ -983,7 +1041,7 @@ impl Ui {
                 self.draw_gradient(&item, t, &mut scene, r, radius);
             }
             self.draw_border(&item, t, &mut scene, s);
-            if !c.pieces.is_empty() {
+            if !c.pieces.is_empty() || c.cells.as_ref().is_some_and(|c| c.drawn()) {
                 self.draw_pieces(&item, t, text, &mut scene, s);
                 continue;
             }

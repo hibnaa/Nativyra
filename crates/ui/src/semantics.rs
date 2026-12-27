@@ -22,11 +22,36 @@ impl Id {
     }
 }
 
-/// Columns of a table row for assistive technology.
+/// Text area of a column that exists in the rows, relative to them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Area {
+    pub column: usize,
+    pub rect: Rect,
+}
+/// Columns of a table row, for assistive technology and drawing.
 pub(super) struct Cells {
-    /// Text areas relative to the row.
-    areas: Arc<[Rect]>,
+    areas: Arc<[Area]>,
+    /// In the order of `areas`.
     texts: Vec<String>,
+    /// Where pieces up to an index are cut off.
+    pub clips: Vec<(u32, Rect)>,
+    pub marks: Marks,
+}
+/// What a table draws on top of the content of a row.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Marks {
+    /// State of the check box at the start.
+    pub check: Option<bool>,
+    /// The current row or cell, shown while the table has the focus.
+    pub frame: Option<Rect>,
+    /// Line behind columns that stay while others scroll below them.
+    pub edge: Option<f32>,
+}
+impl Cells {
+    /// The table draws this row even without any pieces.
+    pub fn drawn(&self) -> bool {
+        !self.clips.is_empty() || self.marks != Marks::default()
+    }
 }
 
 /// Outcome of a request from assistive technology.
@@ -87,7 +112,7 @@ impl Cells {
         if let Some(text) = self.texts.get(column).filter(|t| !t.is_empty()) {
             return text.clone();
         }
-        let area = self.areas[column];
+        let area = self.areas[column].rect;
         let mut all = String::new();
         for piece in pieces {
             if let Piece::Text { rect, text, .. } = piece
@@ -453,16 +478,16 @@ impl Ui {
             for (i, area) in cells.areas.iter().enumerate() {
                 let mut cell = Node::new(Role::Cell);
                 cell.set_label(cells.text(i, &c.pieces));
-                cell.set_column_index(i);
+                cell.set_column_index(area.column);
                 if let Some(row) = c.set_position {
                     cell.set_row_index(row);
                 }
-                let r = self.inside(entry.rect, *area);
+                let r = self.inside(entry.rect, area.rect);
                 match clip.and_then(|clip| r.intersect(clip)) {
                     None => cell.set_hidden(),
                     Some(r) => cell.set_bounds(physical(r.scale(scale))),
                 }
-                let id = entry.id.part(i);
+                let id = entry.id.part(area.column);
                 node.push_child(id);
                 parts.push((id, cell));
             }
@@ -545,16 +570,80 @@ impl Ui {
         }
     }
     /// Columns of a table row. Empty texts are taken from the row's pieces.
-    pub(super) fn set_cells(&mut self, id: Id, areas: &Arc<[Rect]>, texts: Vec<String>) {
+    pub(super) fn set_cells(
+        &mut self,
+        id: Id,
+        areas: &Arc<[Area]>,
+        texts: Vec<String>,
+        clips: Vec<(u32, Rect)>,
+    ) {
         let Some(slot) = self.slot(id) else { return };
         let c = self.controls.content_mut(slot);
-        if c.cells
-            .as_ref()
-            .is_none_or(|old| old.areas != *areas || old.texts != texts)
-        {
-            let areas = areas.clone();
-            c.cells = Some(Box::new(Cells { areas, texts }));
+        let Some(old) = &mut c.cells else {
+            let (areas, marks) = (areas.clone(), Marks::default());
+            c.cells = Some(Box::new(Cells {
+                areas,
+                texts,
+                clips,
+                marks,
+            }));
             self.touch(slot, Stale::Own);
+            return;
+        };
+        let cut = std::mem::replace(&mut old.clips, clips) != old.clips;
+        let same = Arc::ptr_eq(&old.areas, areas) || old.areas == *areas;
+        if !same || old.texts != texts {
+            (old.areas, old.texts) = (areas.clone(), texts);
+            self.touch(slot, Stale::Own);
+        }
+        if cut {
+            self.mark(id);
+        }
+    }
+    /// Name a row after its cells.
+    pub(super) fn name_row(&mut self, id: Id) {
+        let Some(slot) = self.slot(id) else { return };
+        let c = self.controls.content(slot);
+        let Some(cells) = &c.cells else { return };
+        let mut name = String::new();
+        for i in 0..cells.areas.len() {
+            let text = cells.text(i, &c.pieces);
+            if !text.is_empty() {
+                if !name.is_empty() {
+                    name.push_str(", ");
+                }
+                name.push_str(&text);
+            }
+        }
+        self.set_text(id, &name);
+    }
+    /// Let a group of table rows take the focus, and tell its current row.
+    pub(super) fn set_rows_state(&mut self, id: Id, current: Option<Id>, multiple: bool) {
+        let Some(slot) = self.slot(id) else { return };
+        self.controls.node_mut(slot).target = true;
+        let c = self.controls.content_mut(slot);
+        if let Some(widget::Widget::Rows {
+            current: old,
+            multiple: several,
+        }) = c.widget.as_deref_mut()
+        {
+            if (*old, *several) == (current, multiple) {
+                return;
+            }
+            (*old, *several) = (current, multiple);
+        } else {
+            c.widget = Some(Box::new(widget::Widget::Rows { current, multiple }));
+        }
+        self.touch(slot, Stale::Own);
+    }
+    pub(super) fn takes_focus(&self, id: Id) -> bool {
+        self.slot(id).is_some_and(|s| self.controls.node(s).target)
+    }
+    pub(super) fn set_marks(&mut self, id: Id, marks: Marks) {
+        if let Some(cells) = self.control_mut(id).and_then(|c| c.cells.as_mut())
+            && std::mem::replace(&mut cells.marks, marks) != marks
+        {
+            self.mark(id);
         }
     }
     /// Control that a node belongs to.

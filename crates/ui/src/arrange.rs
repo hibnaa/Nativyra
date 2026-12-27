@@ -222,6 +222,7 @@ impl Ui {
             // Their places were chosen for the old window.
             self.close_popups();
         }
+        self.answer_measures(text, v);
         let mut moved = self.arrange_once(text, v);
         if self.place_tip() {
             moved |= self.arrange_once(text, v);

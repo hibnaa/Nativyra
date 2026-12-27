@@ -3,9 +3,10 @@
 use accesskit::{Node, NodeId, TreeUpdate};
 use accesskit_consumer::{NodeRef, TreeChangeHandler};
 use nativyra_core::{Rect, Viewport};
+use nativyra_layout::Track;
 use nativyra_render::Text;
 use nativyra_ui::*;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 struct Rng(u64);
 impl Rng {
@@ -941,5 +942,228 @@ fn order_matches_the_reference_model() {
                 }
             }
         }
+    }
+}
+
+/// The selection as plain lists, with the rules of the documentation.
+#[derive(Default)]
+struct Model {
+    rows: Vec<u64>,
+    selected: BTreeSet<u64>,
+    current: Option<u64>,
+    anchor: Option<u64>,
+}
+impl Model {
+    fn index(&self, key: Option<u64>) -> Option<usize> {
+        self.rows.iter().position(|&k| Some(k) == key)
+    }
+    fn go(&mut self, row: usize, m: Modifiers, keep: bool) {
+        let key = self.rows[row];
+        self.current = Some(key);
+        if !m.shift && !m.command {
+            (self.selected, self.anchor) = ([key].into(), Some(key));
+        } else if !m.shift {
+            self.anchor = Some(key);
+            if !keep && !self.selected.remove(&key) {
+                self.selected.insert(key);
+            }
+        } else {
+            let from = self.index(self.anchor).unwrap_or(row);
+            self.anchor = Some(self.rows[from]);
+            let range = self.rows[from.min(row)..=from.max(row)].iter().copied();
+            if !m.command {
+                self.selected.clear();
+            }
+            self.selected.extend(range);
+        }
+    }
+    fn set_rows(&mut self, rows: Vec<u64>) {
+        self.rows = rows;
+        self.current = self.current.filter(|k| self.rows.contains(k));
+        self.anchor = self.anchor.filter(|k| self.rows.contains(k));
+    }
+}
+
+fn random_table(seed: u64, text: Text) -> Text {
+    let mut rng = Rng::new(seed);
+    let v = Viewport::new(320, 200, rng.pick(&[1., 1.25, 1.5, 2.])).unwrap();
+    let mut h = Host::new(text, v);
+    if rng.below(3) == 0 {
+        h.ui.set_direction(Direction::RightToLeft);
+    }
+    let mut table = Table::new(&mut h.ui, None, 18.).unwrap();
+    table.set_mode(&mut h.ui, SelectionMode::Multiple);
+    let (mut w, mut hh) = (v.bounds().w, v.bounds().h);
+    table.layout(&mut h.ui, Rect::new(0., 0., w, hh));
+    let (mut model, mut next, mut stamp) = (Model::default(), 0u64, 0u64);
+    let fill = |stamp: u64| {
+        move |row: Row, column: usize, cell: &mut Cell| {
+            let area = cell.area();
+            if (row.key + column as u64).is_multiple_of(3) {
+                let wide = Rect::new(area.x - 9., 2., area.w + 40., 12.);
+                cell.piece(Piece::fill(wide, 3., Paint::ACCENT));
+            }
+            cell.text(format!("{}.{column}/{}", row.key, stamp));
+        }
+    };
+    let mut listener = None;
+    for step in 0..120 {
+        let what = rng.below(16);
+        let m = Modifiers {
+            shift: rng.flip(),
+            command: rng.flip(),
+            alt: false,
+        };
+        let shown = table.visible();
+        match what {
+            0 => {
+                let columns = (0..rng.below(9)).map(|i| {
+                    let least = rng.range(0., 90.);
+                    let grow = rng.pick(&[0., 0., 1.]);
+                    let track = Track::new(least, f32::INFINITY, grow).unwrap();
+                    let mut c = Column::new(format!("C{i}"), track);
+                    if rng.flip() {
+                        c = c.resizable(10. ..=200.);
+                    }
+                    if rng.below(4) == 0 {
+                        c = c.pinned();
+                    }
+                    if rng.below(4) == 0 {
+                        c = c.editable();
+                    }
+                    c
+                });
+                let columns: Vec<_> = columns.collect();
+                table.set_columns(&mut h.ui, columns);
+                table.layout(&mut h.ui, Rect::new(0., 0., w, hh));
+            }
+            1 | 2 => {
+                // Insert, delete and shuffle.
+                let mut rows = model.rows.clone();
+                for _ in 0..rng.below(30) {
+                    rows.insert(rng.below(rows.len() + 1), next);
+                    next += 1;
+                }
+                rows.retain(|_| rng.below(8) > 0);
+                if rng.flip() {
+                    for i in (1..rows.len()).rev() {
+                        rows.swap(i, rng.below(i + 1));
+                    }
+                }
+                model.set_rows(rows.clone());
+                table.set_rows(rows);
+                if rng.flip() {
+                    table.prune();
+                    let rows = &model.rows;
+                    model.selected.retain(|k| rows.contains(k));
+                }
+            }
+            3 => {
+                table.scroll(rng.range(-300., 300.).into());
+            }
+            4 => {
+                table.scroll_sideways(&mut h.ui, rng.range(-200., 200.).into());
+            }
+            5 => {
+                (w, hh) = (rng.range(0., 320.), rng.range(0., 200.));
+                table.layout(&mut h.ui, Rect::new(0., 0., w, hh));
+            }
+            6 => {
+                let column = rng.below(9);
+                let width = rng.flip().then(|| rng.range(0., 250.));
+                table.set_width(&mut h.ui, column, width);
+            }
+            7 if !model.rows.is_empty() => {
+                let key = rng.pick(&model.rows);
+                let height = rng.flip().then(|| rng.range(4., 80.));
+                table.set_height(key, height);
+            }
+            8..=10 if !shown.is_empty() => {
+                let row = shown.start + rng.below(shown.len());
+                let id =
+                    h.ui.children(table.body())
+                        .find(|&id| table.event(id) == Some(TableEvent::Row(row)));
+                if let Some(id) = id {
+                    h.ui.set_modifiers(m);
+                    let r = h.ui.input(Input::Click(id));
+                    if r.activated.is_some() {
+                        table.control(&mut h.ui, &Event::Activated(id));
+                        model.go(row, m, false);
+                    }
+                }
+            }
+            11 | 12 => {
+                table.cancel_edit(&mut h.ui);
+                h.ui.input(Input::Focus(table.body()));
+                let last = model.rows.len().checked_sub(1);
+                let at = model.index(model.current);
+                let to = last.map(|last| match rng.below(4) {
+                    0 => (Press::Down, at.map_or(0, |i| (i + 1).min(last))),
+                    1 => (Press::Up, at.map_or(last, |i| i.saturating_sub(1))),
+                    2 => (Press::Home, 0),
+                    _ => (Press::End, last),
+                });
+                let m = Modifiers { command: true, ..m };
+                if let Some((key, row)) = to
+                    && table.key(&mut h.ui, key, m)
+                {
+                    model.go(row, m, true);
+                }
+            }
+            13 if !model.rows.is_empty() && !table.columns().is_empty() => {
+                let column = rng.below(table.columns().len());
+                let key = rng.pick(&model.rows);
+                assert!(table.edit(&mut h.ui, key, column, "edit"));
+                // Going there makes the row current.
+                model.current = Some(key);
+            }
+            14 => {
+                stamp += 1;
+                table.refresh();
+            }
+            _ => {
+                h.ui.input(Input::Move(rng.range(0., 320.), rng.range(0., 200.)));
+            }
+        }
+        while h.ui.next_event().is_some() {}
+        while table.next_change().is_some() {}
+        let at = format!("table {seed}, step {step}, operation {what}");
+        table.show(&mut h.ui, fill(stamp));
+        h.frame(&at);
+        assert!(
+            table.selected_keys().eq(model.selected.iter().copied()),
+            "{at}"
+        );
+        assert_eq!(table.current().map(|r| r.key), model.current, "{at}");
+        let update = h.ui.semantics_update(h.v, "");
+        let listener = match (&mut listener, update) {
+            (None, Some(first)) => listener.insert(Listener::new(first)),
+            (Some(l), Some(update)) => {
+                l.apply(update);
+                l
+            }
+            (Some(l), None) => l,
+            (None, None) => unreachable!("the first update is complete"),
+        };
+        if step % 8 == 0 {
+            // Filling everything again must not make a difference.
+            let before = h.pixels.clone();
+            table.refresh();
+            table.show(&mut h.ui, fill(stamp));
+            h.frame(&at);
+            assert!(before == h.pixels, "an outdated row, {at}");
+            if let Some(update) = h.ui.semantics_update(h.v, "") {
+                listener.apply(update);
+            }
+            listener.assert_knows(h.ui.semantics(h.v, ""), &at);
+        }
+    }
+    h.text
+}
+#[test]
+fn random_tables_stay_consistent() {
+    let mut text = Text::default();
+    for seed in 0..60 {
+        text = random_table(seed, text);
     }
 }

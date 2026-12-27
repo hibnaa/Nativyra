@@ -17,6 +17,8 @@ use super::*;
 pub struct Strings {
     /// Accessible name of scroll bars.
     pub scroll_bar: String,
+    /// Accessible name of the check box that selects all rows of a table.
+    pub select_all: String,
     /// Between whole numbers and fractions in number fields. A point is
     /// always understood as well.
     pub decimal: char,
@@ -25,6 +27,7 @@ impl Default for Strings {
     fn default() -> Self {
         Self {
             scroll_bar: "Scroll bar".into(),
+            select_all: "Select all".into(),
             decimal: '.',
         }
     }
