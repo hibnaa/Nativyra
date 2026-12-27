@@ -1,5 +1,6 @@
 """Build a local Windows x64 preview with Python 3.11+, Rust MSVC and .NET 10."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / "target"
 HOST = "x86_64-pc-windows-msvc"
+BUILD = TARGET / "package"
 
 
 def output(*args):
@@ -20,18 +22,50 @@ def output(*args):
 def build():
     if sys.platform != "win32" or f"host: {HOST}" not in output("rustc", "-vV"):
         raise SystemExit("Requires a native Windows x64 MSVC toolchain")
-    env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET), DOTNET_CLI_TELEMETRY_OPTOUT="1")
-    # Use the native toolchain's default target directory layout.
-    env.pop("CARGO_BUILD_TARGET", None)
-    cargo = ["cargo", "build", "--release", "--locked"]
+    # Link the C runtime statically, so no Visual C++ package is needed. The
+    # explicit target keeps the flag away from build scripts and macros.
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               RUSTFLAGS="-C target-feature=+crt-static")
+    cargo = ["cargo", "build", "--profile", "dist", "--locked", "--target", HOST]
+    gpu = ["--target-dir", str(BUILD)]
     for cmd in (
-        [*cargo, "-p", "nativyra-ffi"],
-        [*cargo, "-p", "nativyra", "--examples"],
+        [*cargo, *gpu, "-p", "nativyra-ffi"],
+        [*cargo, *gpu, "-p", "nativyra", "--examples"],
         [*cargo, "-p", "nativyra", "--no-default-features", "--example",
-         "calculator", "--target-dir", "target/no-gpu"],
+         "calculator", "--target-dir", str(BUILD / "no-gpu")],
         ["dotnet", "build", "bindings/dotnet", "-c", "Release"],
     ):
         subprocess.run(cmd, check=True, cwd=ROOT, env=env)
+
+
+def licenses():
+    """License expression and complete texts of every linked third-party crate."""
+    metadata = json.loads(output("cargo", "metadata", "--locked", "--format-version", "1",
+                                 "--filter-platform", HOST))
+    packages = {(p["name"], p["version"]): p for p in metadata["packages"]}
+    tree = output("cargo", "tree", "--locked", "--workspace", "--target", HOST,
+                  "--edges", "normal", "--prefix", "none", "--format", "{p}")
+    linked = sorted({tuple(line.split()[:2]) for line in tree.splitlines()
+                     if line and not line.startswith("nativyra")})
+    # Many crates ship identical files, so print each text once.
+    texts, index, missing = {}, [], []
+    for name, version in linked:
+        package = packages[name, version.removeprefix("v")]
+        root = Path(package["manifest_path"]).parent
+        found = [f for f in sorted(root.iterdir()) if f.is_file() and
+                 f.name.lower().startswith(("license", "licence", "copying", "notice", "unlicense"))]
+        numbers = []
+        for file in found:
+            text = "\n".join(file.read_text(encoding="utf-8", errors="replace").split("\n")).strip()
+            numbers.append(texts.setdefault(text, len(texts) + 1))
+        if not found:
+            missing.append(name)
+        where = "texts " + ", ".join(map(str, numbers)) if numbers else "no text in the crate"
+        index.append(f"{name} {version} | {package['license']} | {where}")
+    if missing:
+        print("No bundled license text:", ", ".join(missing), file=sys.stderr)
+    parts = ["\n".join(index)] + [f"===== text {n} =====\n\n{text}" for text, n in texts.items()]
+    return "\n\n".join(parts) + "\n"
 
 
 def payload(revision):
@@ -43,22 +77,20 @@ def payload(revision):
             "tests/abi.c", "tests/ui.cpp",
         )
     }
-    release = TARGET / "release"
+    release = BUILD / HOST / "dist"
     for name in ("calculator.exe", "lines.exe", "measure.exe"):
         files[name] = (release / "examples" / name).read_bytes()
     for name in ("nativyra_ffi.dll", "nativyra_ffi.dll.lib"):
         files[name] = (release / name).read_bytes()
-    files["calculator-cpu.exe"] = (TARGET / "no-gpu/release/examples/calculator.exe").read_bytes()
+    files["calculator-cpu.exe"] = (BUILD / "no-gpu" / HOST / "dist/examples/calculator.exe").read_bytes()
     files["Nativyra.dll"] = (ROOT / "bindings/dotnet/bin/Release/net10.0/Nativyra.dll").read_bytes()
-    # Omit local workspace paths and deduplicate the declared license inventory.
-    tree = output("cargo", "tree", "--locked", "--workspace", "--target", HOST,
-                  "--prefix", "none", "--format", "{p} | {l}")
-    licenses = sorted({line.removesuffix(" (*)") for line in tree.splitlines()
-                       if " | " in line and not line.startswith("nativyra")})
-    files["DEPENDENCIES.txt"] = ("\n".join(licenses) + "\n").encode()
+    files["THIRD-PARTY-LICENSES.txt"] = licenses().encode()
+    for name, data in files.items():
+        if name.endswith((".exe", "_ffi.dll")) and b"vcruntime140" in data.lower():
+            raise ValueError(f"{name} still needs the Visual C++ runtime")
     files["PREVIEW.txt"] = (
         f"Nativyra Windows x64 development preview {revision}\n"
-        "Local testing only. Unsigned. Distribution and license review pending.\n"
+        "Local testing only. Unsigned. No Visual C++ runtime installation needed.\n"
         "Run calculator.exe, calculator-cpu.exe or lines.exe CHANGELOG.md.\n"
         "Use nativyra_ffi.dll from this directory for the client examples in ABI.md.\n"
         "For .NET, place Nativyra.dll and nativyra_ffi.dll together.\n"
