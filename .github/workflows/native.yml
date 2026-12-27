@@ -1,7 +1,7 @@
 name: Native
 on:
   push:
-    branches: [main, 'codex/**']
+    branches: [main, 'codex/**', 'feature/**']
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
