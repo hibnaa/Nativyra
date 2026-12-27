@@ -1,7 +1,7 @@
 name: Native
 on:
   push:
-    branches: [main, 'codex/**', 'feature/**']
+    branches: [main, 'feature/**']
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

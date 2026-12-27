@@ -1,0 +1,21 @@
+name: Audit
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths: ['**/Cargo.toml', Cargo.lock, deny.toml, .github/workflows/audit.yml]
+  pull_request:
+    paths: ['**/Cargo.toml', Cargo.lock, deny.toml, .github/workflows/audit.yml]
+  schedule:
+    # New advisories appear without any change in this repository.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
