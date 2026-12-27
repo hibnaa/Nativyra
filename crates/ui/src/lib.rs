@@ -176,6 +176,8 @@ pub struct Ui {
     copied: Option<String>,
     semantics: semantics::Pending,
     arrange: arrange::Arrange,
+    /// Field whose caret is in the dark phase of blinking.
+    caret_hidden: Option<Id>,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -191,6 +193,7 @@ impl Default for Ui {
             focus: None,
             keyboard: false,
             modal: None,
+            caret_hidden: None,
             pointer: None,
             copied: None,
             semantics: semantics::Pending::default(),
@@ -356,6 +359,9 @@ impl Ui {
     }
     /// Damage and accessibility for a change that shows in both.
     fn changed(&mut self, id: Id) {
+        if self.caret_hidden == Some(id) {
+            self.caret_hidden = None;
+        }
         self.mark(id);
         if let Some(slot) = self.slot(id) {
             self.touch(slot, Stale::Own);
@@ -653,6 +659,9 @@ impl Ui {
                     self.mark(id);
                 }
             }
+        }
+        if self.focus != before.0 {
+            self.caret_hidden = None;
         }
         if shown != self.keyboard
             && let Some(id) = self.focus

@@ -409,6 +409,21 @@ impl Ui {
     pub fn dragging_text(&self) -> bool {
         self.pressed.is_some() && self.pressed == self.editing()
     }
+    /// For hosts that let the caret blink: show or hide the one in the focused
+    /// field. Edits, caret movement and a new focus show it again. Returns
+    /// whether to redraw. Assistive technology is not told.
+    pub fn set_caret_visible(&mut self, visible: bool) -> bool {
+        let Some(id) = self.editing() else {
+            return false;
+        };
+        let hidden = (!visible).then_some(id);
+        if self.caret_hidden == hidden {
+            return false;
+        }
+        self.caret_hidden = hidden;
+        self.mark(id);
+        true
+    }
     pub fn editing(&self) -> Option<Id> {
         self.focus.filter(|&id| self.control(id).editor.is_some())
     }
@@ -799,7 +814,7 @@ impl Ui {
                 scene.blit(x + part.x, y, image, clip);
             }
         }
-        if focused {
+        if focused && self.caret_hidden != Some(node.id) {
             let caret = laid.position(text, caret);
             scene.fill_clipped(
                 Rect::new(x + caret, r.y, scale.max(1.), r.h),
@@ -982,6 +997,43 @@ mod tests {
                 .composition
                 .is_empty()
         );
+    }
+    #[test]
+    fn blinking_caret() {
+        let (mut u, id) = field("ab");
+        let v = Viewport::new(220, 40, 1.).unwrap();
+        let mut text = Text::default();
+        let mut shot = |u: &Ui| {
+            let mut pixels = vec![0; 8800];
+            let scene = u.scene(v, &mut text);
+            scene.paint(&mut pixels, v.bounds()).unwrap();
+            pixels
+        };
+        let other = u.text_input("").unwrap();
+        u.set_bounds(other, Rect::new(300., 0., 50., 40.));
+        let shown = shot(&u);
+        u.take_damage(v);
+        u.semantics_update(v, "");
+        u.take_semantics_change();
+        assert!(!u.set_caret_visible(true));
+        assert!(u.set_caret_visible(false) && !u.set_caret_visible(false));
+        assert_eq!(u.take_damage(v), u.bounds(id));
+        assert!(!u.take_semantics_change() && u.semantics_update(v, "").is_none());
+        assert_ne!(shot(&u), shown);
+        // Everything the user does shows it again.
+        u.edit(Edit::Left, false);
+        u.edit(Edit::Right, false);
+        assert_eq!(shot(&u), shown);
+        assert!(!u.set_caret_visible(true) && u.set_caret_visible(false));
+        u.edit(Edit::Insert("c"), false);
+        assert!(!u.set_caret_visible(true) && u.set_caret_visible(false));
+        for next in [other, id] {
+            u.input(Input::Focus(next));
+            assert!(!u.set_caret_visible(true));
+        }
+        u.input(Input::Down);
+        assert_eq!(u.focused(), None);
+        assert!(!u.set_caret_visible(false) && !u.set_caret_visible(true));
     }
     fn field(value: &str) -> (Ui, Id) {
         let mut u = Ui::default();
