@@ -395,9 +395,12 @@ impl Ui {
                 return true;
             }
             Press::Char(c) => {
-                let labels: Vec<String> = top.items.iter().map(|i| i.label.clone()).collect();
+                let count = top.items.len();
                 let current = self.focus.and_then(|id| self.item(id)).map(|i| i.1);
-                let found = self.type_ahead(c, current, &labels);
+                let found = self.type_ahead(c, current, count, |ui, i| {
+                    let top = ui.overlays.popups.last();
+                    top.map_or("", |top| &top.items[i].label)
+                });
                 if let Some(i) = found
                     && let Some(popup) = self.overlays.popups.pop()
                 {
@@ -444,9 +447,10 @@ impl Ui {
         &mut self,
         c: char,
         current: Option<usize>,
-        labels: &[String],
+        count: usize,
+        label: impl Fn(&Self, usize) -> &str,
     ) -> Option<usize> {
-        if c.is_control() || labels.is_empty() {
+        if c.is_control() || count == 0 {
             return None;
         }
         let mut typed = match self.overlays.typed.take() {
@@ -460,9 +464,13 @@ impl Ui {
         // A longer beginning may still fit where the search is already.
         let ahead = usize::from(*wanted == first);
         let start = current.map_or(0, |i| i + ahead);
-        let found = (0..labels.len())
-            .map(|i| (start + i) % labels.len())
-            .find(|&i| labels[i].to_lowercase().starts_with(wanted.as_str()));
+        let begins = |label: &str| {
+            let mut letters = label.chars().flat_map(char::to_lowercase);
+            wanted.chars().all(|c| letters.next() == Some(c))
+        };
+        let found = (0..count)
+            .map(|i| (start + i) % count)
+            .find(|&i| begins(label(self, i)));
         self.overlays.typed = Some(Delay::new(typed, TYPING));
         found
     }

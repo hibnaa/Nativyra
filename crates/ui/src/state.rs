@@ -1,5 +1,5 @@
-use super::{Id, Ui};
-use std::collections::{HashMap, HashSet};
+use super::{Id, Ui, tree::IdSet};
+use std::collections::HashMap;
 
 /// UI-thread string state shared by any number of controls.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -7,7 +7,7 @@ pub struct TextSignal(Id);
 
 pub(super) struct State {
     value: String,
-    subscribers: HashSet<Id>,
+    subscribers: IdSet,
 }
 
 impl Ui {
@@ -17,7 +17,7 @@ impl Ui {
             signal,
             State {
                 value: value.into(),
-                subscribers: HashSet::new(),
+                subscribers: IdSet::default(),
             },
         );
         signal

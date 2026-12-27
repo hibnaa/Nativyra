@@ -466,12 +466,11 @@ impl Ui {
                 return true;
             }
             Press::Char(c) => {
-                let labels: Vec<String> = tree
-                    .rows
-                    .iter()
-                    .map(|&i| tree.items[i].label.clone())
-                    .collect();
-                match self.type_ahead(c, row, &labels) {
+                let found = self.type_ahead(c, row, last + 1, |ui, i| {
+                    let tree = ui.outline(id);
+                    tree.map_or("", |tree| &tree.items[tree.rows[i]].label)
+                });
+                match found {
                     Some(row) => row,
                     None => return true,
                 }

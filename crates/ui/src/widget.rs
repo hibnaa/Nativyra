@@ -896,8 +896,13 @@ impl Ui {
                     Press::Home => 0,
                     Press::End => count - 1,
                     Press::Char(c) => {
-                        let options = options.clone();
-                        match self.type_ahead(c, selected, &options) {
+                        let found = self.type_ahead(c, selected, count, |ui, i| {
+                            match ui.control(id).widget.as_deref() {
+                                Some(Widget::Combo { options, .. }) => &options[i],
+                                _ => "",
+                            }
+                        });
+                        match found {
                             Some(i) => i,
                             None => return true,
                         }
