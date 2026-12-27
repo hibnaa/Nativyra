@@ -22,11 +22,11 @@ winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"], optional = true }
 
 [features]
 default = []
-# Programs that open windows and measure them from outside. Windows only.
+# Programs that open windows. Only Windows has the scripts that watch them.
 window = ["dep:nativyra", "nativyra/gpu", "nativyra-render/gpu", "dep:winit", "dep:softbuffer", "dep:windows-sys"]
 
 [[bin]]
@@ -36,7 +36,4 @@ name = "frames"
 required-features = ["window"]
 [[bin]]
 name = "app"
-required-features = ["window"]
-[[bin]]
-name = "switch"
 required-features = ["window"]

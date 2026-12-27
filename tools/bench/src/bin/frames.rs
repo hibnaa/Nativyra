@@ -15,6 +15,8 @@ use winit::{
 #[global_allocator]
 static A: Counting = Counting;
 
+/// Processor cycles of this thread.
+#[cfg(windows)]
 fn cycles() -> u64 {
     let mut c = 0;
     // SAFETY: the pseudo handle and the out pointer are valid.
@@ -25,6 +27,10 @@ fn cycles() -> u64 {
         )
     };
     c
+}
+#[cfg(not(windows))]
+fn cycles() -> u64 {
+    0
 }
 enum Out {
     Gpu(Box<Gpu>),
