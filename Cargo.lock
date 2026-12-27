@@ -1447,6 +1447,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nativyra-bench"
+version = "0.0.0"
+dependencies = [
+ "nativyra",
+ "nativyra-core",
+ "nativyra-layout",
+ "nativyra-render",
+ "nativyra-ui",
+ "softbuffer",
+ "windows-sys 0.61.2",
+ "winit",
+]
+
+[[package]]
 name = "nativyra-core"
 version = "0.1.0-dev.1"
 
@@ -1471,6 +1485,7 @@ dependencies = [
 name = "nativyra-platform"
 version = "0.1.0-dev.1"
 dependencies = [
+ "raw-window-handle",
  "windows-sys 0.61.2",
 ]
 
