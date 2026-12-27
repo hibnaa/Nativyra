@@ -13,8 +13,10 @@ use winit::{
 enum Event {
     Access(AccessKitEvent),
     Wake(Id),
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     Power,
+    #[cfg(windows)]
+    Notice(WindowId, nativyra_platform::Notice),
 }
 impl From<AccessKitEvent> for Event {
     fn from(value: AccessKitEvent) -> Self {
@@ -106,11 +108,24 @@ impl Backend {
 struct Native {
     adapter: Adapter,
     backend: Backend,
+    #[cfg(windows)]
+    _watch: Option<nativyra_platform::Watch>,
     window: Arc<Window>,
+}
+#[cfg(windows)]
+fn watch(window: &Window, proxy: EventLoopProxy<Event>) -> Option<nativyra_platform::Watch> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let id = window.id();
+    nativyra_platform::watch(handle.hwnd.get(), move |notice| {
+        let _ = proxy.send_event(Event::Notice(id, notice));
+    })
 }
 struct Host<A> {
     native: Option<Native>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     power: rightkit_power::Power,
     proxy: EventLoopProxy<Event>,
     frames: Frames,
@@ -143,6 +158,8 @@ impl<A: Application> Host<A> {
         self.native = Some(Native {
             adapter,
             backend,
+            #[cfg(windows)]
+            _watch: watch(&window, self.proxy.clone()),
             window: window.clone(),
         });
         if let Some(theme) = window.theme() {
@@ -343,7 +360,7 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
     }
     fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
         let event = match event {
-            #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(target_os = "macos")]
             Event::Power => {
                 use rightkit_power::Event as PowerEvent;
                 for event in self.power.events() {
@@ -351,6 +368,15 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                         PowerEvent::Suspending(ack) | PowerEvent::EndingSession(ack) => ack.done(),
                         PowerEvent::Resumed => self.resume_surface(),
                         _ => {}
+                    }
+                }
+                return;
+            }
+            #[cfg(windows)]
+            Event::Notice(id, notice) => {
+                if self.native.as_ref().is_some_and(|n| n.window.id() == id) {
+                    match notice {
+                        nativyra_platform::Notice::Resumed => self.resume_surface(),
                     }
                 }
                 return;
@@ -575,7 +601,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
         native: None,
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         power: {
             let proxy = events.create_proxy();
             rightkit_power::Power::spawn(move || {
