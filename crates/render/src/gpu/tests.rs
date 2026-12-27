@@ -49,9 +49,16 @@ struct Offscreen {
 }
 impl Offscreen {
     fn new(width: u32, height: u32) -> Self {
-        let format = TextureFormat::Rgba8Unorm;
-        let renderer = Renderer::new(adapter(), format, false).unwrap();
-        let target = renderer.device.create_texture(&TextureDescriptor {
+        let renderer = Renderer::new(&adapter(), TextureFormat::Rgba8Unorm, false).unwrap();
+        let (target, view) = Self::on(renderer.device.clone(), width, height);
+        Self {
+            renderer,
+            target,
+            view,
+        }
+    }
+    fn on(device: Device, width: u32, height: u32) -> (Texture, TextureView) {
+        let target = device.create_texture(&TextureDescriptor {
             label: None,
             size: Extent3d {
                 width,
@@ -61,16 +68,12 @@ impl Offscreen {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format,
+            format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        Self {
-            renderer,
-            target,
-            view,
-        }
+        (target, view)
     }
     /// The target must hold `scene`. Every channel may differ by `tolerance`.
     fn matches_cpu(&self, scene: &Scene, tolerance: u8) {
@@ -160,33 +163,33 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
     );
     const LARGE_IMAGE: u64 = 4 * 1024 * 1024;
     const SMALL_ATLAS: u64 = 256 * 1024;
-    renderer.draw(&large, view).unwrap();
+    renderer.draw(0, &large, view).unwrap();
     assert_eq!(renderer.uploaded, LARGE_IMAGE);
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
     assert_eq!(renderer.uploaded, 192);
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     assert_eq!(renderer.uploaded, 0);
-    renderer.draw(&large, view).unwrap();
+    renderer.draw(0, &large, view).unwrap();
     assert_eq!(renderer.uploaded, LARGE_IMAGE);
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     // Alternating scenes share the atlas without uploads or waits.
     for _ in 0..4 {
         renderer.retirement = None;
         for frame in [&large, &scene] {
-            renderer.draw(frame, view).unwrap();
+            renderer.draw(0, frame, view).unwrap();
             assert_eq!(renderer.uploaded, 0);
             assert!(renderer.pending.len() <= 3);
         }
         assert!(renderer.retirement.is_none());
         assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS + LARGE_IMAGE);
     }
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
     assert_eq!(renderer.uploaded, 192);
     assert_eq!(renderer.retirement.is_some(), renderer.vulkan);
-    renderer.draw(&large, view).unwrap();
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &large, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     // Changed content still needs staging space, so large uploads wait even
     // when the texture itself can be reused.
     let mut changed = Scene::new(64, 32, 0);
@@ -197,11 +200,11 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
         changed.bounds(),
     );
     renderer.retirement = None;
-    renderer.draw(&changed, view).unwrap();
+    renderer.draw(0, &changed, view).unwrap();
     assert_eq!(renderer.uploaded, LARGE_IMAGE);
     assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS + LARGE_IMAGE);
     assert_eq!(renderer.retirement.is_some(), renderer.vulkan);
-    renderer.draw(&scene, view).unwrap();
+    renderer.draw(0, &scene, view).unwrap();
     if let Some(duration) = duration {
         let start = std::time::Instant::now();
         let mut baseline = None;
@@ -217,7 +220,7 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
                     let before = (trace && cycles < 8192).then(std::time::Instant::now);
                     renderer.retirement = None;
                     renderer.throttle = None;
-                    renderer.draw(frame, view).unwrap();
+                    renderer.draw(0, frame, view).unwrap();
                     if let Some(before) = before {
                         timings[i].push(before.elapsed().as_nanos() as u64);
                         if let Some(wait) = renderer.retirement {
@@ -291,7 +294,7 @@ fn exercise_gpu(duration: Option<std::time::Duration>) {
         }
     }
     for _ in 0..17 {
-        renderer.draw(&scene, view).unwrap();
+        renderer.draw(0, &scene, view).unwrap();
     }
     assert_eq!(renderer.atlas_bytes(), SMALL_ATLAS);
     screen.matches_cpu(&scene, 2);
@@ -315,7 +318,7 @@ fn scrolling_uploads_only_new_images() {
             scene.blit(3., y as f32 * 20., a.clone(), scene.bounds());
             scene.blit(101., y as f32 * 20., b.clone(), scene.bounds());
         }
-        screen.renderer.draw(&scene, &screen.view).unwrap();
+        screen.renderer.draw(0, &scene, &screen.view).unwrap();
         let new = if i == 0 { 12 } else { 1 };
         assert_eq!(screen.renderer.uploaded, new * 160 * 20 * 4, "{i}");
         if i % 50 == 0 || i == 299 {
@@ -339,7 +342,7 @@ fn full_pages_continue_on_others_in_paint_order() {
         scene.blit(at, at, im.clone(), scene.bounds());
         scene.fill(Rect::new(at, 40., 9., 200.), 3., [255, 0, i as u8, 128]);
     }
-    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.renderer.draw(0, &scene, &screen.view).unwrap();
     assert_eq!(screen.renderer.sheets[1].pages.len(), 4);
     screen.matches_cpu(&scene, 1);
     // Beyond the budget the scene fails alone and the renderer stays usable.
@@ -347,10 +350,10 @@ fn full_pages_continue_on_others_in_paint_order() {
     for im in images.iter().chain([&pattern(100, 100, 99)]) {
         over.blit(0., 0., im.clone(), over.bounds());
     }
-    let failed = screen.renderer.draw(&over, &screen.view);
+    let failed = screen.renderer.draw(0, &over, &screen.view);
     assert!(matches!(failed, Err(PresentError::Limit(_))), "{failed:?}");
     assert!(!screen.renderer.failed());
-    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.renderer.draw(0, &scene, &screen.view).unwrap();
     screen.matches_cpu(&scene, 1);
 }
 
@@ -364,7 +367,7 @@ fn very_wide_and_tall_images() {
         let mut scene = Scene::new(320, 200, 0);
         scene.blit(x, 5., wide.clone(), scene.bounds());
         scene.blit(300., x, tall.clone(), Rect::new(0., 3., 320., 150.));
-        screen.renderer.draw(&scene, &screen.view).unwrap();
+        screen.renderer.draw(0, &scene, &screen.view).unwrap();
         uploaded += screen.renderer.uploaded;
         screen.matches_cpu(&scene, 0);
     }
@@ -383,7 +386,7 @@ fn instance_buffer_grows_geometrically_and_shrinks() {
             let at = Rect::new((i % 60) as f32, (i / 60 % 60) as f32, 3., 3.);
             scene.fill(at, 1., [i as u8, 90, 200, 255]);
         }
-        screen.renderer.draw(&scene, &screen.view).unwrap();
+        screen.renderer.draw(0, &scene, &screen.view).unwrap();
         let size = screen.renderer.buffer.as_ref().unwrap().size();
         if sizes.last() != Some(&size) {
             sizes.push(size);
@@ -418,7 +421,7 @@ fn tinted_masks_share_one_upload() {
     }
     let faded = pattern(20, 20, 7).tinted([0, 0, 0, 77]);
     scene.blit(90., 3., Arc::new(faded), scene.bounds());
-    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.renderer.draw(0, &scene, &screen.view).unwrap();
     assert_eq!(screen.renderer.uploaded, 40 * 30 + 5 * 20 * 20 * 4);
     screen.matches_cpu(&scene, 1);
 }
@@ -437,7 +440,7 @@ fn compare(tolerance: u8, side: u32, draw: impl Fn(&mut Scene, f32, f32)) {
         // Positions off the pixel grid as well.
         draw(&mut scene, x + i as f32 * 0.37, y + i as f32 * 0.21);
     }
-    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.renderer.draw(0, &scene, &screen.view).unwrap();
     screen.matches_cpu(&scene, tolerance);
 }
 
@@ -510,8 +513,38 @@ fn preparing_yields_a_working_renderer() {
     if software() {
         return; // Production code refuses software adapters.
     }
-    let (_, _, renderer) = prepare().0.join().unwrap().unwrap();
-    assert!(!renderer.failed() && renderer.format == TextureFormat::Bgra8Unorm);
+    let core = prepare().0.join().unwrap().unwrap();
+    assert!(!core.status.failed() && core.format == TextureFormat::Bgra8Unorm);
     // An unused handle must not block or fail.
     drop(prepare());
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn windows_of_different_sizes_share_one_atlas() {
+    let mut screen = Offscreen::new(64, 64);
+    let mut other = Offscreen::on(screen.renderer.device.clone(), 48, 32);
+    let (shared, own) = (pattern(40, 30, 1), pattern(20, 20, 2));
+    let mut a = Scene::new(64, 64, 0x102030);
+    a.blit(2., 3., shared.clone(), a.bounds());
+    let mut b = Scene::new(48, 32, 0);
+    b.blit(5., 0., shared, b.bounds());
+    b.blit(1., 1., own, b.bounds());
+    for (i, texels) in [1200, 400, 0, 0, 0, 0, 0, 0].into_iter().enumerate() {
+        let renderer = &mut screen.renderer;
+        // Both frames are in flight before either is read.
+        let (window, scene, view) = [(1, &a, &screen.view), (2, &b, &other.1)][i % 2];
+        renderer.draw(window, scene, view).unwrap();
+        assert_eq!(renderer.uploaded, texels * 4, "{i}");
+        assert!(renderer.pending.len() <= 6);
+        if i % 2 == 1 {
+            screen.matches_cpu(&a, 0);
+            std::mem::swap(&mut screen.target, &mut other.0);
+            screen.matches_cpu(&b, 0);
+            std::mem::swap(&mut screen.target, &mut other.0);
+        }
+    }
+    screen.renderer.leave(2);
+    screen.renderer.draw(1, &a, &screen.view).unwrap();
+    assert!(screen.renderer.pending.len() <= 3 && screen.renderer.uploaded == 0);
 }

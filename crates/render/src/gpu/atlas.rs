@@ -201,7 +201,13 @@ pub(super) struct Sheet {
     policy: AtlasPolicy,
     /// Tiles of this frame that have no texels on the GPU yet.
     fresh: Vec<Tile>,
-    /// Texels shown in this frame.
+    views: Vec<View>,
+}
+/// What one of the windows that share the pages showed last.
+struct View {
+    id: u64,
+    frame: u64,
+    /// Texels in that frame.
     demand: u64,
 }
 impl Sheet {
@@ -214,13 +220,26 @@ impl Sheet {
             next: 0,
             policy: AtlasPolicy::default(),
             fresh: Vec::new(),
-            demand: 0,
+            views: Vec::new(),
         }
     }
-    pub fn begin(&mut self) {
+    /// Start a frame of a window. It replaces the previous one of the window.
+    pub fn begin(&mut self, view: u64) {
         self.frame += 1;
         self.fresh.clear();
-        self.demand = 0;
+        self.leave(view);
+        self.views.push(View {
+            id: view,
+            frame: self.frame,
+            demand: 0,
+        });
+    }
+    /// A window is gone. Its images stay until their space is needed.
+    pub fn leave(&mut self, view: u64) {
+        self.views.retain(|v| v.id != view);
+    }
+    pub fn views(&self) -> usize {
+        self.views.len()
     }
     /// Tiles overlapping `visible` (x0, y0, x1, y1 in image pixels) as index
     /// and inner part. Images that fit on a page are one tile. Tiles of larger
@@ -269,7 +288,9 @@ impl Sheet {
         });
         if e.frame != self.frame {
             e.frame = self.frame;
-            self.demand += u64::from(e.part[2]) * u64::from(e.part[3]);
+            if let Some(view) = self.views.last_mut() {
+                view.demand += u64::from(e.part[2]) * u64::from(e.part[3]);
+            }
         }
     }
     /// Page, position and stored part of a tile after [`Self::commit`].
@@ -284,10 +305,11 @@ impl Sheet {
     /// Place all announced tiles. Pages with a new `id` need a new texture.
     pub fn commit(&mut self) -> Result<(), Full> {
         let capacity = Self::capacity(&self.pages);
-        let demand = self.demand.clamp(1, u64::from(capacity.max(1))) as u32;
+        let demand: u64 = self.views.iter().map(|v| v.demand).sum();
+        let demand = demand.clamp(1, u64::from(capacity.max(1))) as u32;
         if capacity > 0
             && self.policy.resize((capacity, 1), demand, 1)
-            && let Ok(packed) = self.pack()
+            && let Ok(packed) = self.pack(true)
             && Self::capacity(&packed.0) <= capacity / 2
         {
             self.adopt(packed);
@@ -309,7 +331,7 @@ impl Sheet {
         // Tall images first wastes less space on every shelf.
         let mut fresh = std::mem::take(&mut self.fresh);
         fresh.sort_by_key(|key| std::cmp::Reverse(self.entries[key].part[3]));
-        let mut evicted = false;
+        let (mut evicted, mut alone) = (false, false);
         let mut i = 0;
         while let Some(key) = fresh.get(i) {
             let [.., w, h] = self.entries[key].part;
@@ -320,7 +342,7 @@ impl Sheet {
                 i += 1;
             } else if !evicted {
                 evicted = true;
-                self.evict();
+                self.evict(true);
             } else if self.pages.len() < PAGES {
                 // Doubling the total keeps the number of allocations small.
                 let sizes = fresh[i..].iter().map(|key| {
@@ -333,8 +355,12 @@ impl Sheet {
                 self.next += 1;
                 page.id = self.next;
                 self.pages.push(page);
+            } else if self.views.len() > 1 && !alone {
+                // The current scene comes first. Others upload theirs again.
+                alone = true;
+                self.evict(false);
             } else {
-                let packed = self.pack()?;
+                let packed = self.pack(false)?;
                 self.policy.grow();
                 self.adopt(packed);
                 return Ok(());
@@ -343,14 +369,22 @@ impl Sheet {
         self.fresh = fresh;
         Ok(())
     }
-    /// Give up the space of everything the current scene does not show.
-    fn evict(&mut self) {
-        let (frame, pages) = (self.frame, &mut self.pages);
+    /// Frames whose images stay: the current one, or the last of each window.
+    /// An image that several windows show counts for the latest of them only,
+    /// so at worst it is uploaded again.
+    fn kept(&self, others: bool) -> Vec<u64> {
+        let last = self.views.iter().map(|v| v.frame);
+        last.filter(|&f| others || f == self.frame).collect()
+    }
+    /// Give up the space of everything else.
+    fn evict(&mut self, others: bool) {
+        let (kept, pages) = (self.kept(others), &mut self.pages);
         self.entries.retain(|_, e| {
-            if e.frame != frame {
+            let keep = kept.contains(&e.frame);
+            if !keep {
                 pages[e.page].free(e.x, e.y, e.part[2]);
             }
-            e.frame == frame
+            keep
         });
     }
     /// The smallest page that holds all `sizes`, or the largest possible one.
@@ -384,12 +418,15 @@ impl Sheet {
             }
         }
     }
-    /// Arrange only this frame's tiles on new pages.
-    fn pack(&self) -> Result<Packed, Full> {
+    /// Arrange only the tiles that are still shown on new pages.
+    fn pack(&self, others: bool) -> Result<Packed, Full> {
+        let kept = self.kept(others);
         let mut keys: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, e)| e.frame == self.frame)
+            .filter(|(_, e)| kept.contains(&e.frame))
+            // Other windows may have dropped images since they were drawn.
+            .filter(|(_, e)| e.frame == self.frame || e.image.strong_count() > 0)
             .map(|(key, e)| (*key, e.part[2], e.part[3]))
             .collect();
         keys.sort_unstable_by_key(|&(key, _, h)| (std::cmp::Reverse(h), key));
@@ -420,15 +457,18 @@ impl Sheet {
             self.next += 1;
             page.id = self.next;
         }
-        self.entries.retain(|_, e| e.frame == self.frame);
         self.fresh.clear();
+        let mut old = std::mem::take(&mut self.entries);
         for (key, page, x, y) in places {
-            let e = self.entries.get_mut(&key).unwrap();
-            (e.page, e.x, e.y) = (page, x, y);
-            self.fresh.push(key);
+            if let Some(mut e) = old.remove(&key) {
+                (e.page, e.x, e.y) = (page, x, y);
+                self.entries.insert(key, e);
+                self.fresh.push(key);
+            }
         }
     }
-    /// Texels to write before drawing. The scene still holds every image.
+    /// Texels to write before drawing. The scene holds its images. Those that
+    /// other windows dropped in the meantime will never be shown again.
     pub fn uploads(&self) -> impl Iterator<Item = Upload> {
         self.fresh.iter().filter_map(|key| {
             let e = &self.entries[key];
@@ -454,7 +494,14 @@ mod tests {
     }
     /// Draw one frame and return the uploaded texels.
     fn frame<'a>(s: &mut Sheet, images: impl IntoIterator<Item = &'a Arc<Pixels>>) -> u32 {
-        s.begin();
+        frame_of(s, 0, images)
+    }
+    fn frame_of<'a>(
+        s: &mut Sheet,
+        view: u64,
+        images: impl IntoIterator<Item = &'a Arc<Pixels>>,
+    ) -> u32 {
+        s.begin(view);
         let mut shown = Vec::new();
         for im in images {
             let (w, h) = (im.width, im.height);
@@ -515,6 +562,42 @@ mod tests {
         assert_eq!(Arc::strong_count(&a), 1);
     }
     #[test]
+    fn windows_do_not_displace_each_other() {
+        let mut s = Sheet::new(64);
+        let own = |n: usize| (0..n).map(|_| image(16, 16)).collect::<Vec<_>>();
+        let (a, b, shared) = (own(15), own(15), image(8, 8));
+        assert_eq!(frame_of(&mut s, 1, a.iter().chain([&shared])), 3904);
+        assert_eq!(frame_of(&mut s, 2, b.iter().chain([&shared])), 3840);
+        // New images take the place of idle ones, never of the other window.
+        for _ in 0..50 {
+            assert_eq!(frame_of(&mut s, 2, &own(8)), 2048);
+            assert_eq!(frame_of(&mut s, 1, &a), 0);
+        }
+        assert!(s.pages.len() < PAGES);
+        // A scene that needs every page gets them.
+        let all = own(4 * 16);
+        assert_eq!(frame_of(&mut s, 2, &all), 4 * 4096);
+        assert_eq!(frame_of(&mut s, 1, &a), 3840);
+        // Images of closed windows are idle.
+        s.leave(2);
+        assert_eq!(frame_of(&mut s, 3, &own(3 * 16)), 3 * 4096);
+        assert_eq!(frame_of(&mut s, 1, &a), 0);
+    }
+    #[test]
+    fn shrinking_keeps_the_images_of_all_windows() {
+        let mut s = Sheet::new(SIDE);
+        let (a, b, large) = (image(40, 40), image(30, 30), image(2048, 2048));
+        frame_of(&mut s, 1, [&a]);
+        frame_of(&mut s, 2, [&large]);
+        // The large image is still shown by the other window.
+        assert_eq!(frame_of(&mut s, 1, [&a]), 0);
+        assert_eq!(frame_of(&mut s, 2, [&large]), 0);
+        // Moving to a smaller page uploads the images of both.
+        assert_eq!(frame_of(&mut s, 2, [&b]), 1600 + 900);
+        assert!(Sheet::capacity(&s.pages) < LARGE);
+        assert_eq!(frame_of(&mut s, 1, [&a]), 0);
+    }
+    #[test]
     fn endless_scrolling_reuses_space_without_moving_images() {
         let mut s = Sheet::new(SIDE);
         let mut rows: std::collections::VecDeque<_> = (0..40)
@@ -541,7 +624,7 @@ mod tests {
         assert_eq!(frame(&mut s, &images), 4 * 256 * 256);
         assert_eq!(s.pages.len(), 4);
         assert_eq!(frame(&mut s, &images), 0);
-        s.begin();
+        s.begin(0);
         for im in images.iter().chain([&image(1, 1)]) {
             s.want(im, 0, [0, 0, im.width, im.height]);
         }
@@ -560,7 +643,7 @@ mod tests {
         // Only visible parts take space.
         let part: Vec<_> = Sheet::tiles(256, (1000, 300), [300., 10., 400., 20.]).collect();
         assert_eq!(part, [(1, [254, 0, 254, 254])]);
-        s.begin();
+        s.begin(0);
         s.want(&im, 1, part[0].1);
         s.commit().unwrap();
         assert_eq!(s.find(&im, 1).3, [253, 0, 256, 255]);
