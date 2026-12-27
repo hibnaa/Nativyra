@@ -398,7 +398,9 @@ impl Ui {
                 let labels: Vec<String> = top.items.iter().map(|i| i.label.clone()).collect();
                 let current = self.focus.and_then(|id| self.item(id)).map(|i| i.1);
                 let found = self.type_ahead(c, current, &labels);
-                if let (Some(i), Some(popup)) = (found, self.overlays.popups.pop()) {
+                if let Some(i) = found
+                    && let Some(popup) = self.overlays.popups.pop()
+                {
                     popup.list.focus(self, i);
                     self.overlays.popups.push(popup);
                 }

@@ -1234,3 +1234,15 @@ fn text_scale_changes_text_and_natural_sizes() {
     assert!(pixels(&mut a) == shot);
     assert!(a.ui.set_text_scale(99.) && a.ui.text_scale() == 4. && tree != label);
 }
+
+#[test]
+fn a_letter_without_a_match_leaves_the_menu_open() {
+    let mut a = App::new();
+    let owner = a.build(|b| b.button("File").id());
+    a.ui.open_menu(owner, None, 90., vec![MenuItem::new("New")]);
+    a.layout();
+    a.ui.key(Press::Char('x'));
+    assert!(a.ui.is_expanded(owner));
+    assert!(a.ui.key(Press::Escape).is_some());
+    assert!(!a.ui.is_expanded(owner));
+}
