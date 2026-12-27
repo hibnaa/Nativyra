@@ -2,6 +2,7 @@
 //! reused but identities never are, so a stale or foreign Id finds nothing.
 use super::{Control, Id};
 use nativyra_core::Rect;
+use nativyra_layout::LayoutId;
 use std::{
     collections::HashMap,
     hash::{BuildHasherDefault, Hasher},
@@ -62,6 +63,11 @@ pub(super) struct Node {
     /// Takes input: a button or a text field.
     pub target: bool,
     pub tab_stop: bool,
+    /// Clips content that can be scrolled into view.
+    pub scroll: bool,
+    /// Taken out of the layout, see [`super::Ui::set_hidden`].
+    pub hidden: bool,
+    pub layout: Option<LayoutId>,
     /// What assistive technology has not been told yet, see `semantics`.
     pub stale: Stale,
 }
@@ -91,6 +97,9 @@ impl Node {
             panel: false,
             target: false,
             tab_stop: true,
+            scroll: false,
+            hidden: false,
+            layout: None,
             stale: Stale::No,
         }
     }
@@ -178,15 +187,15 @@ impl Tree {
         self.free.push(slot);
     }
     /// Remove a control with everything below it, children first.
-    pub fn remove(&mut self, slot: Slot, mut removed: impl FnMut(Id)) {
+    pub fn remove(&mut self, slot: Slot, mut removed: impl FnMut(&mut Node)) {
         let mut at = slot;
         loop {
             while !self.node(at).leaf() {
                 at = self.node(at).last;
             }
-            let Node { id, parent, .. } = *self.node(at);
+            let parent = self.node(at).parent;
             self.delete(at);
-            removed(id);
+            removed(self.node_mut(at));
             if at == slot {
                 return;
             }

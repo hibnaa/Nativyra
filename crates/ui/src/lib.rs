@@ -1,4 +1,5 @@
 //! Retained controls for the desktop driver or an embedding host.
+mod arrange;
 mod damage;
 mod edit;
 mod list;
@@ -12,10 +13,13 @@ mod state;
 mod style;
 mod table;
 mod tree;
+pub use arrange::Direction;
 pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
-use nativyra_core::{Rect, Viewport};
-use nativyra_render::{Scene, Text, rgb};
+pub use nativyra_core::{Rect, Viewport};
+pub use nativyra_layout::{Display, Edges, GridTrack, Insets, Justify, Layout, Length, Place};
+use nativyra_render::rgb;
+pub use nativyra_render::{Scene, Text};
 pub use paint::{Cursor, Ink, Kind, Overflow, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
 pub use scroll::Scrollbar;
@@ -127,6 +131,9 @@ struct Control {
     set_position: Option<usize>,
     /// Columns of a table row.
     cells: Option<Box<semantics::Cells>>,
+    scroller: Option<Box<arrange::Scroller>>,
+    /// Scroll area that this control is the bar of.
+    bar_of: Option<Id>,
 }
 pub enum Input {
     Move(f32, f32),
@@ -168,6 +175,7 @@ pub struct Ui {
     pointer: Option<(f32, f32)>,
     copied: Option<String>,
     semantics: semantics::Pending,
+    arrange: arrange::Arrange,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -186,6 +194,7 @@ impl Default for Ui {
             pointer: None,
             copied: None,
             semantics: semantics::Pending::default(),
+            arrange: arrange::Arrange::default(),
             theme: Theme::DARK,
         }
     }
@@ -198,6 +207,12 @@ struct Inherited {
     enabled: bool,
     /// Inside the modal group, or there is none.
     reachable: bool,
+    /// Like `clip`, but scroll areas count as if they showed everything.
+    reach: Option<Rect>,
+    /// This control is visible or can be scrolled into view.
+    present: bool,
+    /// Inside a scroll area.
+    scrolls: bool,
 }
 impl Inherited {
     /// Add one control. The clip is None when nothing of it is visible.
@@ -206,7 +221,17 @@ impl Inherited {
             Some(outer) => node.rect.intersect(outer),
             None => node.rect.valid().then_some(node.rect),
         };
+        let reach = match self.reach {
+            Some(outer) => node.rect.intersect(outer),
+            None => node.rect.valid().then_some(node.rect),
+        };
         let inner = Self {
+            reach: match reach {
+                Some(_) if node.scroll => None,
+                reach => Some(reach.unwrap_or_default()),
+            },
+            present: reach.is_some(),
+            scrolls: self.scrolls || self.clip.is_some() && self.reach.is_none(),
             // An empty rectangle keeps everything below it hidden.
             clip: Some(clip.unwrap_or_default()),
             enabled: self.enabled && node.enabled,
@@ -320,6 +345,7 @@ impl Ui {
         let old = self.controls.node(slot).parent;
         if old != target {
             self.controls.set_parent(slot, target);
+            self.adopted(slot);
             self.touch(old, Stale::Own);
             self.touch(target, Stale::Own);
             self.touch(slot, Stale::Tree);
@@ -346,6 +372,10 @@ impl Ui {
         if self.below(self.pressed, slot) {
             self.pressed = None;
         }
+        self.keep_focus();
+    }
+    /// Move the focus on when its control can no longer have it.
+    fn keep_focus(&mut self) {
         if let Some(old) = self.focus
             && !self.interactive(old)
         {
@@ -384,9 +414,12 @@ impl Ui {
             tokens,
             modal,
             semantics,
+            arrange,
             ..
         } = self;
-        controls.remove(slot, |id| {
+        controls.remove(slot, |node| {
+            let id = node.id;
+            arrange.forget(node);
             tokens.remove(&id);
             if *modal == Some(id) {
                 *modal = None;
@@ -424,6 +457,7 @@ impl Ui {
             editor.reset(text.len())
         }
         self.changed(id);
+        self.resized(id);
         true
     }
     pub fn set_style(&mut self, id: Id, style: Style) {
@@ -475,8 +509,22 @@ impl Ui {
                 .controls
                 .path(slot)
                 .all(|p| self.controls.node(p).enabled)
-            && self.clip(slot).is_some()
+            && self.present(slot)
             && self.reachable(slot)
+    }
+    /// Whether a control is visible or can be scrolled into view.
+    fn present(&self, slot: Slot) -> bool {
+        let r = self.controls.node(slot).rect;
+        r.valid()
+            && self
+                .controls
+                .path(slot)
+                .skip(1)
+                .try_fold(r, |r, p| match self.controls.node(p) {
+                    p if p.scroll => p.rect.valid().then_some(p.rect),
+                    p => r.intersect(p.rect),
+                })
+                .is_some()
     }
     fn next_focus(&self, reverse: bool) -> Option<Id> {
         // The order is a ring through ROOT, which is also the start when
@@ -525,6 +573,8 @@ impl Ui {
         self.hover
     }
     pub fn input(&mut self, input: Input) -> Response {
+        let moved = matches!(input, Input::Move(..) | Input::Down);
+        let chosen = matches!(input, Input::Tab { .. } | Input::Focus(_) | Input::Click(_));
         let before = (self.focus, self.hover, self.pressed);
         let cancelled = matches!(input, Input::Cancel) && self.edit(Edit::Cancel, false);
         let mut activated = None;
@@ -609,10 +659,22 @@ impl Ui {
         {
             self.mark(id);
         }
+        let mut scrolled = false;
+        if moved && let Some(id) = self.pressed {
+            scrolled = self.drag_bar(id);
+        } else if self.pressed.is_none()
+            && let Some(id) = before.2
+        {
+            self.release_bar(id);
+        }
+        if chosen && let Some(id) = self.focus {
+            scrolled |= self.reveal(id);
+        }
         Response {
             secondary,
             outside,
             changed: cancelled
+                || scrolled
                 || shown != self.keyboard
                 || before != (self.focus, self.hover, self.pressed),
             activated: activated
@@ -763,7 +825,7 @@ impl Ui {
             if let Some(image) = image {
                 let (w, h) = image.size();
                 scene.blit(
-                    r.x + (r.w - w as f32) * c.align.offset(),
+                    r.x + (r.w - w as f32) * self.offset(c.align),
                     r.y + (r.h - h as f32) * 0.5,
                     image,
                     clip,

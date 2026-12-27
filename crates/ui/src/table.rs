@@ -132,20 +132,21 @@ impl Table {
         } else {
             HEADER
         };
-        self.rows = Rect::new(
-            bounds.x,
-            bounds.y + header,
+        let rows = Rect::new(
+            0.,
+            header,
             (bounds.w - BAR).max(0.),
             (bounds.h - header).max(0.),
         );
+        self.rows = ui.inside(bounds, rows);
         let tracks: Vec<Track> = self.columns.iter().map(|c| c.track).collect();
         let line = Rect::new(0., 0., self.rows.w, self.height);
         let mut stack = Stack::default();
         self.cells = stack.arrange(line, Axis::Horizontal, 0., &tracks).to_vec();
         self.areas = self.cells().collect();
         for (id, cell) in self.heads.iter().zip(&self.cells) {
-            let r = Rect::new(bounds.x + cell.x, bounds.y, cell.w, header);
-            ui.set_bounds(*id, r);
+            let r = Rect::new(cell.x, 0., cell.w, header);
+            ui.set_bounds(*id, ui.inside(bounds, r));
         }
         self.draw_header(ui);
         self.scroll_to(self.offset);
@@ -230,7 +231,7 @@ impl Table {
             ui.set_kind(id, Kind::Row { selected });
         }
         let r = self.rows;
-        let bar = Rect::new(r.x + r.w, r.y, BAR, r.h);
+        let bar = ui.inside(r, Rect::new(r.w, 0., BAR, r.h));
         let height = self.count as f64 * f64::from(self.height);
         self.bar.layout(ui, bar, height, self.offset);
     }

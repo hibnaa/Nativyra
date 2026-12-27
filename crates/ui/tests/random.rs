@@ -98,6 +98,8 @@ impl Host {
         }
     }
     fn frame(&mut self, what: impl std::fmt::Display) {
+        self.ui.layout(&mut self.text, self.v);
+        assert!(!self.ui.layout(&mut self.text, self.v), "settled, {what}");
         let scene = self.ui.scene(self.v, &mut self.text);
         self.rects = !self.rects;
         let damage = if self.rects {
@@ -164,7 +166,7 @@ fn incremental_painting_and_semantics_equal_full_ones() {
             );
             let ui = &mut h.ui;
             let id = (!ids.is_empty()).then(|| ids[r.below(ids.len())]);
-            let op = match (r.below(26), id) {
+            let op = match (r.below(30), id) {
                 (0, _) | (_, None) => {
                     let id = match r.below(5) {
                         0 => ui.label("Label", 14., Align::Start),
@@ -322,6 +324,44 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                         _ => ui.set_name(i, r.pick(&["Name", "Other"])),
                     }
                     "describe"
+                }
+                (26 | 27, Some(i)) => {
+                    let mut layout = match r.below(4) {
+                        0 => Layout::row(3.),
+                        1 => Layout::grid([GridTrack::Auto, GridTrack::Fraction(1.)], 2.),
+                        2 => Layout::stack(),
+                        _ => Layout::column(2.),
+                    };
+                    layout.scroll = r.flip();
+                    layout.grow = r.pick(&[0., 1.]);
+                    layout.padding = Edges::all(r.pick(&[0., 3.]));
+                    if r.flip() {
+                        (layout.width, layout.height) = (rect.w.into(), rect.h.into());
+                    }
+                    ui.set_layout(i, (r.below(5) > 0).then_some(layout));
+                    "set_layout"
+                }
+                (28, Some(i)) => {
+                    match r.below(5) {
+                        0 => {
+                            ui.set_hidden(i, r.flip());
+                        }
+                        1 => {
+                            ui.scroll_to(i, r.range(0., 60.).into());
+                        }
+                        2 => {
+                            ui.reveal(i);
+                        }
+                        3 => ui.set_direction(r.pick(&[
+                            Direction::LeftToRight,
+                            Direction::LeftToRight,
+                            Direction::RightToLeft,
+                        ])),
+                        _ => {
+                            ui.wheel(r.range(-50., 50.).into());
+                        }
+                    }
+                    "scroll"
                 }
                 (_, Some(i)) => {
                     match r.below(5) {

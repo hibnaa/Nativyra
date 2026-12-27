@@ -650,13 +650,14 @@ impl Ui {
             return;
         };
         let r = interior(self.controls.node(slot).rect.scale(v.scale()), v.scale());
+        let mirrored = self.mirrored();
         let c = self.controls.content_mut(slot);
         let Some(e) = c.editor.as_mut() else { return };
         e.cancel();
         let size = (c.size * v.scale()).min(r.h / 1.4);
         let (line, caret, _) = e.display(&c.text);
         let laid = Line::new(text, &line, size);
-        let scroll = laid.scroll(text, caret, r.w);
+        let scroll = laid.scroll(text, caret, r.w, mirrored);
         if let Some(hit) = laid.hit(text, x * v.scale() - r.x + scroll) {
             let at = e.undisplay(&c.text, hit);
             // Masked words would tell where the spaces are.
@@ -754,11 +755,9 @@ impl Ui {
         let size = (c.size * scale).min(r.h / 1.4);
         let (line, caret, selection) = editor.display(&c.text);
         let laid = Line::new(text, &line, size);
-        let scroll = if focused {
-            laid.scroll(text, caret, r.w)
-        } else {
-            0.
-        };
+        // Without the focus a long value shows its start.
+        let shown = if focused { caret } else { 0 };
+        let scroll = laid.scroll(text, shown, r.w, self.mirrored());
         let x = (r.x - scroll).round();
         if focused {
             let mut tint = rgb(t.accent);
@@ -778,7 +777,8 @@ impl Ui {
             let color = Paint(Ink::Foreground, 130).resolve(t);
             if let Some(image) = text.elided_label(hint, size, color, r.w) {
                 let y = r.y + (r.h - image.size().1 as f32) * 0.5;
-                scene.blit(r.x, y, image, clip);
+                let free = r.w - image.size().0 as f32;
+                scene.blit(r.x + free * self.offset(Align::Start), y, image, clip);
             }
         }
         let mut fg = rgb(t.foreground);
@@ -889,8 +889,13 @@ impl<'a> Line<'a> {
         let spans = extent(shaper, line, self.size, 0..before.len());
         part.x + spans.iter().map(|s| s.1).sum::<f32>()
     }
-    /// Offset that keeps the caret in view.
-    fn scroll(&self, shaper: &mut Text, caret: usize, width: f32) -> f32 {
+    /// Offset that keeps the caret in view. Negative for a short line at the
+    /// right edge of a mirrored field.
+    fn scroll(&self, shaper: &mut Text, caret: usize, width: f32, mirrored: bool) -> f32 {
+        let end = self.parts.last().map_or(0., |p| p.x + p.w);
+        if mirrored && end + 2. < width {
+            return end + 2. - width;
+        }
         (self.position(shaper, caret) - width + 2.).max(0.)
     }
     fn spans(&self, shaper: &mut Text, range: Range<usize>) -> Vec<(f32, f32)> {

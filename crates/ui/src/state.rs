@@ -46,6 +46,7 @@ impl Ui {
                 editor.reset(control.text.len());
             }
             self.changed(id);
+            self.resized(id);
         }
         true
     }
@@ -100,6 +101,7 @@ impl Ui {
                     editor.reset(value.len());
                 }
                 self.changed(id);
+                self.resized(id);
             }
             self.signals.get_mut(&key).unwrap().subscribers = subscribers;
         }

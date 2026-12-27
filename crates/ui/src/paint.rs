@@ -36,7 +36,8 @@ impl Paint {
         c
     }
 }
-/// Rectangles are relative to the control's top left corner.
+/// Rectangles are relative to the control's top left corner, or the top right
+/// one in a right-to-left interface.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     Fill {
@@ -184,6 +185,7 @@ impl Ui {
         {
             (c.size, c.align, c.overflow) = (size, align, overflow);
             self.mark(id);
+            self.resized(id);
         }
     }
     /// Choose how a label or button treats text that is too wide.
@@ -193,6 +195,7 @@ impl Ui {
         {
             c.overflow = overflow;
             self.mark(id);
+            self.resized(id);
         }
     }
     /// Leave a control out of Tab navigation, for example list rows that are
@@ -297,6 +300,25 @@ impl Ui {
         self.copied.take()
     }
 
+    /// Part of the free space that lies left of a text.
+    pub(super) fn offset(&self, align: Align) -> f32 {
+        match align {
+            Align::Center => 0.5,
+            Align::Start if self.mirrored() => 1.,
+            Align::End if self.mirrored() => 0.,
+            Align::Start => 0.,
+            Align::End => 1.,
+        }
+    }
+    /// Window rectangle of a part of a control.
+    pub(super) fn inside(&self, control: Rect, part: Rect) -> Rect {
+        let x = if self.mirrored() {
+            control.w - part.x - part.w
+        } else {
+            part.x
+        };
+        Rect::new(control.x + x, control.y + part.y, part.w, part.h)
+    }
     pub(super) fn draw_pieces(
         &self,
         item: &Painted,
@@ -309,7 +331,7 @@ impl Ui {
         let bounds = self.controls.node(item.slot).rect;
         let clip = item.clip;
         let dim = if item.enabled { 255 } else { 100 };
-        let place = |r: Rect| Rect::new(bounds.x + r.x, bounds.y + r.y, r.w, r.h).scale(scale);
+        let place = |r: Rect| self.inside(bounds, r).scale(scale);
         let fade = |mut color: [u8; 4]| {
             color[3] = (u32::from(color[3]) * dim / 255) as u8;
             color
@@ -351,22 +373,13 @@ impl Ui {
                     };
                     let (w, h) = image.size();
                     scene.blit(
-                        r.x + (r.w - w as f32) * align.offset(),
+                        r.x + (r.w - w as f32) * self.offset(*align),
                         r.y + (r.h - h as f32) * 0.5,
                         image,
                         clip,
                     );
                 }
             }
-        }
-    }
-}
-impl Align {
-    pub(super) fn offset(self) -> f32 {
-        match self {
-            Align::Start => 0.,
-            Align::Center => 0.5,
-            Align::End => 1.,
         }
     }
 }

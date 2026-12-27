@@ -248,6 +248,9 @@ impl Ui {
             clip: None,
             enabled: true,
             reachable: self.modal.is_none(),
+            reach: None,
+            present: true,
+            scrolls: false,
         }
     }
     fn child_nodes(&self, slot: Slot) -> Vec<NodeId> {
@@ -264,7 +267,7 @@ impl Ui {
     ) -> (NodeId, Node) {
         let entry = self.controls.node(slot);
         let c = self.controls.content(slot);
-        let interactive = entry.target && state.enabled && state.reachable && clip.is_some();
+        let interactive = entry.target && state.enabled && state.reachable && state.present;
         let mut node = Node::new(if entry.group {
             Role::Group
         } else if c.editor.is_some() {
@@ -370,9 +373,20 @@ impl Ui {
         if !state.enabled {
             node.set_disabled()
         }
-        match clip.map(|r| r.scale(scale)).filter(|r| r.valid()) {
+        // Content that is scrolled out keeps its real place, so that it can be
+        // found and asked for.
+        let shown = clip.or(state.present.then_some(entry.rect));
+        match shown.map(|r| r.scale(scale)).filter(|r| r.valid()) {
             None => node.set_hidden(),
             Some(r) => node.set_bounds(physical(r)),
+        }
+        if state.scrolls && state.present {
+            node.add_action(Action::ScrollIntoView);
+        }
+        if entry.scroll {
+            node.set_role(Role::ScrollView);
+            node.set_clips_children();
+            self.describe_scroll(slot, &mut node);
         }
         for child in self.controls.children(slot) {
             node.push_child(self.id(child).node());
@@ -389,7 +403,7 @@ impl Ui {
                 if let Some(row) = c.set_position {
                     cell.set_row_index(row);
                 }
-                let r = Rect::new(entry.rect.x + area.x, entry.rect.y + area.y, area.w, area.h);
+                let r = self.inside(entry.rect, *area);
                 match clip.and_then(|clip| r.intersect(clip)) {
                     None => cell.set_hidden(),
                     Some(r) => cell.set_bounds(physical(r.scale(scale))),
@@ -528,6 +542,10 @@ impl Ui {
         match action {
             Action::Click => self.input(Input::Click(id)),
             Action::Focus => self.input(Input::Focus(id)),
+            Action::ScrollIntoView => Response {
+                changed: self.reveal(id),
+                ..Default::default()
+            },
             _ => Response::default(),
         }
     }

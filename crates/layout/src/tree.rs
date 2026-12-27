@@ -409,6 +409,12 @@ impl LayoutTree {
             generation: self.node(slot).generation,
         })
     }
+    /// Take a node with everything below it out of its parent.
+    pub fn take_out(&mut self, id: LayoutId) {
+        if let Some(slot) = self.slot(id) {
+            self.detach(slot);
+        }
+    }
     fn detach(&mut self, slot: Slot) {
         let node = self.node_mut(slot);
         let (parent, left, right) = (node.parent, node.previous, node.next);
