@@ -176,8 +176,16 @@ fn editing() {
     let ok = ui.edit(Edit::Insert(&"x".repeat(600)), false);
     say("paste_over_512_bytes", ok, format!("insert accepted={ok}; field length={}", ui.text(f).unwrap().len()));
     let mut t = Text::default();
-    let shrunk = t.fitted_label("A fairly ordinary sentence in a narrow label", 14., rgb(0), 80.).unwrap();
-    say("default_label_keeps_readable_size", shrunk.size().1 >= 14, format!("14 px text in 80 px wide label is drawn {} px tall", shrunk.size().1));
+    // Rows with ink in a label that is much too narrow for its text.
+    let mut l = Ui::default();
+    let id = l.label("A fairly ordinary sentence in a narrow label", 14., Align::Start);
+    l.set_bounds(id, Rect::new(0., 0., 80., 40.));
+    let v = Viewport::new(80, 40, 1.).unwrap();
+    let mut px = vec![0; 80 * 40];
+    let scene = l.scene(v, &mut t);
+    scene.paint(&mut px, scene.bounds()).unwrap();
+    let ink = px.chunks(80).filter(|row| row.iter().any(|&p| p != px[0])).count();
+    say("default_label_keeps_readable_size", ink >= 10, format!("text in an 80 px wide label has ink on {ink} rows"));
     for scale in [1.0f32, 1.5, 2.] {
         let limit = (1..=512).find(|&n| t.measure(&"m".repeat(n), 18. * scale).unwrap().0 > 4096.);
         let prose = "the quick brown fox jumps over ".repeat(17);
@@ -189,8 +197,10 @@ fn editing() {
     u.set_bounds(a, Rect::new(0., 0., 9., 9.));
     let v = Viewport::new(9, 9, 1.).unwrap();
     u.take_damage(v);
+    u.take_semantics_change();
     u.set_name(a, "New name");
-    say("accessible_name_change_requests_frame", u.take_damage(v).is_some(), "set_name leaves no damage; tree is refreshed only by the next unrelated frame");
+    let told = u.take_semantics_change();
+    say("accessible_name_change_is_announced", told, format!("reported without a frame={told}"));
     let mut m = Menu::default();
     let items: Vec<_> = (0..40).map(|i| MenuItem::new(format!("{i}"))).collect();
     let mut u = Ui::default();

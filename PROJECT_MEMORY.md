@@ -106,7 +106,7 @@ Worth knowing:
 - GPU tests hold a process-wide lock. Many instances created in parallel crash the Vulkan loader on Linux and WARP on ARM64, without our code being involved. Applications share one device through Gpu::share.
 - winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 (RUSTSEC-2026-0724) before accesskit does, so the audit workflow fails until then or until the owner accepts a documented exception.
 - WSLg's compositor crashes with software presentation on Wayland (PLT-03). Judge Wayland on a real desktop.
-- The probe of the audit harness still prints DEFECT for ACC-02 and LAY-04. The status report explains why.
+- The probe of the audit harness prints DEFECT only for texts in cells of a few pixels.
 - Partial redraw on the GPU was examined and left out: the swapchain dominates, not drawing.
 
 Next:

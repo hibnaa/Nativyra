@@ -11,7 +11,7 @@ Denetim `082bcc0` üzerinde yapıldı. Düzeltmeler `feature/audit-fixes` dalın
 | Bulgu | Durum | Sonuç veya kalan iş |
 |---|---|---|
 | ACC-01 | Giderildi | Yardımcı teknolojiye yalnızca değişen düğümler gidiyor |
-| ACC-02 | Giderildi | Ad ve canlı bölge değişikliği kare beklemeden duyuruluyor, UI Automation testi var. `probe` hâlâ `DEFECT` yazar, çünkü kare istenmesini arıyor |
+| ACC-02 | Giderildi | Ad ve canlı bölge değişikliği kare beklemeden duyuruluyor, UI Automation testi var. |
 | ACC-03 | Kısmen | İmleç, seçim ve karakter konumları UI Automation ile okunuyor. Gerçek ekran okuyucuyla denenmedi |
 | ACC-04 | Giderildi | Karşıtlık, metin ölçeği ve hareket tercihi okunuyor, `Ui::set_text_scale` var |
 | ARC-01 | Giderildi | Kontroller bağlı bir arenada |
@@ -45,7 +45,7 @@ Denetim `082bcc0` üzerinde yapıldı. Düzeltmeler `feature/audit-fixes` dalın
 | LAY-01 | Giderildi | Satır, sütun, ızgara, yığın ve içerikten boyut |
 | LAY-02 | Giderildi | 10.000 kontrolü tek tek kaldırmak 3,5 s yerine 1,8 ms |
 | LAY-03 | Giderildi | 100.000 başka kontrolle liste kaydırma 1,7 ms yerine 2,4 µs |
-| LAY-04 | Giderildi | Etiketler üç noktayla bitiyor. `probe` alt düzey `fitted_label` işlevini denediği için hâlâ `DEFECT` yazar |
+| LAY-04 | Giderildi | Etiketler üç noktayla bitiyor. |
 | LAY-05 | Giderildi | Uzun menü kayıyor, 40 öğenin 40'ına ulaşılıyor |
 | MEM-01 | Kısmen | Tek pencere özel bellek 153,5 MiB yerine 139,0 MiB. Dört pencere 362 MiB yerine 225 MiB. Kalan sürücüye ait |
 | MEM-02 | Giderildi | Aynı iş parçacığındaki bağlamlar yazı tiplerini paylaşıyor |
@@ -71,7 +71,7 @@ Denetim `082bcc0` üzerinde yapıldı. Düzeltmeler `feature/audit-fixes` dalın
 
 ## Son ölçüm
 
-Aynı makinede, aynı araçla, eski ve yeni sürüm dönüşümlü çalıştırıldı. Ham veriler `benchmark-data/raw/after/` içinde. Bilgisayarda başka uygulamalar açıktı, bu yüzden 1,2 katın altındaki farklar yorumlanmadı. 162/107 s derleme, dört pencereli bellek ve pencerenin 10 ms'de gizlenmesi geliştirme sırasında ayrı ölçüldü.
+Aynı makinede, aynı araçla, eski ve yeni sürüm dönüşümlü çalıştırıldı. Ham veriler `benchmark-data/raw/after/` içinde. `probe` iki yerde eski davranışı aradığı için bu koşuda `DEFECT` yazdı (etiket boyutu ve erişilebilir ad), sonradan güncellendi. Bilgisayarda başka uygulamalar açıktı, bu yüzden 1,2 katın altındaki farklar yorumlanmadı. 162/107 s derleme, dört pencereli bellek ve pencerenin 10 ms'de gizlenmesi geliştirme sırasında ayrı ölçüldü.
 
 | Ölçüm | Önce | Sonra |
 |---|---:|---:|
