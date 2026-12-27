@@ -104,6 +104,20 @@ pub enum Kind {
     ScrollBar(f64),
     Image,
 }
+/// What happens to a line that is wider than its control.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Overflow {
+    /// Keep the size and end in an ellipsis.
+    #[default]
+    Elide,
+    /// Set the text smaller, down to `minimum` logical pixels, and only then
+    /// end in an ellipsis. For short values such as a calculator result.
+    Fit { minimum: f32 },
+}
+impl Overflow {
+    /// Smallest size that [`Ui::set_font`] shrinks to.
+    pub const READABLE: f32 = 9.;
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cursor {
     Default,
@@ -132,13 +146,28 @@ impl Ui {
             self.changed(id);
         }
     }
-    /// Text size, placement and whether long text ends in an ellipsis instead
-    /// of being set smaller.
+    /// Text size, placement and whether long text ends in an ellipsis. Pass
+    /// false to shrink it first, but never below [`Overflow::READABLE`].
     pub fn set_font(&mut self, id: Id, size: f32, align: Align, elide: bool) {
+        let overflow = if elide {
+            Overflow::Elide
+        } else {
+            let minimum = Overflow::READABLE;
+            Overflow::Fit { minimum }
+        };
         if let Some(c) = self.control_mut(id)
-            && (c.size, c.align, c.elide) != (size, align, elide)
+            && (c.size, c.align, c.overflow) != (size, align, overflow)
         {
-            (c.size, c.align, c.elide) = (size, align, elide);
+            (c.size, c.align, c.overflow) = (size, align, overflow);
+            self.mark(id);
+        }
+    }
+    /// Choose how a label or button treats text that is too wide.
+    pub fn set_overflow(&mut self, id: Id, overflow: Overflow) {
+        if let Some(c) = self.control_mut(id)
+            && c.overflow != overflow
+        {
+            c.overflow = overflow;
             self.mark(id);
         }
     }
@@ -365,6 +394,40 @@ mod tests {
         u.input(Input::Move(30., 30.));
         assert_eq!(u.input(Input::Secondary).secondary, Some(behind));
         assert_eq!(u.pressed(), None);
+    }
+
+    #[test]
+    fn long_labels_stay_readable() {
+        let mut u = Ui::default();
+        let v = Viewport::new(80, 30, 1.).unwrap();
+        let id = u.label("A fairly ordinary sentence", 14., Align::Start);
+        u.set_bounds(id, Rect::new(0., 0., 80., 30.));
+        let mut text = Text::default();
+        let mut drawn = |u: &Ui| {
+            let mut pixels = vec![0; 80 * 30];
+            u.scene(v, &mut text)
+                .paint(&mut pixels, v.bounds())
+                .unwrap();
+            pixels
+        };
+        let elided = drawn(&u);
+        u.set_overflow(id, Overflow::Fit { minimum: 14. });
+        assert!(drawn(&u) == elided, "no room to shrink");
+        u.set_overflow(id, Overflow::Fit { minimum: 1. });
+        assert!(u.take_damage(v).is_some());
+        let tiny = drawn(&u);
+        assert!(tiny != elided);
+        // The former behavior shrank without a limit.
+        u.set_font(id, 14., Align::Start, false);
+        let limited = drawn(&u);
+        assert!(limited != tiny && limited != elided);
+        u.set_font(id, 14., Align::Start, true);
+        assert!(drawn(&u) == elided);
+        // Text that fits looks the same either way.
+        u.set_text(id, "Short");
+        let short = drawn(&u);
+        u.set_overflow(id, Overflow::Fit { minimum: 9. });
+        assert!(drawn(&u) == short);
     }
 
     #[test]

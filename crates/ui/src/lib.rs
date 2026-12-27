@@ -15,7 +15,7 @@ pub use list::VirtualList;
 pub use menu::{Menu, MenuItem};
 use nativyra_core::{Rect, Viewport};
 use nativyra_render::{Scene, Text, rgb};
-pub use paint::{Cursor, Ink, Kind, Paint, Piece};
+pub use paint::{Cursor, Ink, Kind, Overflow, Paint, Piece};
 pub use route::{Activation, Phase, Propagation};
 pub use scroll::Scrollbar;
 pub use state::TextSignal;
@@ -115,7 +115,7 @@ struct Control {
     live: bool,
     pieces: Vec<Piece>,
     kind: Option<Kind>,
-    elide: bool,
+    overflow: Overflow,
     panel: Option<(Paint, f32)>,
     placeholder: Option<String>,
 }
@@ -749,10 +749,16 @@ impl Ui {
                 0.
             };
             let r = Rect::new(r.x + pad, r.y, r.w - 2. * pad, r.h);
-            let image = if c.elide {
-                text.elided_label(&c.text, size, color, r.w)
-            } else {
-                text.fitted_label(&c.text, size, color, r.w)
+            let image = match c.overflow {
+                Overflow::Elide => text.elided_label(&c.text, size, color, r.w),
+                Overflow::Fit { minimum } => {
+                    // A bounded height may already be below the minimum.
+                    let minimum = (minimum * s).min(size);
+                    let height = (minimum * 1.4).ceil() as u32;
+                    text.fitted_label(&c.text, size, color, r.w)
+                        .filter(|image| image.size().1 >= height)
+                        .or_else(|| text.elided_label(&c.text, minimum, color, r.w))
+                }
             };
             if let Some(image) = image {
                 let (w, h) = image.size();
