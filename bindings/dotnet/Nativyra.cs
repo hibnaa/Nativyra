@@ -16,7 +16,8 @@ public enum Input : uint
 
 public enum Edit : uint
 {
-    Left = 1, Right, Home, End, Backspace, Delete, SelectAll, CancelPreedit
+    Left = 1, Right, Home, End, Backspace, Delete, SelectAll, CancelPreedit,
+    WordLeft, WordRight, BackspaceWord, DeleteWord, Undo, Redo
 }
 
 internal static partial class Native
@@ -129,6 +130,14 @@ public sealed class Ui : IDisposable
     public Widget TextInput(string value = "") => new(Text(default, 4, value).Value);
     public bool Insert(Widget field, string value) => Text(field, 5, value).Changed != 0;
     public bool Preedit(Widget field, string value) => Text(field, 6, value).Changed != 0;
+    /// <summary>Clean the text, insert what fits and return the bytes left out.</summary>
+    public ulong Paste(Widget field, string value) => Text(field, 7, value).Value;
+    public void SetMaxLength(Widget field, uint bytes) =>
+        Native.Control(Handle, field.Value, 4, bytes).Checked();
+    public void SetMasked(Widget field, bool on) =>
+        Native.Control(Handle, field.Value, 5, on ? 1UL : 0UL).Checked();
+    public void SetReadOnly(Widget field, bool on) =>
+        Native.Control(Handle, field.Value, 6, on ? 1UL : 0UL).Checked();
     public bool EditField(Widget field, Edit op, bool extend = false) =>
         Native.EditField(Handle, field.Value, op, extend ? 1U : 0U).Checked().Changed != 0;
 

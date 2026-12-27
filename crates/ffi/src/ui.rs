@@ -13,6 +13,8 @@ use std::{
 const STALE: u32 = 4;
 const THREAD: u32 = 5;
 const CAPACITY: u32 = 6;
+/// Part of the v1 contract. Fields hold more after NV_MAX_LENGTH.
+const FIELD_BYTES: usize = 512;
 
 #[repr(C)]
 pub struct NvResult {
@@ -150,7 +152,8 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
             unsafe { std::slice::from_raw_parts(data, len as usize) }
         };
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
-        if text.contains(['\r', '\n', '\0']) {
+        // Pasted text is cleaned instead, see below.
+        if kind != 7 && text.contains(['\r', '\n', '\0']) {
             return Err(INVALID);
         }
         let ui = &mut ctx.ui;
@@ -166,7 +169,19 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
             (1, 0) => ui.label(text, 18., Align::Start),
             (2, 0) => ui.button(text, Style::Normal),
             (3, 0) if text.is_empty() => ui.group(Rect::default()),
-            (4, 0) => ui.text_input(text).ok_or(INVALID)?,
+            (4, 0) if text.len() <= FIELD_BYTES => {
+                let field = ui.text_input(text).ok_or(INVALID)?;
+                ui.set_max_len(field, FIELD_BYTES);
+                field
+            }
+            (7, _) => {
+                let target = resolve(ui, id)?;
+                if ui.editing() != Some(target) {
+                    return Err(INVALID);
+                }
+                let changed = ui.edit(Edit::Insert(text), false);
+                return Ok((changed, ui.truncated(target) as u64));
+            }
             (5 | 6, _) => {
                 let target = resolve(ui, id)?;
                 if ui.editing() != Some(target) || !ui.accepts_insertion(text) {
@@ -233,6 +248,12 @@ pub extern "C" fn nativyra_v1_ui_edit(handle: u64, id: u64, op: u32, extend: u32
             6 => Edit::Delete,
             7 => Edit::SelectAll,
             8 => Edit::Cancel,
+            9 => Edit::WordLeft,
+            10 => Edit::WordRight,
+            11 => Edit::BackspaceWord,
+            12 => Edit::DeleteWord,
+            13 => Edit::Undo,
+            14 => Edit::Redo,
             _ => return Err(INVALID),
         };
         Ok((ctx.ui.edit(edit, extend != 0), id))
@@ -272,6 +293,14 @@ pub extern "C" fn nativyra_v1_ui_control(handle: u64, id: u64, op: u32, arg: u64
                     return Err(INVALID);
                 }
             }
+            4 => {
+                let bytes = usize::try_from(arg).map_err(|_| INVALID)?;
+                if !ui.set_max_len(id, bytes) {
+                    return Err(INVALID);
+                }
+            }
+            5 if arg <= 1 => ui.set_masked(id, arg == 1),
+            6 if arg <= 1 => ui.set_read_only(id, arg == 1),
             _ => return Err(INVALID),
         }
         Ok((true, 0))

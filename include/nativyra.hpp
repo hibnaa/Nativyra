@@ -68,6 +68,17 @@ public:
     }
     bool insert(Id id, std::string_view value) { return text(id, NV_INSERT, value).changed != 0; }
     bool preedit(Id id, std::string_view value) { return text(id, NV_PREEDIT, value).changed != 0; }
+    /// Clean the text, insert what fits and return the bytes left out.
+    uint64_t paste(Id id, std::string_view value) { return text(id, NV_PASTE, value).value; }
+    void max_length(Id id, uint64_t bytes) {
+        checked(nativyra_v1_ui_control(handle_, id.value, NV_MAX_LENGTH, bytes));
+    }
+    void masked(Id id, bool on) {
+        checked(nativyra_v1_ui_control(handle_, id.value, NV_MASKED, on));
+    }
+    void read_only(Id id, bool on) {
+        checked(nativyra_v1_ui_control(handle_, id.value, NV_READ_ONLY, on));
+    }
     bool edit(Id id, NvEdit op, bool extend = false) {
         return checked(nativyra_v1_ui_edit(handle_, id.value, op, extend)).changed != 0;
     }

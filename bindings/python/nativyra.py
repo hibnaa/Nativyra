@@ -100,6 +100,12 @@ class Edit(IntEnum):
     DELETE = 6
     SELECT_ALL = 7
     CANCEL_PREEDIT = 8
+    WORD_LEFT = 9
+    WORD_RIGHT = 10
+    BACKSPACE_WORD = 11
+    DELETE_WORD = 12
+    UNDO = 13
+    REDO = 14
 
 
 class _Result(c.Structure):
@@ -168,6 +174,10 @@ class Ui:
     def preedit(self, widget: int, value: str) -> bool:
         return bool(self._text(widget, 6, value).changed)
 
+    def paste(self, widget: int, value: str) -> int:
+        """Clean the text, insert what fits and return the bytes left out."""
+        return self._text(widget, 7, value).value
+
     def edit(self, widget: int, op: Edit, *, extend: bool = False) -> bool:
         result = self._lib.nativyra_v1_ui_edit(
             self._handle, _unsigned(widget, 64), Edit(op), int(bool(extend))
@@ -208,6 +218,15 @@ class Ui:
 
     def parent(self, widget: int, group: int | None) -> None:
         self._control(widget, 3, 0 if group is None else group)
+
+    def max_length(self, widget: int, size: int) -> None:
+        self._control(widget, 4, size)
+
+    def masked(self, widget: int, on: bool) -> None:
+        self._control(widget, 5, int(on))
+
+    def read_only(self, widget: int, on: bool) -> None:
+        self._control(widget, 6, int(on))
 
     def input(self, event: Event, target: int = 0, *, x: float = 0, y: float = 0) -> Response:
         result = self._lib.nativyra_v1_ui_input(
