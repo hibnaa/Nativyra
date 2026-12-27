@@ -309,6 +309,9 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                 }
                 (22, _) => {
                     h.resize(view(r.below(views.len())));
+                    if r.below(3) == 0 {
+                        h.ui.set_text_scale(r.pick(&[1., 1.3, 2.]));
+                    }
                     "resize"
                 }
                 (23, _) => {
@@ -930,6 +933,10 @@ fn order_matches_the_reference_model() {
                         continue;
                     }
                     let color = top.map_or(theme.background, |id| m.controls[&id].color);
+                    // A ring in the color of its button is set off by a gap.
+                    if top.is_some() && top == m.focus && pixel == theme.background {
+                        continue;
+                    }
                     assert_eq!(pixel, color, "pixel {},{}, {at}", i % W, i / W);
                 }
             }

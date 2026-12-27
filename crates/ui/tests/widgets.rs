@@ -996,3 +996,241 @@ fn images_and_icon_buttons_have_names() {
     assert!(a.ui.set_image_style(photo, Fit::Cover, Some(Paint::TEXT)));
     assert!(icons(&pixels(&mut a), r) >= 4900);
 }
+
+#[test]
+fn assistive_technology_opens_and_closes_submenus() {
+    let mut a = App::new();
+    let owner = a.build(|b| b.button("File").id());
+    let deep = vec![MenuItem::new("Deep")];
+    let sub = vec![MenuItem::new("Inner").submenu(deep), MenuItem::new("X")];
+    let items = vec![MenuItem::new("New"), MenuItem::new("Recent").submenu(sub)];
+    a.ui.open_menu(owner, None, 150., items);
+    a.layout();
+    let find = |a: &App, name: &str| {
+        let update = a.ui.semantics(a.v, "App");
+        let mut nodes = update.nodes.into_iter();
+        nodes.find(|n| n.1.role() == Role::MenuItem && n.1.label() == Some(name))
+    };
+    let (recent, node) = find(&a, "Recent").unwrap();
+    assert!(node.supports_action(Action::Expand) && !node.supports_action(Action::Collapse));
+    assert!(a.ui.perform(Action::Expand, recent, None).response.changed);
+    a.layout();
+    let (recent, node) = find(&a, "Recent").unwrap();
+    assert_eq!(node.is_expanded(), Some(true));
+    assert!(node.supports_action(Action::Collapse));
+    let inner = find(&a, "Inner").unwrap().0;
+    a.ui.perform(Action::Expand, inner, None);
+    a.layout();
+    assert!(find(&a, "Deep").is_some());
+    a.ui.perform(Action::Collapse, recent, None);
+    a.layout();
+    assert!(find(&a, "Inner").is_none() && find(&a, "New").is_some());
+}
+
+#[test]
+fn nothing_is_typed_behind_a_menu() {
+    let mut a = App::new();
+    let (field, other) = a.build(|b| (b.text_field("Name", "ab").id(), b.button("More").id()));
+    for owner in [field, other] {
+        a.ui.input(Input::Focus(field));
+        a.ui.edit(Edit::Preedit("x", None), false);
+        assert_eq!(a.ui.editing(), Some(field));
+        assert!(a.ui.open_menu(owner, None, 90., vec![MenuItem::new("A").enabled(false)]));
+        assert_eq!(a.ui.editing(), None);
+        assert!(!a.ui.edit(Edit::Insert("y"), false));
+        a.ui.close_popups();
+        assert_eq!(a.ui.editing(), Some(field));
+        // The composition ended with the menu.
+        assert!(!a.ui.edit(Edit::Cancel, false));
+        assert_eq!(a.ui.text(field), Some("ab"));
+    }
+}
+
+#[test]
+fn what_scrolls_has_a_height_in_rows_and_forms() {
+    let mut a = App::new();
+    let items = || (0..30).map(|i| TreeItem::new(i, 0, "Item")).collect();
+    let (row, tree, list, form) = a.build(|b| {
+        let layout = Layout {
+            height: 150.0.into(),
+            ..Layout::row(4.)
+        };
+        let (row, tree, list) = b.group(layout, |b| {
+            let row = b.parent();
+            let tree = b.tree_view("Files", items()).id();
+            let list = b.scroll(|b| {
+                for _ in 0..30 {
+                    b.label("Line");
+                }
+                b.parent()
+            });
+            (row, tree, list)
+        });
+        (
+            row,
+            tree,
+            list,
+            b.form(|b| b.tree_view("More", items()).id()),
+        )
+    });
+    let height = |id| a.ui.bounds(id).unwrap().h;
+    assert_eq!(
+        (height(row), height(tree), height(list)),
+        (150., 150., 150.)
+    );
+    assert!(height(form) >= 72.);
+}
+
+#[test]
+fn dialogs_start_at_the_default_button_or_first_text() {
+    for (field, answer) in [(false, 1), (true, 2)] {
+        let mut a = App::new();
+        let dialog = a.ui.open_dialog("Sure?", Layout::column(8.));
+        let ids = a.ui.build(dialog, |b| {
+            let text = field.then(|| b.text_field("Why", "").id());
+            let ids = [b.button("Cancel").id(), b.button("Delete").id()];
+            b.ui().set_default(dialog, ids[1]);
+            [ids[0], ids[1], text.unwrap_or(ids[0])]
+        });
+        a.layout();
+        assert_eq!(a.ui.focused(), Some(ids[answer]));
+        // Hosts activate a focused button themselves.
+        let answer = a.ui.key(Press::Enter);
+        let answer = answer.unwrap_or_else(|| a.ui.input(Input::Activate));
+        assert_eq!(answer.activated, Some(ids[1]));
+    }
+}
+
+/// As in WCAG.
+fn contrast(a: u32, b: u32) -> f32 {
+    let light = |c: u32| {
+        let part = |s: u32| ((c >> s & 255) as f32 / 255.).powf(2.2);
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+#[test]
+fn buttons_rings_and_dialogs_stand_out_in_all_themes() {
+    for theme in [Theme::DARK, Theme::LIGHT, Theme::CONTRAST] {
+        let mut a = App::new();
+        a.ui.theme = theme;
+        let dialog = a.ui.open_dialog("Sure?", Layout::row(8.));
+        let (plain, accent) = a.ui.build(dialog, |b| {
+            let plain = b.button("Cancel").id();
+            (plain, b.button("Delete").accent().id())
+        });
+        a.layout();
+        a.ui.input(Input::Tab { reverse: false });
+        assert_eq!(a.ui.focused(), Some(accent));
+        a.layout();
+        let shot = pixels(&mut a);
+        // Colors on the way from the left into the middle of a control.
+        let way = |id, from: i32, to: i32| {
+            let r = a.ui.bounds(id).unwrap();
+            let (x, y) = (r.x.round() as i32, (r.y + r.h * 0.5) as i32);
+            let mut found: Vec<u32> = Vec::new();
+            for x in x + from..x + to {
+                let color = shot[(y * 400 + x) as usize] & 0xffffff;
+                if found.last() != Some(&color) {
+                    found.push(color);
+                }
+            }
+            found
+        };
+        let button = way(plain, -2, 6);
+        assert!(button.len() >= 3, "border and face: {button:x?}");
+        let edge = way(dialog, -2, 3);
+        assert!(edge.len() >= 3, "border: {edge:x?}");
+        let ring = way(accent, -4, 7);
+        // Outside, ring, gap and button, maybe with blended pixels between.
+        let place = |color| ring.iter().position(|&c| c == color).unwrap();
+        let (line, gap) = (place(theme.focus), place(theme.background));
+        assert!(0 < line && line < gap && gap < place(theme.accent));
+        for next_to in [ring[0], theme.background] {
+            assert!(contrast(next_to, theme.focus) >= 3., "{ring:x?}");
+        }
+        assert!(contrast(theme.background, theme.accent) >= 3.);
+    }
+}
+
+#[test]
+fn an_open_submenu_marks_its_item() {
+    let mut a = App::new();
+    let owner = a.build(|b| b.button("File").id());
+    let sub = vec![MenuItem::new("One")];
+    let items = vec![MenuItem::new("A"), MenuItem::new("Recent").submenu(sub)];
+    a.ui.open_menu(owner, Some((20., 100.)), 120., items);
+    a.keys([Press::Down]);
+    let before = pixels(&mut a);
+    a.keys([Press::Down, Press::Right]);
+    let after = pixels(&mut a);
+    // Below the first row, left of the text of the second.
+    let at = (100 + 5 + 30 + 15) * 400 + 20 + 12;
+    assert_ne!(before[at], after[at]);
+}
+
+#[test]
+fn the_ring_of_a_tree_lies_above_its_rows() {
+    let mut a = App::new();
+    let tree = a.build(|b| {
+        let items = (0..30).map(|i| TreeItem::new(i, 0, "Item"));
+        b.tree_view("Files", items.collect()).id()
+    });
+    a.ui.input(Input::Tab { reverse: false });
+    assert_eq!(a.ui.focused(), Some(tree));
+    a.keys([Press::Down, Press::Down]);
+    let shot = pixels(&mut a);
+    let r = a.ui.bounds(tree).unwrap();
+    let focus = a.ui.theme.focus;
+    for y in r.y as usize + 6..(r.y + r.h) as usize - 6 {
+        for x in [r.x as usize, (r.x + r.w) as usize - 1] {
+            assert_eq!(shot[y * 400 + x] & 0xffffff, focus, "{x} {y}");
+        }
+    }
+}
+
+#[test]
+fn text_scale_changes_text_and_natural_sizes() {
+    let mut a = App::new();
+    let (label, button, field, fixed, tree) = a.build(|b| {
+        let items = (0..30).map(|i| TreeItem::new(i, 0, "Item"));
+        (
+            b.label("Some words").id(),
+            b.button("Save").id(),
+            b.text_field("Name", "value").id(),
+            b.button("Fixed").height(40.).id(),
+            b.tree_view("Files", items.collect()).id(),
+        )
+    });
+    let heights = |a: &App| [label, button, field, fixed].map(|id| a.ui.bounds(id).unwrap().h);
+    let rows = |a: &App| {
+        let update = a.ui.semantics(a.v, "App");
+        let mut rows = update.nodes.iter().filter(|n| n.1.role() == Role::TreeItem);
+        let row = rows.next().unwrap().1.bounds().unwrap();
+        (row.y1 - row.y0).round()
+    };
+    let (before, row, shot) = (heights(&a), rows(&a), pixels(&mut a));
+    assert!(a.ui.set_text_scale(2.));
+    a.layout();
+    assert!(a.ui.take_damage(a.v).is_some());
+    let after = heights(&a);
+    assert_eq!(after[3], 40.);
+    assert!(after[0] >= before[0] * 1.9, "{before:?} {after:?}");
+    assert!(after[1] >= before[1] + 18. && after[2] >= before[2] + 18.);
+    assert_eq!((row, rows(&a)), (24., 48.));
+    a.ui.open_menu(button, None, 60., vec![MenuItem::new("A")]);
+    a.layout();
+    let item = a.ui.semantics(a.v, "").nodes;
+    let item = item.iter().find(|n| n.1.role() == Role::MenuItem).unwrap();
+    let r = item.1.bounds().unwrap();
+    assert_eq!((r.y1 - r.y0, r.x1 - r.x0), (60., 110.));
+    // Back to where it was, pixel by pixel.
+    assert!(a.ui.set_text_scale(1.));
+    a.layout();
+    assert!(!a.ui.is_expanded(button));
+    assert_eq!(heights(&a), before);
+    assert!(pixels(&mut a) == shot);
+    assert!(a.ui.set_text_scale(99.) && a.ui.text_scale() == 4. && tree != label);
+}

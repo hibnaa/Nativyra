@@ -369,7 +369,7 @@ impl Ui {
         scale: f32,
     ) -> (f32, f32) {
         let c = self.controls.content(slot);
-        let size = c.size * scale;
+        let size = self.font(c) * scale;
         if area.framed {
             let line = (size * 1.4).ceil() / scale;
             let width = limit.map_or(arrange::FIELD * 1.5, |l| {
@@ -420,7 +420,7 @@ impl Ui {
         let id = self.id(slot);
         let r = self.text_area_room(slot, scale);
         let spans = self.styled(id, &area.spans);
-        let params = (c.size * scale, r.w, spans);
+        let params = (self.font(c) * scale, r.w, spans);
         let same = !area.stale && area.layout.is_some() && area.params == params;
         if same && (area.view, area.scale) == (r.h, scale) && !area.reveal {
             return;
@@ -462,7 +462,7 @@ impl Ui {
         let focused = self.focus == Some(self.id(slot));
         let mut key = Key {
             size: (r.w, r.h),
-            font: c.size * scale,
+            font: self.font(c) * scale,
             masked: e.masked,
             mirrored,
             caret: None,
@@ -696,9 +696,9 @@ impl Ui {
         let spans = self.styled(id, &area.spans);
         let current = area.fresh();
         let p = match current {
-            Some(p) if area.params == (c.size * scale, r.w, spans.clone()) => p.clone(),
+            Some(p) if area.params == (self.font(c) * scale, r.w, spans.clone()) => p.clone(),
             // Drawn without a layout before.
-            _ => text.rich_paragraph(&e.displayed(&c.text), &spans, c.size * scale, r.w),
+            _ => text.rich_paragraph(&e.displayed(&c.text), &spans, self.font(c) * scale, r.w),
         };
         let (width, mirrored) = (r.w, self.mirrored());
         let top = (area.offset as f32 * scale).round();
@@ -727,7 +727,7 @@ impl Ui {
             && let Some(hint) = &c.placeholder
         {
             let color = Paint(Ink::Foreground, 130).resolve(t);
-            if let Some(image) = text.elided_label(hint, c.size * scale, color, r.w) {
+            if let Some(image) = text.elided_label(hint, self.font(c) * scale, color, r.w) {
                 let free = r.w - image.size().0 as f32;
                 scene.blit(r.x + free * self.offset(Align::Start), r.y, image, clip);
             }

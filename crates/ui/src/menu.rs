@@ -62,6 +62,8 @@ pub struct Menu {
     /// Bounds of the whole menu.
     view: Rect,
     previous: Option<Id>,
+    /// Scale of the text when it was opened.
+    scale: f32,
 }
 const ROW: f32 = 30.;
 const LINE: f32 = 9.;
@@ -81,6 +83,7 @@ impl Menu {
         window: Rect,
     ) {
         self.close(ui);
+        self.scale = ui.text_scale;
         let at = Rect::new(at.0, at.1, 0., 0.);
         let at = Rect {
             // A menu that does not fit moves instead of changing sides.
@@ -95,7 +98,7 @@ impl Menu {
         let mut end = 0.;
         self.tops.push(end);
         for item in items {
-            end += if item.separator { LINE } else { ROW };
+            end += if item.separator { LINE } else { self.row() };
             self.tops.push(end);
         }
         (end + 2. * PAD).min(window.h)
@@ -114,6 +117,8 @@ impl Menu {
         choice: Option<Option<usize>>,
     ) {
         self.previous = ui.focused();
+        self.scale = ui.text_scale;
+        let (tall, scale) = (self.row(), self.scale);
         let h = self.measure(items, window);
         self.view = overlay::beside(beside, (width, h), side, window, ui.mirrored());
         let w = self.view.w;
@@ -123,7 +128,7 @@ impl Menu {
         ui.set_size_of_set(face, items.iter().filter(|i| !i.separator).count());
         let mut position = 0;
         for (index, item) in items.iter().enumerate() {
-            let row = Rect::new(0., 0., w - 2. * PAD, ROW);
+            let row = Rect::new(0., 0., w - 2. * PAD, tall);
             if item.separator {
                 let id = ui.label("", 1., Align::Start);
                 ui.set_parent(id, Some(face));
@@ -139,23 +144,23 @@ impl Menu {
             ui.set_position_in_set(id, position);
             position += 1;
             let mut pieces = vec![Piece::text(
-                Rect::new(28., 0., row.w - 36., ROW),
+                Rect::new(28., 0., row.w - 36., tall),
                 item.label.as_str(),
-                14.,
+                14. * scale,
                 Paint::TEXT,
             )];
             if !item.hint.is_empty() {
-                let hint = Rect::new(28., 0., row.w - 38., ROW);
-                let hint = Piece::text(hint, item.hint.as_str(), 12., Paint::MUTED);
+                let hint = Rect::new(28., 0., row.w - 38., tall);
+                let hint = Piece::text(hint, item.hint.as_str(), 12. * scale, Paint::MUTED);
                 pieces.push(hint.aligned(Align::End));
             }
             if !item.items.is_empty() {
                 let sign = if ui.mirrored() { "‹" } else { "›" };
-                let end = Rect::new(28., 0., row.w - 38., ROW);
-                pieces.push(Piece::text(end, sign, 16., Paint::MUTED).aligned(Align::End));
+                let end = Rect::new(28., 0., row.w - 38., tall);
+                pieces.push(Piece::text(end, sign, 16. * scale, Paint::MUTED).aligned(Align::End));
             }
             if item.checked || choice.flatten() == Some(index) {
-                let dot = Rect::new(11., ROW * 0.5 - 3.5, 7., 7.);
+                let dot = Rect::new(11., tall * 0.5 - 3.5, 7., 7.);
                 pieces.push(Piece::fill(dot, 3.5, Paint::ACCENT));
             }
             ui.set_kind(
@@ -179,6 +184,9 @@ impl Menu {
         self.face = Some(face);
         self.place(ui, 0.);
         ui.push_modal(border, side == Side::After);
+    }
+    fn row(&self) -> f32 {
+        (ROW * self.scale).round()
     }
     pub(super) fn width(&self) -> f32 {
         self.view.w
@@ -260,7 +268,8 @@ impl Menu {
         let before = |i| usable.iter().copied().rev().find(|&u| u < i);
         // The farthest item within one page, or at least the next one.
         let page = |from: usize, down: bool| {
-            let near = |&u: &usize| (self.tops[u] - self.tops[from]).abs() <= self.room() - ROW;
+            let near =
+                |&u: &usize| (self.tops[u] - self.tops[from]).abs() <= self.room() - self.row();
             if down {
                 let far = usable.iter().copied().rfind(near).filter(|&u| u > from);
                 far.or(after(from)).unwrap_or(last)
