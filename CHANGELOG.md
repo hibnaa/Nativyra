@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-dev.1
 
+- Reuse alternating Vulkan atlas pairs, cap outstanding draws at three and report draw and wait percentiles in GPU soak traces.
 - Limit overlapping large Vulkan atlas allocations during rapid resizing. Replacement can now wait for GPU completion.
 - Retry GPU presentation once on a fresh device, rebuild surfaces on resume and add opt-in hardware recovery and memory tests.
 - Overlapped desktop font discovery with window creation and added separate first-presentation timing and GPU memory checkpoints.

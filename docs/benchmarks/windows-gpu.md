@@ -118,3 +118,52 @@ The renderer now waits for submitted work before replacing a Vulkan atlas of at 
 | 3 frames | 3600.59 s | 114.23 / 151.20 / 143.52 | 49.56 / 61.12 / 61.12 |
 
 Both last private samples exceed warmup. These results qualify the one-hour budget on this machine only. Longer runs and driver heap traces are needed to characterize residual growth.
+
+### Vulkan draw latency and driver heap follow-up
+
+Same Windows RTX 4060 and 621.47 driver, debug offscreen test, 48 draws per burst.
+The scene sequence is one 1024×1024 image then two identical small frames.
+Use NV_SOAK_TRACE=1, NV_SOAK_BURST=1 and RUST_TEST_NOCAPTURE=1 with
+tests/windows_soak.py. Timings cover CPU draw through submit, excluding presentation,
+the burst drain and sleep. The first 8192 cycles at most contribute timings.
+Wait measures atlas retirement or changed large content. Throttle measures polling
+the oldest submission, including calls that return immediately.
+
+A temporary instrumented test build queried VK_EXT_memory_budget on the same
+physical device with vkGetPhysicalDeviceMemoryProperties2 after the first drained
+burst and every 256 cycles. Heap usage is an estimate and overlaps WDDM counters.
+The diagnostic used raw Vulkan access and is excluded from the safe renderer.
+All-zero HAL counters in this build were unusable.
+
+| Burst implementation | Duration | Private MB warmup / peak / last | WDDM committed MB warmup / last |
+| --- | ---: | --- | --- |
+| Original retirement wait, historical | 3600 s | 93.25 / 127.05 / 119.37 | 48.97 / 60.53 |
+| Atlas reuse alone, d62d51f | 2627 s, failed | 110.76 / 180.29 / 180.29 | 43.71 / 61.57 |
+| Reuse plus three outstanding draws, e72bda0 | 3600.83 s, passed | 109.01 / 124.47 / 116.79 | 42.66 / 42.66 |
+
+The two follow-up processes overlapped for part of the hour. Reuse alone crossed
+the 64 MiB private growth limit for three samples. Its two heaps rose from
+15.12 / 26.10 MB near warmup to 19.32 / 39.74 MB. The bounded run had 718 WDDM
+samples and held both heaps at 15.12 / 25.06 MB after warmup. Shared WDDM usage
+matched the second heap. Limiting outstanding work reduced driver allocation
+growth on this machine. The remaining 7.78 MB private delta cannot be assigned
+to a host allocator or proven to be a leak from these counters. The earlier
+29 MB paced result still needs a separate repeat.
+
+Separate 75 s runs with no concurrent soak, milliseconds, p50 / p95 / p99.
+
+| CPU interval | Before, 4256 cycles | Final, 4560 cycles |
+| --- | --- | --- |
+| Large draw | 0.654 / 1.095 / 1.487 | 0.272 / 0.574 / 0.711 |
+| First small draw | 0.268 / 0.376 / 0.590 | 0.271 / 0.381 / 0.559 |
+| Second small draw | 0.975 / 1.408 / 1.787 | 0.270 / 0.364 / 0.571 |
+| Full wait | 0.547 / 0.925 / 1.158 | One call at 0.370 |
+| Oldest submission poll | None | 0.030 / 0.057 / 0.091 |
+
+Originally full waits took 2.556 s of 4.410 s in the second small draw.
+The final 13677 oldest-submission polls took 0.439 s combined. Under concurrent
+load the bounded hour recorded 5.58 ms p99 for the second small draw and a
+32.24 ms maximum poll. These are workload-specific timings, not display latency.
+The spare texture expires on its second consecutive miss. Eligible pairs have
+a 4–8 MiB large texture and a small texture up to 1 MiB. Changed large images
+still trigger synchronization on reuse.
