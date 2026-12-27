@@ -10,9 +10,9 @@ use windows_sys::Win32::{
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, WM_CLOSE, WM_ENDSESSION,
-            WM_NCDESTROY, WM_POINTERCAPTURECHANGED, WM_POWERBROADCAST, WM_QUERYENDSESSION,
-            WM_SETTINGCHANGE,
+            DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, SWP_HIDEWINDOW, SWP_SHOWWINDOW,
+            WINDOWPOS, WM_CLOSE, WM_ENDSESSION, WM_NCDESTROY, WM_POINTERCAPTURECHANGED,
+            WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_WINDOWPOSCHANGED,
         },
     },
 };
@@ -25,6 +25,9 @@ pub enum Notice {
     PointerLost(u32),
     /// Some system setting changed. Compare the ones in use.
     Settings,
+    /// The window was shown or hidden, by whatever program. Not sent when it
+    /// is minimized.
+    Shown(bool),
 }
 
 /// A question or announcement about sign-out, restart or shutdown. The system
@@ -152,6 +155,15 @@ unsafe extern "system" fn procedure(
         }
         WM_SETTINGCHANGE => (state.notify)(Notice::Settings),
         WM_POINTERCAPTURECHANGED => (state.notify)(Notice::PointerLost(wide as u32 & 0xffff)),
+        // Sent for every way to show or hide, unlike WM_SHOWWINDOW.
+        WM_WINDOWPOSCHANGED => {
+            // SAFETY: this message carries a WINDOWPOS that lives until the
+            // procedure returns.
+            let flags = unsafe { (*(long as *const WINDOWPOS)).flags };
+            if flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW) != 0 {
+                (state.notify)(Notice::Shown(flags & SWP_SHOWWINDOW != 0))
+            }
+        }
         WM_QUERYENDSESSION => {
             state.refused.set(false);
             state.asking.set(true);
@@ -253,6 +265,34 @@ mod tests {
         assert_eq!(Rc::strong_count(&count), 1);
     }
 
+    #[test]
+    fn hiding_is_reported() {
+        let window = window();
+        let seen = Rc::new(Cell::new(None));
+        let last = seen.clone();
+        let _watch = watch(window as isize, move |notice| last.set(Some(notice))).unwrap();
+        let mut place = WINDOWPOS {
+            hwnd: window,
+            hwndInsertAfter: null_mut(),
+            x: 0,
+            y: 0,
+            cx: 1,
+            cy: 1,
+            flags: 0,
+        };
+        for (flags, notice) in [
+            (0, None),
+            (SWP_HIDEWINDOW, Some(Notice::Shown(false))),
+            (SWP_SHOWWINDOW, Some(Notice::Shown(true))),
+        ] {
+            place.flags = flags;
+            // SAFETY: the structure outlives this call, which waits.
+            unsafe { SendMessageW(window, WM_WINDOWPOSCHANGED, 0, &raw const place as isize) };
+            assert_eq!(seen.get(), notice);
+        }
+        // SAFETY: the window was created above on this thread.
+        unsafe { DestroyWindow(window) };
+    }
     #[test]
     fn a_stale_handle_is_refused() {
         assert!(super::watch(0x7fff_fff0, |_| {}).is_none());

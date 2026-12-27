@@ -69,3 +69,17 @@ The renderer reports why a frame failed, and the host reacts to each reason:
 A resume honors the original backend preference again. The loss callback holds a weak window reference and requests a redraw. Windows uses a window subclass and macOS uses rightkit-power for resume notifications in addition to winit lifecycle events. Other hosts rely on winit and presentation failures. A power resume keeps the UI and window, clears transient input and defers recreation until a drawable viewport exists.
 
 On Windows run `cargo test -p nativyra --lib hardware_recovery -- --ignored` with WGPU_BACKEND set to dx12 and vulkan separately. For manual qualification suspend with an edited Lines search field, wake, verify a redraw without input, preserved search and working keyboard input. Repeat minimized, restore and resize, then repeat with software forced.
+
+## ADR 010 · A child window for the GPU
+
+After a flip-model swapchain presented to a window, Windows never shows anything drawn there in memory again, even when the swapchain is gone. Screen pixels proved it for Vulkan and Direct3D 12. The GPU therefore draws on a child window (`nativyra_platform::Canvas`), which lets input through. Removing it brings back the CPU picture.
+
+This makes changing over cheap enough to use often. The CPU draws the first frames while the driver loads, a window that is minimized or hidden for five seconds gives its swapchain back and the last one the device, and `Renderer::Adaptive` uses the GPU only while there is much to draw. Driver threads wake up as long as a device exists, so releasing it is the only way to a quiet process. `Auto` keeps the GPU while the window is visible. Other systems keep the swapchain on the window itself.
+
+## ADR 011 · Rows are known by a key
+
+A table refers to rows by a `u64` key instead of a position. Selection, current row, open editor, heights and controls on screen belong to keys and survive sorting, filtering and changed data. Selected keys are kept as runs, so everything is one entry. The application sorts and filters and hands over the order.
+
+## ADR 012 · One feature for each graphics API, and an inspector on top
+
+`dx12`, `vulkan`, `metal` and `gles` can be chosen one by one, `gpu` means all. CI lints builds with one and with none. The inspector is a feature too. It paints over the finished scene instead of adding controls, so that it does not change what it shows, and programs without the feature contain nothing of it.

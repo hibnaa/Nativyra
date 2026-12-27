@@ -11,6 +11,8 @@ pub struct VirtualList {
     overscan: usize,
     first: usize,
     rows: Vec<Id>,
+    /// What each row stands for, in the order of `rows`.
+    keys: Vec<u64>,
     offset: f64,
     style: Style,
 }
@@ -26,9 +28,15 @@ impl VirtualList {
             overscan,
             first: 0,
             rows: Vec::new(),
+            keys: Vec::new(),
             offset: 0.,
             style: Style::Normal,
         })
+    }
+    /// What the row of a control stands for, see `realize`.
+    pub(super) fn key(&self, id: Id) -> Option<u64> {
+        let i = self.rows.iter().position(|&r| r == id)?;
+        self.keys.get(i).copied()
     }
     /// Takes effect with the next [`show`](Self::show).
     pub(super) fn set_height(&mut self, height: f64) {
@@ -73,46 +81,74 @@ impl VirtualList {
         offset: f64,
         mut format: impl FnMut(usize, &mut String),
     ) -> Option<Range<usize>> {
+        let viewport = f64::from(bounds.h);
+        if !bounds.valid() || !offset.is_finite() {
+            return None;
+        }
+        let offset = offset.clamp(0., (count as f64 * self.height - viewport).max(0.));
+        let range = visible_rows(count, self.height, offset, viewport, self.overscan);
+        let height = self.height;
+        let place = |i: usize| ((i as f64 * height - offset) as f32, height as f32);
+        let added = self.realize(ui, bounds, count, range.clone(), place, |i| i as u64)?;
+        self.offset = offset;
+        // The full tree is restored before invoking any application code.
+        for index in added {
+            let id = self.rows[index - self.first];
+            format(index, &mut ui.control_mut(id)?.text);
+        }
+        Some(range)
+    }
+    /// Make controls for exactly these rows. `place` gives the top edge below
+    /// the bounds and the height, `key` what tells a row apart. A row keeps its
+    /// control, and with it hover, capture and content, while its key stays in
+    /// the range, wherever it moves. Returns the rows that are new.
+    pub(super) fn realize(
+        &mut self,
+        ui: &mut Ui,
+        bounds: Rect,
+        count: usize,
+        range: Range<usize>,
+        place: impl Fn(usize) -> (f32, f32),
+        key: impl Fn(usize) -> u64,
+    ) -> Option<Vec<usize>> {
         let group = ui.slot(self.group)?;
         let mine = |id: &Id| {
             ui.slot(*id)
                 .is_some_and(|s| ui.controls.node(s).parent == group)
         };
-        if !bounds.valid() || !offset.is_finite() || !self.rows.iter().all(mine) {
+        if !bounds.valid() || !self.rows.iter().all(mine) || range.len() > 16384 {
             return None;
         }
-        let viewport = f64::from(bounds.h);
-        let offset = offset.clamp(0., (count as f64 * self.height - viewport).max(0.));
-        let range = visible_rows(count, self.height, offset, viewport, self.overscan);
-        if range.len() > 16384 {
-            return None;
-        }
-        let previous = self.first..self.first + self.rows.len();
         ui.set_bounds(self.group, bounds);
         if self.style == Style::Flat && ui.controls.content(group).kind.is_none() {
             ui.set_kind(self.group, Kind::List);
         }
         ui.set_size_of_set(self.group, count);
-        let mut pool = Vec::new();
-        let mut next = Vec::with_capacity(range.len());
-        for (i, &id) in self.rows.iter().enumerate() {
-            if !range.contains(&(self.first + i)) {
-                // Disabling marks damage only for rows that were enabled.
-                ui.mark(id);
-                ui.set_enabled(id, false);
-                ui.unbind_text(id);
-                ui.tokens.remove(&id);
-                pool.push(id);
-            }
+        let keys: Vec<u64> = range.clone().map(key).collect();
+        let (kept, mut pool) = self.keep(range.start, &keys);
+        for &id in &pool {
+            // Disabling marks damage only for rows that were enabled.
+            ui.mark(id);
+            ui.set_enabled(id, false);
+            ui.unbind_text(id);
+            ui.tokens.remove(&id);
         }
+        let mut next = Vec::with_capacity(range.len());
+        let mut added = Vec::new();
         // Rows stay directly behind their group in the shared order, whatever
         // the scroll direction. Other controls are never visited.
         let key = ui.controls.node(group).key;
         let mut before = group;
-        for index in range.clone() {
-            let slot = if let Some(slot) = self.row(index).and_then(|id| ui.slot(id)) {
+        for (index, kept) in range.clone().zip(kept) {
+            let slot = if let Some(slot) = kept.and_then(|id| ui.slot(id)) {
+                if ui.controls.node(slot).key != key.row(index) {
+                    // It has another position now.
+                    ui.controls.place(slot, key.row(index), before);
+                    ui.touch(group, Stale::Own);
+                }
                 slot
             } else if let Some(slot) = pool.pop().and_then(|old| ui.slot(old)) {
+                added.push(index);
                 // Whatever the application put inside belonged to the old row.
                 for child in ui.controls.children(slot) {
                     ui.remove(ui.id(child));
@@ -137,6 +173,7 @@ impl VirtualList {
                 c.icon = None;
                 slot
             } else {
+                added.push(index);
                 let id = ui.button("", self.style);
                 ui.set_tab_stop(id, self.style != Style::Flat);
                 let slot = ui.slot(id)?;
@@ -151,8 +188,8 @@ impl VirtualList {
             if self.style == Style::Flat && ui.controls.content(slot).kind.is_none() {
                 ui.set_kind(id, Kind::Row { selected: false });
             }
-            let y = bounds.y + (index as f64 * self.height - offset) as f32;
-            ui.set_bounds(id, Rect::new(bounds.x, y, bounds.w, self.height as f32));
+            let (y, height) = place(index);
+            ui.set_bounds(id, Rect::new(bounds.x, bounds.y + y, bounds.w, height));
             next.push(id);
         }
         for old in pool {
@@ -160,13 +197,36 @@ impl VirtualList {
         }
         self.first = range.start;
         self.rows = next;
-        self.offset = offset;
-        // Restore the full tree before invoking any application code.
-        for index in range.clone().filter(|i| !previous.contains(i)) {
-            let id = self.rows[index - self.first];
-            format(index, &mut ui.control_mut(id)?.text);
+        self.keys = keys;
+        Some(added)
+    }
+    /// Existing controls for new keys that start at a row, and those left over.
+    fn keep(&self, start: usize, keys: &[u64]) -> (Vec<Option<Id>>, Vec<Id>) {
+        let mut old: Vec<Option<Id>> = self.rows.iter().copied().map(Some).collect();
+        // Scrolling moves the range and leaves all rows at their positions.
+        let mut kept: Vec<Option<Id>> = (start..)
+            .zip(keys)
+            .map(|(row, key)| {
+                let i = row.checked_sub(self.first)?;
+                (self.keys.get(i) == Some(key)).then(|| old[i].take())?
+            })
+            .collect();
+        let left = old.iter().flatten().count();
+        if left > 0 && kept.iter().any(Option::is_none) {
+            // Others may have moved with a new order.
+            let mut moved: std::collections::HashMap<u64, usize> = (0..old.len())
+                .filter(|&i| old[i].is_some())
+                .map(|i| (self.keys[i], i))
+                .collect();
+            for (slot, key) in kept.iter_mut().zip(keys) {
+                if slot.is_none()
+                    && let Some(i) = moved.remove(key)
+                {
+                    *slot = old[i].take();
+                }
+            }
         }
-        Some(range)
+        (kept, old.into_iter().flatten().collect())
     }
     pub fn refresh(&self, ui: &mut Ui, mut format: impl FnMut(usize, &mut String)) {
         let mut text = String::new();

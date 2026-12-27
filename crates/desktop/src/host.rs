@@ -302,7 +302,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         return Err(problem.into());
     }
     // Overlap system font enumeration with window and device creation.
-    let devices = Rc::new(Devices::prepare(options.renderer()));
+    let devices = Rc::new(Devices::new(options.renderer()));
     let fonts = std::thread::Builder::new()
         .name("nativyra-fonts".into())
         .spawn({

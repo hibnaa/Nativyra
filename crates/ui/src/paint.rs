@@ -251,6 +251,10 @@ impl Ui {
         self.mark(id);
         true
     }
+    pub(super) fn pieces(&self, id: Id) -> &[Piece] {
+        self.slot(id)
+            .map_or(&[], |s| &self.controls.content(s).pieces)
+    }
     pub fn set_kind(&mut self, id: Id, kind: Kind) {
         if let Some(c) = self.control_mut(id)
             && c.kind != Some(kind)
@@ -380,6 +384,7 @@ impl Ui {
         if c.editor.is_some() {
             Cursor::Text
         } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_)))
+            || matches!(c.widget.as_deref(), Some(widget::Widget::Rows { .. }))
             || matches!(
                 c.widget.as_deref(),
                 Some(widget::Widget::Slider(_) | widget::Widget::Splitter { .. })
@@ -428,10 +433,23 @@ impl Ui {
     ) {
         let c = self.controls.content(item.slot);
         let bounds = self.controls.node(item.slot).rect;
-        let clip = item.clip;
         let place = |r: Rect| self.inside(bounds, r).scale(scale);
         let fade = |color| item.dim(color);
-        for piece in &c.pieces {
+        // Cells of a table are cut off one by one.
+        let mut parts = c.cells.iter().flat_map(|c| &c.clips).peekable();
+        let mut cut = (u32::MAX, item.clip);
+        if parts.peek().is_some() {
+            cut.0 = 0;
+        }
+        for (i, piece) in (0u32..).zip(&c.pieces) {
+            while i >= cut.0 {
+                let Some(&(end, r)) = parts.next() else { break };
+                cut = (end, place(r).intersect(item.clip).unwrap_or_default());
+            }
+            let clip = cut.1;
+            if !clip.valid() {
+                continue;
+            }
             match piece {
                 Piece::Fill {
                     rect,
@@ -463,7 +481,7 @@ impl Ui {
                         }
                     }
                     let color = fade(paint.resolve(theme));
-                    let Some(image) = text.elided_label(line, size, color, r.w) else {
+                    let Some(image) = text.line(line, size, color, r.w) else {
                         continue;
                     };
                     let (w, h) = image.size();
@@ -474,8 +492,14 @@ impl Ui {
                         clip,
                     );
                 }
-                shape => self.draw_shape(item, shape, theme, scene, scale),
+                shape => {
+                    let item = Painted { clip, ..*item };
+                    self.draw_shape(&item, shape, theme, scene, scale)
+                }
             }
+        }
+        if let Some(cells) = &c.cells {
+            self.draw_marks(item, theme, scene, scale, &cells.marks);
         }
     }
 }

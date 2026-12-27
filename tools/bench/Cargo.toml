@@ -1,0 +1,39 @@
+[package]
+name = "nativyra-bench"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Benchmarks with a single command, see run.py"
+
+# The counting allocator and thread times need unsafe code.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[dependencies]
+nativyra = { path = "../../crates/desktop", default-features = false, optional = true }
+nativyra-core.workspace = true
+nativyra-layout = { path = "../../crates/layout" }
+nativyra-render.workspace = true
+nativyra-ui = { path = "../../crates/ui" }
+
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"], optional = true }
+
+[features]
+default = []
+# Programs that open windows. Only Windows has the scripts that watch them.
+window = ["dep:nativyra", "nativyra/gpu", "nativyra-render/gpu", "dep:winit", "dep:softbuffer", "dep:windows-sys"]
+
+[[bin]]
+name = "headless"
+[[bin]]
+name = "frames"
+required-features = ["window"]
+[[bin]]
+name = "app"
+required-features = ["window"]

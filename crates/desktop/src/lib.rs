@@ -10,11 +10,11 @@ pub use nativyra_platform::{
 };
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Access, Activation, Added, Align, Builder, Check, Column, Cursor, Direction, Edit,
+    Access, Activation, Added, Align, Builder, Cell, Check, Column, Cursor, Direction, Edit,
     Event as ControlEvent, Fit, Gradient, Id, Image, Ink, Input, Kind, Look, Menu, MenuItem,
-    Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, RowContent, Scrollbar,
-    Shadow, Span, Step, Strings, Style, Table, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui,
-    VirtualList,
+    Modifiers, Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, Row,
+    RowContent, RowKeys, Scrollbar, SelectionMode, Shadow, Span, Step, Strings, Style, Table,
+    TableChange, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
@@ -89,8 +89,9 @@ pub trait Application {
     fn shortcut(&mut self, _ui: &mut Ui, _key: &Key) -> bool {
         false
     }
-    /// Keys not used by the focused control, a menu or dialog, with modifiers. The default
-    /// forwards to `shortcut`.
+    /// Keys not used by the focused control, a menu or dialog, with modifiers. This
+    /// includes the space bar unless a button has the focus. The default
+    /// forwards to `shortcut`. Tables take `press(key)`.
     fn key(&mut self, ui: &mut Ui, key: &Key, _modifiers: Modifiers) -> bool {
         self.shortcut(ui, key)
     }
@@ -133,25 +134,26 @@ pub trait Application {
         false
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modifiers {
-    pub shift: bool,
-    /// Command on macOS, Control elsewhere.
-    pub command: bool,
-    pub alt: bool,
-}
 
 /// What draws a window. Both give the same picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Renderer {
     /// The GPU, or the CPU while no GPU works. The choice does not depend on
-    /// what the window shows. All windows share one graphics device, so a
+    /// what the window shows. On Windows the CPU also draws the first frames,
+    /// until the graphics driver is loaded, and a window that is hidden for a
+    /// while gives its graphics memory back. All windows share one graphics device, so a
     /// further one needs about 25 MiB.
     #[default]
     Auto,
     /// Like `Auto`, but opening the window fails if the GPU cannot be used at
-    /// that time.
+    /// that time. This has to wait for the graphics driver.
     Gpu,
+    /// The CPU while little changes, and the GPU as soon as drawing takes the
+    /// CPU too long. After five to ten seconds with little to draw the graphics
+    /// device is released again, with all its memory and the threads that
+    /// drivers wake up hundreds of times a second. Suits applications that
+    /// are open all day.
+    Adaptive,
     /// Never touch the GPU. Suits tools and dialogs with small changes. On a
     /// desktop with an NVIDIA card a simple window was on screen after 114
     /// instead of 496 ms and needed 5 instead of 150 MiB, and updating one
@@ -202,13 +204,16 @@ mod backend;
 mod caret;
 mod clipboard;
 mod editing;
+pub use editing::press;
 mod event;
 pub use event::{ClipboardError, Event};
 mod host;
+#[cfg(feature = "inspector")]
+mod inspector;
 mod motion;
 pub use motion::{Easing, FrameTime, Transition};
 mod preferences;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 mod recovery;
 pub use preferences::SystemPreferences;
 mod schedule;

@@ -132,6 +132,7 @@ impl Ui {
             Widget::Number { .. }
                 | Widget::Choices { .. }
                 | Widget::Tree(_)
+                | Widget::Rows { .. }
                 | Widget::Branch { .. }
         ) {
             return false;
@@ -322,6 +323,49 @@ impl Ui {
         if touched > 0 {
             let tint = pen.color(if on { t.on_accent } else { t.foreground }, touched);
             pen.fill(r, radius, tint);
+        }
+    }
+    /// Check box, frame and line of a table row.
+    pub(super) fn draw_marks(
+        &self,
+        item: &Painted,
+        t: &Theme,
+        scene: &mut Scene,
+        s: f32,
+        marks: &semantics::Marks,
+    ) {
+        let node = self.controls.node(item.slot);
+        let (w, h) = (node.rect.w, node.rect.h);
+        let mut pen = Pen {
+            scene,
+            r: node.rect.scale(s),
+            clip: item.clip,
+            s,
+            dim: if item.enabled { 255 } else { 100 },
+            mirrored: self.mirrored(),
+        };
+        if let Some(on) = marks.check {
+            let side = 16f32.min(h);
+            let r = pen.place((table::CHECK - side) * 0.5, (h - side) * 0.5, side, side);
+            self.draw_mark(&mut pen, t, r, 4., on, 0);
+            if on {
+                let ink = pen.color(t.on_accent, 255);
+                pen.lines(r, &[(0.24, 0.52), (0.43, 0.7), (0.77, 0.32)], 2., ink);
+            }
+        }
+        if let Some(x) = marks.edge {
+            let line = pen.place(x - 1., 0., 1., h);
+            let ink = pen.color(t.foreground, 70);
+            pen.fill(line, 0., ink);
+        }
+        let table = self.controls.node(node.parent);
+        if let Some(r) = marks.frame
+            && self.focus == Some(table.id)
+        {
+            let (x, end) = (r.x.max(0.), (r.x + r.w).min(w));
+            let frame = pen.place(x + 1., r.y + 1., (end - x - 2.).max(0.), r.h - 2.);
+            let ink = pen.color(t.focus, 255);
+            pen.border(frame, 2., 1.5, ink);
         }
     }
     /// Buttons at the end of a number field.

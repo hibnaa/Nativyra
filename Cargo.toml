@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "tools/bench", "templates/*"]
+# Building the libraries does not build benchmarks and templates.
+default-members = ["crates/*"]
 exclude = ["third_party"]
 
 [workspace.package]

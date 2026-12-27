@@ -20,8 +20,19 @@ pub enum Press {
     PageDown,
     Enter,
     Escape,
+    /// Edits the current cell of a [`Table`].
+    F2,
     /// A letter without modifier keys except Shift.
     Char(char),
+}
+
+/// Keys held down during other input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    /// Command on macOS, Control elsewhere.
+    pub command: bool,
+    pub alt: bool,
 }
 
 pub(super) enum Widget {
@@ -61,6 +72,11 @@ pub(super) enum Widget {
         grab: Option<(f32, f64)>,
     },
     Tree(Box<Outline>),
+    /// Rows of a table that takes the focus for them.
+    Rows {
+        current: Option<Id>,
+        multiple: bool,
+    },
     /// Row of a tree.
     Branch {
         level: usize,
@@ -529,7 +545,12 @@ impl Ui {
     /// Direction in which the splitter under the pointer moves, for the shape
     /// of the pointer.
     pub fn resizing(&self) -> Option<Axis> {
-        match self.state(self.pressed.or(self.hover)?)? {
+        let id = self.pressed.or(self.hover)?;
+        if self.control(id).kind == Some(Kind::Separator) {
+            // Between the columns of a table.
+            return Some(Axis::Horizontal);
+        }
+        match self.state(id)? {
             Widget::Splitter { axis, .. } => Some(*axis),
             _ => None,
         }
@@ -875,8 +896,13 @@ impl Ui {
                     Press::Home => 0,
                     Press::End => count - 1,
                     Press::Char(c) => {
-                        let options = options.clone();
-                        match self.type_ahead(c, selected, &options) {
+                        let found = self.type_ahead(c, selected, count, |ui, i| {
+                            match ui.control(id).widget.as_deref() {
+                                Some(Widget::Combo { options, .. }) => &options[i],
+                                _ => "",
+                            }
+                        });
+                        match found {
                             Some(i) => i,
                             None => return true,
                         }
@@ -1106,6 +1132,17 @@ impl Ui {
                 range(node, span, self.value(id).unwrap_or(span.min));
             }
             Widget::Tree(tree) => self.describe_tree(tree, active, node),
+            Widget::Rows { current, multiple } => {
+                if active {
+                    node.add_action(Action::Focus);
+                }
+                if *multiple {
+                    node.set_multiselectable();
+                }
+                if let Some(row) = current.filter(|&row| self.slot(row).is_some()) {
+                    node.set_active_descendant(row.node());
+                }
+            }
             Widget::Branch {
                 level,
                 position,

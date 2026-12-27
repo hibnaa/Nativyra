@@ -11,6 +11,8 @@ Development preview. A passing build or headless test does not qualify a graphic
 | macOS | GitHub Actions desktop build and headless tests tracked per commit | Native window events, Metal, VoiceOver and x64. Dialogs and tray are not implemented |
 | Android and iOS | No host yet | Lifecycle, surface and input integration |
 
+To check graphics on another Windows computer, build a zip with `python tools/bench/portable.py`. It needs no Rust there and writes results.txt.
+
 The Windows native test starts and closes three windows sequentially. A real screen reader, keyboard-only user testing and high-contrast OS integration are separate checks. Hosted CI uses software adapters instead of a hardware GPU, and none on macOS. Use the hardware command in README.md for that gate.
 
 | Language | Current API |

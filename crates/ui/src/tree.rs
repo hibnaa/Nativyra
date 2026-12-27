@@ -4,7 +4,7 @@ use super::{Control, Id};
 use nativyra_core::Rect;
 use nativyra_layout::LayoutId;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{BuildHasherDefault, Hasher},
     ops::Index,
 };
@@ -27,6 +27,7 @@ impl Hasher for IdHasher {
     }
 }
 pub(super) type IdMap<T> = HashMap<Id, T, BuildHasherDefault<IdHasher>>;
+pub(super) type IdSet = HashSet<Id, BuildHasherDefault<IdHasher>>;
 
 pub(super) type Slot = u32;
 /// Not a control: parent of everything without a parent and both ends of the

@@ -60,6 +60,8 @@ impl Ui {
     }
     pub(super) fn mark(&mut self, id: Id) {
         if let Some(slot) = self.slot(id) {
+            #[cfg(feature = "inspect")]
+            self.trace.add(id);
             self.damage(self.extent(slot, self.controls.node(slot).rect));
         }
     }

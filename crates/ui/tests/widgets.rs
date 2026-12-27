@@ -1246,3 +1246,24 @@ fn a_letter_without_a_match_leaves_the_menu_open() {
     assert!(a.ui.key(Press::Escape).is_some());
     assert!(!a.ui.is_expanded(owner));
 }
+
+#[test]
+fn text_moves_to_the_side() {
+    let mut u = Ui::default();
+    let v = Viewport::new(200, 40, 1.).unwrap();
+    let id = u.button("Row", Style::Flat);
+    u.set_bounds(id, Rect::new(0., 0., 200., 30.));
+    u.take_damage(v);
+    u.set_align(id, Align::Center);
+    assert_eq!(u.take_damage(v), None, "as before");
+    u.set_align(id, Align::Start);
+    assert_eq!(u.take_damage(v), Some(Rect::new(0., 0., 200., 30.)));
+    let mut pixels = vec![0; 200 * 40];
+    let scene = u.scene(v, &mut Text::default());
+    scene.paint(&mut pixels, scene.bounds()).unwrap();
+    let drawn = |x: std::ops::Range<usize>| {
+        x.into_iter()
+            .any(|x| (0..30).any(|y| pixels[y * 200 + x] != u.theme.background))
+    };
+    assert!(drawn(8..40) && !drawn(60..200));
+}

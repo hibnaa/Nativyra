@@ -10,7 +10,9 @@ struct Entry<V> {
 /// frames and only among entries that recent frames did not touch, so a
 /// working set above the budget costs memory but never repeated work.
 pub(crate) struct Cache<K, V> {
-    entries: HashMap<K, Entry<V>>,
+    /// Seeded at random like the default, which takes several times longer for
+    /// short texts.
+    entries: HashMap<K, Entry<V>, foldhash::fast::RandomState>,
     frame: u64,
     bytes: usize,
     used: usize,
@@ -26,7 +28,7 @@ pub(crate) const ENTRY: usize = 128;
 impl<K: Hash + Eq, V> Cache<K, V> {
     pub fn new(keep: usize, span: usize) -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: HashMap::default(),
             frame: 2,
             bytes: 0,
             used: 0,

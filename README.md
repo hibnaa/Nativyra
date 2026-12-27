@@ -14,6 +14,14 @@ Pass `-- --cpu` to request software presentation. For a build that omits the GPU
 
 Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Backspace deletes a digit and Escape clears. Tab moves focus and Space activates the focused control. The top-left button cycles through dark, light and high-contrast palettes. Arithmetic is immediate, with percent dividing the current entry by 100.
 
+## Start your own program
+
+```sh
+python tools/new_app.py data-grid ../my-app
+```
+
+[Eight templates](templates/README.md) are complete programs to begin with. `cargo run --features inspector` adds an inspector that opens with Ctrl+Shift+I. `python tools/bench/run.py` measures performance and compares it with an earlier result.
+
 ## Browse a UTF-8 text file
 
 ```sh

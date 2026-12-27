@@ -22,7 +22,16 @@ softbuffer = "0.4"
 
 [features]
 default = ["gpu"]
-gpu = ["nativyra-render/gpu"]
+# Ctrl+Shift+I shows controls and the cost of frames. For development.
+inspector = ["nativyra-ui/inspect"]
+# Every graphics API. For fewer, turn the default off and name them.
+gpu = ["dx12","vulkan","metal","gles"]
+dx12 = ["hardware","nativyra-render/dx12"]
+vulkan = ["hardware","nativyra-render/vulkan"]
+metal = ["hardware","nativyra-render/metal"]
+gles = ["hardware","nativyra-render/gles"]
+# Set by the features above, useless alone.
+hardware = ["nativyra-render/hardware"]
 
 [dev-dependencies]
 nativyra-platform = { path = "../platform", features = ["simulate"] }

@@ -42,15 +42,20 @@ pub enum Event {
     Chosen { id: Id, path: Vec<usize> },
     /// The user wants to leave a dialog, which stays until it is closed.
     Dismissed(Id),
+    /// The focus moved from this text field to another control.
+    Left(Id),
+    /// Answer to [`Ui::measure_texts`].
+    Measured { id: Id, width: f32 },
 }
 impl Event {
     /// The control that the event belongs to.
     pub fn id(&self) -> Id {
         match *self {
-            Self::Activated(id) | Self::Edited(id) | Self::Dismissed(id) => id,
+            Self::Activated(id) | Self::Edited(id) | Self::Dismissed(id) | Self::Left(id) => id,
             Self::Toggled { id, .. }
             | Self::Selected { id, .. }
             | Self::Changed { id, .. }
+            | Self::Measured { id, .. }
             | Self::Expanded { id, .. }
             | Self::Chosen { id, .. } => id,
         }

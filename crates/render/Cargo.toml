@@ -11,14 +11,23 @@ workspace = true
 
 [dependencies]
 nativyra-core.workspace = true
+foldhash = "0.2"
 cosmic-text = { version = "0.19", optional = true }
 
-wgpu = { version = "27", default-features = false, features = ["std","dx12","vulkan","metal","gles","wgsl"], optional = true }
+wgpu = { version = "27", default-features = false, features = ["std","wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", optional = true }
 
 [features]
-startup-probe = ["gpu"]
-gpu = ["dep:wgpu","dep:pollster","dep:bytemuck"]
+startup-probe = ["hardware"]
+# Every graphics API. Naming single ones instead leaves the others out of the
+# program. APIs that a system does not have are ignored there.
+gpu = ["dx12","vulkan","metal","gles"]
+dx12 = ["hardware","wgpu/dx12"]
+vulkan = ["hardware","wgpu/vulkan"]
+metal = ["hardware","wgpu/metal"]
+gles = ["hardware","wgpu/gles"]
+# Set by the features above, useless alone.
+hardware = ["dep:wgpu","dep:pollster","dep:bytemuck"]
 default = ["text"]
 text = ["dep:cosmic-text"]

@@ -1,0 +1,4 @@
+vulkan after 3.0s: [('nvwgf2umx.dll', 6596, 96.7), ('nvoglv64.dll', 4288, 96.7), ('nvwgf2umx.dll', 28016, 24.7), ('nvoglv64.dll', 8888, 4.0), ('nvoglv64.dll', 21640, 2.0), ('nvoglv64.dll', 6960, 2.0)]
+dx12 after 3.0s: [('nvwgf2umx.dll', 3080, 64.7), ('nvwgf2umx.dll', 22072, 21.7), ('nvwgf2umx.dll', 3396, 0.2)]
+gl after 3.0s: []
+cpu after 3.0s: []

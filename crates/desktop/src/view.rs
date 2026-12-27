@@ -6,7 +6,7 @@ use crate::{
     backend::Presenter,
     caret::{Blink, Caret},
     clipboard::{Clipboard, copy_selection},
-    editing::{Action, Clicks, Limits, press},
+    editing::{Action, Clicks, Limits, plain},
     host::{Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
@@ -34,7 +34,7 @@ struct Native {
     window: Arc<Window>,
 }
 #[cfg(windows)]
-fn win32_handle(window: &Window) -> Option<isize> {
+pub(crate) fn win32_handle(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -154,6 +154,8 @@ pub(crate) struct View<'a> {
     preferences: Option<SystemPreferences>,
     /// `save_state` was called.
     saved: bool,
+    #[cfg(feature = "inspector")]
+    inspector: crate::inspector::Inspector,
     error: Option<Box<dyn std::error::Error>>,
     handle: Handle,
 }
@@ -188,6 +190,8 @@ impl<'a> View<'a> {
             options,
             preferences: None,
             saved: false,
+            #[cfg(feature = "inspector")]
+            inspector: Default::default(),
             error: None,
             handle,
         }
@@ -319,6 +323,12 @@ impl<'a> View<'a> {
             Some(owner) => owned_by(attributes, owner),
             None => attributes,
         };
+        // The CPU draws below the canvas of the GPU before that is removed.
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_clip_children(false)
+        };
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
         let backend = Presenter::new(&window, o.renderer(), &shared.devices)?;
@@ -438,6 +448,12 @@ impl<'a> View<'a> {
             return;
         };
         self.pointer = Some((x, y));
+        #[cfg(feature = "inspector")]
+        if self.inspector.is_open()
+            && let Some(n) = &self.native
+        {
+            n.window.request_redraw();
+        }
         let mut response = self.ui.input(Input::Move(x, y));
         if self.ui.dragging_text() {
             self.ui
@@ -451,17 +467,39 @@ impl<'a> View<'a> {
         };
         self.dispatch(response)
     }
+    fn set_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
+        self.modifiers = state;
+        self.ui.set_modifiers(Modifiers {
+            shift: state.shift_key(),
+            command: if cfg!(target_os = "macos") {
+                state.super_key()
+            } else {
+                state.control_key()
+            },
+            alt: state.alt_key(),
+        });
+    }
     /// Returns whether the pressed control follows the pointer.
     fn press(&mut self, shared: &mut Shared) -> bool {
         self.caret.restart();
         let mut response = self.ui.input(Input::Down);
+        let id = if self.ui.dragging_text() {
+            self.ui.editing()
+        } else {
+            self.ui.pressed()
+        };
+        let clicks = match (id, self.pointer) {
+            (Some(id), Some((x, y))) => {
+                let limits = Limits::system(self.touch.active());
+                self.clicks.press(Instant::now(), x, y, id, limits)
+            }
+            _ => 1,
+        };
+        self.ui.set_clicks(clicks);
         // Not for a press elsewhere that leaves the focus in the field.
         if self.ui.dragging_text()
-            && let Some(id) = self.ui.editing()
-            && let (Some(v), Some((x, y))) = (self.frames.viewport(), self.pointer)
+            && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
         {
-            let limits = Limits::system(self.touch.active());
-            let clicks = self.clicks.press(Instant::now(), x, y, id, limits);
             let text = LazyCell::force_mut(&mut shared.text);
             let extend = self.modifiers.shift_key();
             self.ui.click_at(text, v, x, clicks, extend);
@@ -589,10 +627,10 @@ impl<'a> View<'a> {
     pub(crate) fn resume_surface(&mut self) {
         if let Some(n) = &mut self.native {
             n.backend.reset();
-            self.pointer = None;
-            self.modifiers = Default::default();
-            self.ui.input(Input::Cancel);
             n.window.request_redraw();
+            self.pointer = None;
+            self.set_modifiers(Default::default());
+            self.ui.input(Input::Cancel);
             self.resize();
         }
     }
@@ -626,15 +664,56 @@ impl<'a> View<'a> {
             n.window
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
+        #[cfg(feature = "inspector")]
+        let arranged = Instant::now();
         let damage = self.ui.take_damage_rects(v);
+        #[cfg(feature = "inspector")]
+        let (damage, facts) = if self.inspector.covers() {
+            let all = v.bounds().scale(v.scale());
+            let area: f32 = damage.iter().map(|r| r.w * r.h).sum();
+            let (renderer, atlas) = n.backend.facts();
+            let facts = crate::inspector::Facts {
+                renderer,
+                atlas,
+                damage: (area / (all.w * all.h)).abs(),
+                regions: damage.len(),
+            };
+            (vec![all], Some(facts))
+        } else {
+            (damage, None)
+        };
         if damage.is_empty() && n.backend.repeat(&n.window)? {
+            self.dispatch(Response::default());
             self.point();
             self.announce(shared);
             return Ok(());
         }
+        #[cfg(not(feature = "inspector"))]
         let scene = self.ui.scene(v, text);
+        #[cfg(feature = "inspector")]
+        let mut scene = self.ui.scene(v, text);
+        #[cfg(feature = "inspector")]
+        let built = Instant::now();
+        #[cfg(feature = "inspector")]
+        if self.inspector.is_open()
+            && let Some(facts) = &facts
+        {
+            let pointer = self.pointer;
+            self.inspector
+                .draw(&mut self.ui, text, &mut scene, v, pointer, facts);
+        }
+        #[cfg(feature = "inspector")]
+        let presenting = Instant::now();
         let delay = n.backend.present(&n.window, &scene, damage, now)?;
+        #[cfg(feature = "inspector")]
+        self.inspector.record(crate::inspector::Cost {
+            layout: arranged - now,
+            scene: built - arranged,
+            present: presenting.elapsed(),
+        });
         self.retry = delay.map(|delay| now + delay);
+        // Texts are measured by the layout.
+        self.dispatch(Response::default());
         self.point();
         self.announce(shared);
         Ok(())
@@ -677,7 +756,7 @@ impl<'a> View<'a> {
         self.native = None;
         self.ui.input(Input::Cancel);
         self.ime_target = None;
-        self.modifiers = Default::default();
+        self.set_modifiers(Default::default());
     }
     /// Selecting goes on in a text area while the pointer rests outside, which
     /// scrolls it, faster with more distance.
@@ -701,7 +780,7 @@ impl<'a> View<'a> {
     }
     /// Let the caret blink while the user can type.
     fn blink(&mut self, now: Instant) {
-        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let visible = self.visible();
         // Where nothing can be typed it would only keep the process awake.
         let typing = self.ui.accepts_insertion("");
         let shows = if self.active && visible && typing {
@@ -737,10 +816,19 @@ impl<'a> View<'a> {
         });
         self.select_beyond(now, shared);
         self.blink(now);
+        let visible = self.visible();
+        if let Some(n) = &mut self.native
+            && n.backend.tick(now, visible)
+        {
+            self.redraw();
+        }
+    }
+    fn visible(&self) -> bool {
+        self.frames.viewport().is_some() && !self.occlusion.hidden
     }
     /// Request a frame that is due and return when to look again.
     pub(crate) fn deadline(&mut self, now: Instant) -> Option<Instant> {
-        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let visible = self.visible();
         let frame = if !visible {
             None
         } else if self.retry.is_some() {
@@ -750,7 +838,14 @@ impl<'a> View<'a> {
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
         let timer = self.handle.local().schedule.borrow().next();
-        let own = [timer, self.caret.next, self.beyond, self.ui.deadline()];
+        let device = self.native.as_ref().and_then(|n| n.backend.deadline());
+        let own = [
+            timer,
+            self.caret.next,
+            self.beyond,
+            self.ui.deadline(),
+            device,
+        ];
         let next = own.into_iter().flatten().min();
         let Some(at) = frame else { return next };
         if at > now {
@@ -776,6 +871,14 @@ impl<'a> View<'a> {
             }
             nativyra_platform::Notice::Resumed => self.resume_surface(),
             nativyra_platform::Notice::Settings => self.refresh_preferences(),
+            // Winit tells this on other systems only.
+            nativyra_platform::Notice::Shown(shown) => {
+                if self.occlusion.set(!shown)
+                    && let Some(n) = &self.native
+                {
+                    n.window.request_redraw();
+                }
+            }
         }
     }
     pub(crate) fn access(&mut self, event: AccessEvent, blocked: bool) {
@@ -846,7 +949,7 @@ impl<'a> View<'a> {
             }
             WindowEvent::Focused(false) => {
                 self.active = false;
-                self.modifiers = Default::default();
+                self.set_modifiers(Default::default());
                 self.pointer = None;
                 self.touch.reset();
                 self.end_drag();
@@ -940,17 +1043,27 @@ impl<'a> View<'a> {
                     Ime::Enabled => false,
                 };
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => self.set_modifiers(m.state()),
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,
                 ..
             } if event.state == ElementState::Pressed => {
+                #[cfg(feature = "inspector")]
+                if self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                    && self.inspector.key(&self.ui, &event.logical_key)
+                {
+                    if let Some(n) = &self.native {
+                        n.window.request_redraw();
+                    }
+                    return Ok(());
+                }
                 if self.editing_key(shared, &event) {
                     return Ok(());
                 }
                 // Holding a key that opened a dialog must not answer it.
-                if let Some(key) = press(&event.logical_key, self.modifiers)
+                if let Some(key) = plain(&event.logical_key, self.modifiers)
                     && !(event.repeat && matches!(key, Press::Enter | Press::Escape))
                     && let Some(response) = self.ui.key(key)
                 {
@@ -961,21 +1074,14 @@ impl<'a> View<'a> {
                     Key::Named(NamedKey::Tab) => self.input(Input::Tab {
                         reverse: self.modifiers.shift_key(),
                     }),
-                    Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
+                    Key::Named(NamedKey::Space) if self.ui.activates() => {
+                        if !event.repeat {
+                            self.input(Input::Activate)
+                        }
+                    }
                     key => {
-                        if self.app.key(
-                            &mut self.ui,
-                            &key,
-                            Modifiers {
-                                shift: self.modifiers.shift_key(),
-                                command: if cfg!(target_os = "macos") {
-                                    self.modifiers.super_key()
-                                } else {
-                                    self.modifiers.control_key()
-                                },
-                                alt: self.modifiers.alt_key(),
-                            },
-                        ) {
+                        let modifiers = self.ui.modifiers();
+                        if self.app.key(&mut self.ui, &key, modifiers) {
                             self.changed(true);
                         } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
                             self.input(Input::Activate)

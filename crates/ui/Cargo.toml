@@ -16,6 +16,10 @@ nativyra-core.workspace = true
 nativyra-render.workspace = true
 accesskit = "0.25.2"
 
+[features]
+# What development tools ask about controls.
+inspect = []
+
 [dev-dependencies]
 # Rejects malformed accessibility updates like the platform adapters do.
 accesskit_consumer = "0.39.3"

@@ -50,10 +50,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo run --release --bin headless -- tree data text paint > headless.csv
-        shell: bash
-        working-directory: docs/audits/full-technical-audit/benchmark-data/harness
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+      - run: python -B tools/bench/run.py --save bench.json --csv bench.csv
       - uses: actions/upload-artifact@v4
         with:
           name: benchmark
-          path: docs/audits/full-technical-audit/benchmark-data/harness/headless.csv
+          path: bench.*
