@@ -1,8 +1,12 @@
 //! The application's handle to its window.
-use crate::{Application, Timer, Ui, WindowId, WindowOptions, schedule::Schedule};
+use crate::{
+    Application, Event, FileDialog, MessageBox, ServiceError, Timer, Tray, TrayOptions, Ui,
+    WindowId, WindowOptions, schedule::Schedule,
+};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -25,7 +29,19 @@ pub(crate) struct Local {
     pub(crate) focus: Cell<bool>,
     pub(crate) title: RefCell<Option<String>>,
     pub(crate) closed: Cell<bool>,
+    pub(crate) dialogs: RefCell<Vec<(Dialog, Request)>>,
 }
+
+/// Identifies the answer to a dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Dialog(u64);
+pub(crate) enum Request {
+    Message(MessageBox),
+    Pick(FileDialog),
+}
+
+/// Queue an event for a window from any thread.
+pub(crate) type Post = Arc<dyn Fn(WindowId, Event) + Send + Sync>;
 
 /// A window to create at the next safe point.
 pub(crate) struct Opening {
@@ -37,17 +53,28 @@ pub(crate) struct Opening {
     pub(crate) app: Box<dyn Application>,
 }
 /// Requests that concern all windows.
-#[derive(Default)]
 pub(crate) struct Desktop {
     last: Cell<u64>,
+    pub(crate) post: Post,
     pub(crate) openings: RefCell<Vec<Opening>>,
     pub(crate) quit: Cell<bool>,
 }
 impl Desktop {
-    pub(crate) fn window(self: &Rc<Self>) -> Window {
+    pub(crate) fn new(post: Post) -> Self {
+        Self {
+            last: Cell::new(0),
+            post,
+            openings: RefCell::default(),
+            quit: Cell::new(false),
+        }
+    }
+    fn next(&self) -> u64 {
         self.last.set(self.last.get() + 1);
+        self.last.get()
+    }
+    pub(crate) fn window(self: &Rc<Self>) -> Window {
         Window {
-            id: WindowId(self.last.get()),
+            id: WindowId(self.next()),
             local: Rc::default(),
             desktop: self.clone(),
         }
@@ -100,6 +127,30 @@ impl Window {
         });
         window
     }
+    /// Show a system message box. `Event::Answered` brings the answer. The
+    /// window takes no input until then, but it and all others keep drawing.
+    pub fn message(&self, message: MessageBox) -> Result<Dialog, ServiceError> {
+        self.ask(Request::Message(message))
+    }
+    /// Let the user choose files or a folder. `Event::Picked` brings the
+    /// paths. The window takes no input until then.
+    pub fn pick(&self, dialog: FileDialog) -> Result<Dialog, ServiceError> {
+        self.ask(Request::Pick(dialog))
+    }
+    fn ask(&self, request: Request) -> Result<Dialog, ServiceError> {
+        if !nativyra_platform::DIALOGS {
+            return Err(ServiceError::Unsupported);
+        }
+        let dialog = Dialog(self.desktop.next());
+        self.local.dialogs.borrow_mut().push((dialog, request));
+        Ok(dialog)
+    }
+    /// Add an icon to the notification area. This window receives its events
+    /// as `Event::Tray`. The icon stays while the application keeps the value.
+    pub fn tray(&self, options: TrayOptions) -> Result<Tray, ServiceError> {
+        let (post, id) = (self.desktop.post.clone(), self.id);
+        Tray::new(options, move |event| post(id, Event::Tray(event)))
+    }
     /// Close every window without asking, which ends `run`.
     pub fn quit(&self) {
         self.desktop.quit.set(true)
@@ -140,5 +191,43 @@ impl Window {
     /// Returns false if the timer is unknown or has already elapsed.
     pub fn cancel(&self, timer: Timer) -> bool {
         self.local.schedule.borrow_mut().cancel(timer)
+    }
+}
+
+/// Run a dialog on its own thread. A modal loop inside a callback would hold up
+/// the events and frames of all windows.
+pub(crate) fn show(
+    post: &Post,
+    window: WindowId,
+    owner: Option<isize>,
+    (dialog, request): (Dialog, Request),
+) {
+    let picking = matches!(request, Request::Pick(_));
+    let answer = post.clone();
+    let thread = std::thread::Builder::new()
+        .name("nativyra-dialog".into())
+        .spawn(move || {
+            let event = match request {
+                Request::Message(message) => Event::Answered {
+                    dialog,
+                    answer: nativyra_platform::message(owner, &message),
+                },
+                Request::Pick(options) => Event::Picked {
+                    dialog,
+                    paths: nativyra_platform::pick(owner, &options),
+                },
+            };
+            answer(window, event)
+        });
+    if let Err(e) = thread {
+        let error = ServiceError::Failed(e.to_string());
+        let event = if picking {
+            let paths = Err(error);
+            Event::Picked { dialog, paths }
+        } else {
+            let answer = Err(error);
+            Event::Answered { dialog, answer }
+        };
+        post(window, event)
     }
 }

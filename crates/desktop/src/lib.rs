@@ -1,6 +1,10 @@
 //! Desktop host and imports for applications.
 pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
+pub use nativyra_platform::{
+    Answer, Buttons, FileDialog, Level, MessageBox, Pick, ServiceError, Tray, TrayEvent, TrayItem,
+    TrayOptions,
+};
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
     Activation, Align, Column, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem, Paint, Phase,
@@ -158,4 +162,4 @@ mod view;
 mod wheel;
 mod window;
 pub use host::run;
-pub use window::Window;
+pub use window::{Dialog, Window};

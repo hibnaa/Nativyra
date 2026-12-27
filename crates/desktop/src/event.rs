@@ -1,5 +1,6 @@
 //! Notifications from the desktop that are not part of using a control.
-use crate::{SystemPreferences, Timer, WindowId};
+use crate::{Answer, Dialog, ServiceError, SystemPreferences, Timer, TrayEvent, WindowId};
+use std::path::PathBuf;
 
 /// Passed to `Application::event`. More kinds can be added, so match the ones
 /// you need and return false for the rest.
@@ -18,6 +19,19 @@ pub enum Event {
         window: WindowId,
         error: Option<String>,
     },
+    /// A message box shown with `Window::message` closed.
+    Answered {
+        dialog: Dialog,
+        answer: Result<Answer, ServiceError>,
+    },
+    /// A dialog shown with `Window::pick` closed. No paths were chosen if the
+    /// user cancelled.
+    Picked {
+        dialog: Dialog,
+        paths: Result<Vec<PathBuf>, ServiceError>,
+    },
+    /// Use of the icon added with `Window::tray`.
+    Tray(TrayEvent),
 }
 
 /// The system clipboard could not be used, often because another program

@@ -7,6 +7,7 @@ use crate::{
     host::{Message, Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
+    window::{Post, show},
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
@@ -173,7 +174,7 @@ impl<'a> View<'a> {
         self.native.as_ref().map(|n| &n.window)
     }
     /// Apply requests to the native window.
-    pub(crate) fn apply(&mut self) {
+    pub(crate) fn apply(&mut self, post: &Post) {
         let Some(n) = &self.native else { return };
         let local = self.handle.local();
         if let Some(title) = local.title.take() {
@@ -183,6 +184,13 @@ impl<'a> View<'a> {
         if local.focus.take() {
             n.window.set_minimized(false);
             n.window.focus_window();
+        }
+        for request in local.dialogs.take() {
+            #[cfg(windows)]
+            let owner = win32_handle(&n.window);
+            #[cfg(not(windows))]
+            let owner = None;
+            show(post, self.handle.id(), owner, request);
         }
     }
     pub(crate) fn event(&mut self, event: Event) {

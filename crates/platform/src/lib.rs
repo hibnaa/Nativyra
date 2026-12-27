@@ -2,6 +2,16 @@
 //! desktop crate with unsafe code, and every public function is safe to call.
 //! A window is passed as its raw Win32 handle. Win32 rejects stale handles,
 //! so a wrong one makes a call fail without touching memory.
+mod services;
+pub use services::*;
+#[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
+pub use dialog::{DIALOGS, message, pick};
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+pub use tray::Tray;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]

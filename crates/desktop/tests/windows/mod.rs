@@ -15,6 +15,7 @@ const SCENARIOS: &[Scenario] = &[
     ("pointer", pointer),
     ("panic", panic),
     ("many", many),
+    ("services", services),
     ("motion_cpu", || motion(true)),
     ("motion_gpu", || motion(false)),
 ];
@@ -513,5 +514,148 @@ fn many() {
     });
     let (ui, main) = Member::new("main", &log);
     run(options("main"), ui, main).unwrap();
+    driver();
+}
+
+/// Asks for each service once and logs what comes back.
+struct Services {
+    log: Log,
+    window: Option<Window>,
+    tray: Option<Tray>,
+    asked: Vec<Dialog>,
+}
+impl Application for Services {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+        let window = self.window.as_ref().unwrap();
+        let Key::Character(key) = key else {
+            return false;
+        };
+        let file = |pick, title: &str| FileDialog {
+            pick,
+            title: title.into(),
+            name: "Cargo.toml".into(),
+            folder: Some(env!("CARGO_MANIFEST_DIR").into()),
+            filters: vec![("Manifest".into(), vec!["toml".into()])],
+        };
+        let asked = match key.as_str() {
+            "m" => window.message(MessageBox {
+                title: "Nativyra question".into(),
+                text: "Save the report?".into(),
+                buttons: Buttons::YesNoCancel,
+                ..Default::default()
+            }),
+            "o" => window.pick(file(Pick::Open, "Nativyra open")),
+            "s" => window.pick(file(Pick::Save, "Nativyra save")),
+            "t" => {
+                let menu = vec![
+                    TrayItem::new(7, "First & last"),
+                    TrayItem::separator(),
+                    TrayItem::new(9, "Quit"),
+                ];
+                let tray = window.tray(TrayOptions {
+                    tooltip: "Nativyra test".into(),
+                    icon: Some(([0x71, 0xda, 0xcb, 0xff].repeat(256), 16, 16)),
+                    menu,
+                });
+                self.tray = Some(tray.unwrap());
+                return false;
+            }
+            "d" => {
+                self.tray = None;
+                self.log.add("tray gone");
+                return false;
+            }
+            _ => return false,
+        };
+        self.asked.push(asked.unwrap());
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        self.log.add("hover");
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        let last = self.asked.last().copied();
+        match event {
+            Event::Answered { dialog, answer } => {
+                assert_eq!(Some(dialog), last);
+                self.log.add(format!("answer {:?}", answer.unwrap()));
+            }
+            Event::Picked { dialog, paths } => {
+                assert_eq!(Some(dialog), last);
+                self.log.add(format!("picked {:?}", paths.unwrap()));
+            }
+            Event::Tray(event) => self.log.add(format!("tray {event:?}")),
+            _ => {}
+        }
+        false
+    }
+}
+
+fn services() {
+    simulate::use_original_dialogs();
+    let log = Log::default();
+    let seen = log.clone();
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = format!("picked {:?}", [manifest]);
+    let driver = drive(move || {
+        let (ok, cancel, yes) = (1, 2, 6);
+        let main = window("Nativyra services");
+        seen.wait("layout");
+        simulate::send(main, System::Key(b'M'));
+        let question = window("Nativyra question");
+        // The event loop is not inside the dialog.
+        let title = |text: &str| wait(text, || simulate::find(text));
+        assert_eq!(seen.count("hover"), 0);
+        simulate::send(main, System::MouseMove(20, 20));
+        assert_eq!(seen.count("hover"), 1);
+        simulate::command(question, yes);
+        seen.wait("answer Yes");
+
+        for (key, name) in [(b'O', "Nativyra open"), (b'S', "Nativyra save")] {
+            simulate::send(main, System::Key(key));
+            let dialog = title(name);
+            // The shell fills the dialog after showing it.
+            std::thread::sleep(Duration::from_millis(1500));
+            if key == b'O' {
+                simulate::command(dialog, ok);
+                seen.wait(&manifest);
+            } else {
+                simulate::command(dialog, cancel);
+                seen.wait("picked []");
+            }
+        }
+
+        simulate::send(main, System::Key(b'T'));
+        wait("tray icon", || {
+            simulate::tray(simulate::TRAY_SELECT, &[]).then_some(())
+        });
+        seen.wait("tray Activated");
+        let (down, enter) = (0x28, 0x0d);
+        assert!(simulate::tray(simulate::TRAY_MENU, &[down, down, enter]));
+        seen.wait("tray Menu(9)");
+        simulate::send(main, System::Key(b'D'));
+        seen.wait("tray gone");
+        assert!(!simulate::tray(simulate::TRAY_SELECT, &[]));
+
+        // Ending the session with an open dialog must not hang.
+        simulate::send(main, System::Key(b'M'));
+        title("Nativyra question");
+        simulate::send(main, System::EndSession(true));
+    });
+    let app = Services {
+        log,
+        window: None,
+        tray: None,
+        asked: Vec::new(),
+    };
+    run(options("Nativyra services"), Ui::default(), app).unwrap();
     driver();
 }

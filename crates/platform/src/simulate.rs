@@ -1,7 +1,10 @@
 //! Sends the messages of rare system events to a window of this process. The
 //! system itself is not affected.
 #![allow(unsafe_code)]
-use std::ptr::null;
+use std::{
+    ffi::c_void,
+    ptr::{null, null_mut},
+};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::ClientToScreen,
@@ -16,9 +19,10 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
             PostMessageW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION,
-            WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
-            WM_QUERYENDSESSION, WM_SETTINGCHANGE, WindowFromPoint,
+            SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
+            WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+            WindowFromPoint,
         },
     },
 };
@@ -62,6 +66,36 @@ pub fn find(title: &str) -> Option<isize> {
 fn notches(count: i16) -> usize {
     usize::from((count * 120) as u16) << 16
 }
+
+/// Queue the command of a dialog button, such as IDOK (1) or IDYES (6).
+pub fn command(dialog: isize, id: usize) -> bool {
+    // SAFETY: the message carries no pointer.
+    unsafe { PostMessageW(dialog as _, WM_COMMAND, id, 0) != 0 }
+}
+
+/// Send a mouse event of the shell to the tray icon of this process. A
+/// context menu event opens the menu, and the keys then choose an entry.
+pub fn tray(event: u32, keys: &[u16]) -> bool {
+    let mut process = 0;
+    // SAFETY: the class name is static, `process` outlives the call, and the
+    // messages carry no pointers.
+    unsafe {
+        let window = FindWindowW(crate::tray::CLASS, null());
+        GetWindowThreadProcessId(window, &mut process);
+        if window.is_null() || process != GetCurrentProcessId() {
+            return false;
+        }
+        let long = (1 << 16 | event) as isize;
+        let mut sent = PostMessageW(window, crate::tray::CLICK, 0, long) != 0;
+        for &key in keys {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            sent &= PostMessageW(window, WM_KEYDOWN, key.into(), 0) != 0;
+        }
+        sent
+    }
+}
+pub const TRAY_SELECT: u32 = windows_sys::Win32::UI::Shell::NIN_SELECT;
+pub const TRAY_MENU: u32 = WM_CONTEXTMENU;
 
 /// Returns after the window handled the event.
 pub fn send(window: isize, event: Event) -> bool {
@@ -151,4 +185,62 @@ pub fn touch(window: isize, path: &[(i32, i32)]) -> bool {
         done &= inject(point, held | POINTER_FLAG_UPDATE);
     }
     inject(last, POINTER_FLAG_UP) && done
+}
+
+static ORIGINAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Use the file dialogs of Windows in this process, even where the user has
+/// installed a replacement that a test cannot operate. Changes no settings.
+pub fn use_original_dialogs() {
+    ORIGINAL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Registrations of the calling apartment, which come before the registry.
+pub(crate) struct Original(Vec<u32>);
+pub(crate) fn original_dialog() -> Option<Original> {
+    use windows_sys::Win32::{
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoRegisterClassObject, REGCLS_MULTIPLEUSE},
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
+        },
+        UI::Shell::{FileOpenDialog, FileSaveDialog},
+    };
+    use windows_sys::core::{GUID, HRESULT, s, w};
+    type GetClass =
+        unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+    const IID_UNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
+    if !ORIGINAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    // SAFETY: DllGetClassObject has this signature in every COM library. The
+    // library stays loaded. The registration takes its own reference, and the
+    // returned one is kept for the rest of the test process.
+    unsafe {
+        let library = LoadLibraryW(w!("comdlg32.dll"));
+        let get = GetProcAddress(library, s!("DllGetClassObject"))?;
+        let get = std::mem::transmute::<unsafe extern "system" fn() -> isize, GetClass>(get);
+        let mut cookies = Vec::new();
+        for class in [&FileOpenDialog, &FileSaveDialog] {
+            let (mut factory, mut cookie) = (null_mut(), 0);
+            if get(class, &IID_UNKNOWN, &mut factory) >= 0
+                && CoRegisterClassObject(
+                    class,
+                    factory,
+                    CLSCTX_INPROC_SERVER,
+                    REGCLS_MULTIPLEUSE as u32,
+                    &mut cookie,
+                ) >= 0
+            {
+                cookies.push(cookie);
+            }
+        }
+        Some(Original(cookies))
+    }
+}
+impl Drop for Original {
+    fn drop(&mut self) {
+        for &cookie in &self.0 {
+            // SAFETY: registered by this apartment and revoked once.
+            unsafe { windows_sys::Win32::System::Com::CoRevokeClassObject(cookie) };
+        }
+    }
 }

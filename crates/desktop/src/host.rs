@@ -20,6 +20,7 @@ use winit::{
 pub(crate) enum Message {
     Access(AccessKitEvent),
     Wake(Id),
+    Post(WindowId, crate::Event),
     #[cfg(target_os = "macos")]
     Power,
     #[cfg(windows)]
@@ -93,8 +94,8 @@ impl<'a> Host<'a> {
     /// Carry out what callbacks asked for. Returns whether further callbacks
     /// ran, which may have asked for more.
     fn requests(&mut self, events: &ActiveEventLoop) -> bool {
-        for view in &mut self.views {
-            view.apply();
+        for view in self.views.iter_mut().filter(|v| !v.closing()) {
+            view.apply(&self.desktop.post);
         }
         let openings = self.desktop.openings.take();
         let mut called = !openings.is_empty();
@@ -200,6 +201,11 @@ impl ApplicationHandler<Message> for Host<'_> {
                     self.views[i].access(event.window_event, blocked);
                 }
             }
+            Message::Post(id, event) => {
+                if let Some(view) = self.find(id).filter(|v| !v.closing()) {
+                    view.event(event);
+                }
+            }
             Message::Wake(id) => {
                 if let Some(view) = self.views.iter_mut().find(|v| v.owns(id)) {
                     view.wake(id);
@@ -279,7 +285,11 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         });
     let font = options.font.clone();
     let events = EventLoop::<Message>::with_user_event().build()?;
-    let desktop = Rc::new(Desktop::default());
+    let proxy = events.create_proxy();
+    let desktop = Rc::new(Desktop::new(Arc::new(move |id, event| {
+        // The application no longer waits for answers after the loop ended.
+        let _ = proxy.send_event(Message::Post(id, event));
+    })));
     let window = desktop.window();
     let mut tree = Tree::default();
     tree.insert(window.id(), None, false);
