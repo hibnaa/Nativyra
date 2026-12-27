@@ -7,12 +7,13 @@ publish = false
 
 [features]
 # Deliver synthetic system messages to the caller's own windows in tests.
-simulate = []
+simulate = ["windows-sys/Win32_System_Threading"]
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
     "Win32_System_Power",
+    "Win32_System_Shutdown",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]

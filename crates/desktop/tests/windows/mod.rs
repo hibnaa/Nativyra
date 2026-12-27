@@ -1,0 +1,172 @@
+//! Each scenario runs in a child process: a driver thread sends messages to
+//! the window while the main thread runs the event loop.
+use nativyra::*;
+use nativyra_platform::simulate::{self, Event as System};
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+type Scenario = (&'static str, fn());
+const SCENARIOS: &[Scenario] = &[("close", close), ("session", session)];
+const CHILD: &str = "NATIVYRA_SCENARIO";
+
+pub fn main() {
+    if let Ok(name) = std::env::var(CHILD) {
+        let (_, run) = SCENARIOS.iter().find(|(n, _)| *n == name).unwrap();
+        // A hung window must not outlive the test.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            eprintln!("scenario timed out");
+            std::process::exit(9);
+        });
+        return run();
+    }
+    let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
+    let mut failed = Vec::new();
+    for (name, _) in SCENARIOS {
+        if filter.as_deref().is_some_and(|f| f != *name) {
+            continue;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, name)
+            .arg("--ignored")
+            .status()
+            .unwrap();
+        println!("native {name} ... {status}");
+        if !status.success() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// What happened, in order, seen by the driver and the application.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+impl Log {
+    fn add(&self, entry: impl Into<String>) {
+        self.0.lock().unwrap().push(entry.into());
+    }
+    fn count(&self, entry: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == entry)
+            .count()
+    }
+    fn wait(&self, entry: &str) {
+        wait(entry, || (self.count(entry) > 0).then_some(()))
+    }
+}
+fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn window(title: &str) -> isize {
+    wait(title, || simulate::find(title))
+}
+/// Run the driver beside the event loop and pass its panics on.
+fn drive(driver: impl FnOnce() + Send + 'static) -> impl FnOnce() {
+    let driver = std::thread::spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(driver)).is_err() {
+            std::process::exit(8);
+        }
+    });
+    move || driver.join().unwrap()
+}
+fn options(title: &str) -> WindowOptions {
+    WindowOptions {
+        title: title.into(),
+        size: (320, 200),
+        software: true,
+        ..Default::default()
+    }
+}
+
+struct Editor {
+    log: Log,
+    dirty: bool,
+    window: Option<Window>,
+}
+impl Application for Editor {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.log.add("attached");
+        self.window = Some(window)
+    }
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn close_requested(&mut self, _: &mut Ui) -> bool {
+        self.log.add("close requested");
+        if self.log.count("close requested") == 2 {
+            self.window.as_ref().unwrap().close();
+        }
+        false
+    }
+    fn session_ending(&mut self, _: &mut Ui) -> Option<String> {
+        self.log.add("session ending");
+        std::mem::take(&mut self.dirty).then(|| "Report is not saved".into())
+    }
+    fn save_state(&mut self) {
+        self.log.add("saved")
+    }
+}
+fn editor(title: &str, log: &Log) {
+    let app = Editor {
+        log: log.clone(),
+        dirty: true,
+        window: None,
+    };
+    run(options(title), Ui::default(), app).unwrap();
+}
+
+fn close() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra close");
+        seen.wait("layout");
+        simulate::send(window, System::Close);
+        assert_eq!(seen.count("close requested"), 1);
+        assert!(simulate::find("Nativyra close").is_some(), "kept open");
+        simulate::send(window, System::Resume);
+        simulate::send(window, System::Close);
+    });
+    editor("Nativyra close", &log);
+    driver();
+    assert_eq!(log.0.lock().unwrap()[0], "attached");
+    assert_eq!(log.count("close requested"), 2);
+    assert_eq!(log.count("saved"), 0);
+}
+
+fn session() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra session");
+        seen.wait("layout");
+        assert!(!simulate::send(window, System::QueryEndSession));
+        simulate::send(window, System::EndSession(false));
+        assert_eq!(seen.count("saved"), 0);
+        assert!(simulate::send(window, System::QueryEndSession));
+        simulate::send(window, System::EndSession(true));
+        assert_eq!(seen.count("saved"), 1, "saved before the message returns");
+    });
+    editor("Nativyra session", &log);
+    driver();
+    assert_eq!(log.count("session ending"), 2);
+    assert_eq!(log.count("close requested"), 0);
+}

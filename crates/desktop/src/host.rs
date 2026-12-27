@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    clipboard::Clipboard,
-    view::{Flow, View},
-};
+use crate::{clipboard::Clipboard, view::View};
 use accesskit_winit::Event as AccessKitEvent;
 use std::{cell::LazyCell, error::Error, sync::Arc};
 use winit::{
@@ -54,22 +51,17 @@ impl Host<'_> {
     fn view(&mut self, id: WindowId) -> Option<usize> {
         self.views.iter().position(|v| v.native_id() == Some(id))
     }
-    fn close(&mut self, events: &ActiveEventLoop, index: usize, result: Result<()>) {
-        self.views.remove(index);
-        if let Err(e) = result {
-            self.error.get_or_insert(e);
-        }
-        if self.views.is_empty() {
-            events.exit()
-        }
+    fn fail(&mut self, index: usize, error: Box<dyn Error>) {
+        self.error.get_or_insert(error);
+        self.views[index].close();
     }
 }
 
 impl ApplicationHandler<Event> for Host<'_> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        for i in (0..self.views.len()).rev() {
+        for i in 0..self.views.len() {
             if let Err(e) = self.views[i].resumed(events, &self.shared) {
-                self.close(events, i, Err(e));
+                self.fail(i, e);
             }
         }
     }
@@ -113,7 +105,7 @@ impl ApplicationHandler<Event> for Host<'_> {
             }
         }
     }
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         for view in &mut self.views {
             if let Some(text) = view.take_copy()
                 && let Some(clipboard) = self.shared.clipboard()
@@ -121,13 +113,18 @@ impl ApplicationHandler<Event> for Host<'_> {
                 clipboard.write(&text);
             }
         }
+        self.views.retain(|v| !v.closing());
+        if self.views.is_empty() {
+            events.exit()
+        }
     }
-    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(i) = self.view(id) else { return };
-        match self.views[i].window_event(&mut self.shared, event) {
-            Ok(Flow::Continue) => {}
-            Ok(Flow::Close) => self.close(events, i, Ok(())),
-            Err(e) => self.close(events, i, Err(e)),
+        if self.views[i].closing() {
+            return;
+        }
+        if let Err(e) = self.views[i].window_event(&mut self.shared, event) {
+            self.fail(i, e);
         }
     }
 }
@@ -178,6 +175,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         .connected(Dispatcher(Arc::new(move |id| {
             proxy.send_event(Event::Wake(id)).is_ok()
         })))?;
+    host.views[0].attach();
     events.run_app(&mut host)?;
     match host.error {
         Some(e) => Err(e),

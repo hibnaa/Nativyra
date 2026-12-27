@@ -15,6 +15,23 @@ pub trait Application {
     fn connected(&mut self, _dispatcher: Dispatcher) -> std::io::Result<()> {
         Ok(())
     }
+    /// Called once with the handle of the window, before the first layout.
+    fn attached(&mut self, _ui: &mut Ui, _window: Window) {}
+    /// The user asked to close the window. Return false to keep it open, for
+    /// example to ask about unsaved changes, then call `Window::close`.
+    fn close_requested(&mut self, _ui: &mut Ui) -> bool {
+        true
+    }
+    /// The user signs out, restarts or shuts down. Return a short reason to
+    /// ask the system to wait, such as "Report is not saved". The user can
+    /// still end the session, and `save_state` runs then. The system waits for
+    /// this call, so return at once. Windows only.
+    fn session_ending(&mut self, _ui: &mut Ui) -> Option<String> {
+        None
+    }
+    /// Last chance to store work before the process ends without closing the
+    /// window. Called at most once, after the session end was decided.
+    fn save_state(&mut self) {}
     /// Called on the UI thread for a live target. Return true to redraw.
     fn wake(&mut self, _ui: &mut Ui, _target: Id) -> bool {
         false
@@ -108,4 +125,6 @@ mod backend;
 mod clipboard;
 mod host;
 mod view;
+mod window;
 pub use host::run;
+pub use window::Window;

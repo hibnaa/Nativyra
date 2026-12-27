@@ -6,10 +6,12 @@ use windows_sys::Win32::{
     System::Power::{
         HPOWERNOTIFY, RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification,
     },
+    System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, WM_NCDESTROY, WM_POWERBROADCAST,
+            DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, WM_CLOSE, WM_ENDSESSION,
+            WM_NCDESTROY, WM_POWERBROADCAST, WM_QUERYENDSESSION,
         },
     },
 };
@@ -20,6 +22,18 @@ pub enum Notice {
     Resumed,
 }
 
+/// A question or announcement about sign-out, restart or shutdown. The system
+/// waits for the window procedure to return, so it cannot be queued. Instead
+/// the window receives WM_CLOSE while `Watch::session` holds the reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    /// May the session end? Reply with `Watch::answer`.
+    Asked,
+    /// The session ends. The process can be terminated any time after the
+    /// close request was handled.
+    Ending,
+}
+
 /// Runs inside the window procedure, so it must only queue work.
 type Notify = Box<dyn Fn(Notice)>;
 
@@ -28,6 +42,10 @@ struct State {
     power: HPOWERNOTIFY,
     notify: Notify,
     installed: Cell<bool>,
+    session: Cell<Option<Session>>,
+    /// The system is waiting for an answer right now.
+    asking: Cell<bool>,
+    refused: Cell<bool>,
 }
 impl State {
     fn detach(self: &Rc<Self>) {
@@ -49,6 +67,24 @@ impl State {
 
 /// Stops observing when dropped or when the window is destroyed.
 pub struct Watch(Rc<State>);
+impl Watch {
+    /// Take the reason for the close request being handled. None means that
+    /// the user or another program asked to close this window.
+    pub fn session(&self) -> Option<Session> {
+        self.0.session.take()
+    }
+    /// Reply to `Session::Asked`. With a reason, the session keeps running and
+    /// Windows shows the reason to the user, who can still end the session.
+    pub fn answer(&self, reason: Option<&str>) {
+        let (true, Some(reason)) = (self.0.asking.get(), reason) else {
+            return;
+        };
+        let reason: Vec<u16> = reason.encode_utf16().chain([0]).collect();
+        // SAFETY: the string ends with zero and outlives the call.
+        unsafe { ShutdownBlockReasonCreate(self.0.window, reason.as_ptr()) };
+        self.0.refused.set(true);
+    }
+}
 impl Drop for Watch {
     fn drop(&mut self) {
         self.0.detach()
@@ -68,6 +104,9 @@ pub fn watch(window: isize, notify: impl Fn(Notice) + 'static) -> Option<Watch> 
         power,
         notify: Box::new(notify),
         installed: Cell::new(true),
+        session: Cell::new(None),
+        asking: Cell::new(false),
+        refused: Cell::new(false),
     });
     // SAFETY: the subclass owns the reference leaked into its data until
     // `detach`. Win32 refuses windows of other threads, which keeps the Rc on
@@ -106,6 +145,27 @@ unsafe extern "system" fn procedure(
         WM_POWERBROADCAST if wide == PBT_APMRESUMEAUTOMATIC as usize => {
             (state.notify)(Notice::Resumed)
         }
+        WM_QUERYENDSESSION => {
+            state.refused.set(false);
+            state.asking.set(true);
+            state.session.set(Some(Session::Asked));
+            // SAFETY: WM_CLOSE carries no pointers.
+            unsafe { DefSubclassProc(window, WM_CLOSE, 0, 0) };
+            state.asking.set(false);
+            if state.refused.get() {
+                return 0;
+            }
+        }
+        WM_ENDSESSION if wide != 0 => {
+            state.session.set(Some(Session::Ending));
+            // SAFETY: WM_CLOSE carries no pointers.
+            unsafe { DefSubclassProc(window, WM_CLOSE, 0, 0) };
+        }
+        // The user or another application cancelled.
+        // SAFETY: only takes a window handle, and fails without a reason.
+        WM_ENDSESSION => unsafe {
+            ShutdownBlockReasonDestroy(window);
+        },
         WM_NCDESTROY => state.detach(),
         _ => {}
     }

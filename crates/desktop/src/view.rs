@@ -5,10 +5,11 @@ use crate::{
     backend::Backend,
     clipboard::clipboard_action,
     host::{Event, Result, Shared},
+    window::Local,
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent},
@@ -20,7 +21,7 @@ struct Native {
     adapter: Adapter,
     backend: Backend,
     #[cfg(windows)]
-    _watch: Option<nativyra_platform::Watch>,
+    watch: Option<nativyra_platform::Watch>,
     window: Arc<Window>,
 }
 #[cfg(windows)]
@@ -35,13 +36,6 @@ fn watch(window: &Window, proxy: EventLoopProxy<Event>) -> Option<nativyra_platf
     })
 }
 
-/// What the event loop must do after a window handled an event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Flow {
-    Continue,
-    Close,
-}
-
 pub(crate) struct View<'a> {
     native: Option<Native>,
     frames: Frames,
@@ -52,6 +46,7 @@ pub(crate) struct View<'a> {
     app: Box<dyn Application + 'a>,
     ui: Ui,
     options: WindowOptions,
+    local: Rc<Local>,
 }
 
 impl<'a> View<'a> {
@@ -66,7 +61,46 @@ impl<'a> View<'a> {
             app,
             ui,
             options,
+            local: Rc::default(),
         }
+    }
+    /// Hand the window to the application once.
+    pub(crate) fn attach(&mut self) {
+        let window = crate::Window::new(self.local.clone());
+        self.app.attached(&mut self.ui, window);
+    }
+    /// Close at the next safe point. Window procedures of the accessibility
+    /// adapter and of winit are still running while an event is handled, so
+    /// the native window cannot be dropped there.
+    pub(crate) fn close(&self) {
+        self.local.close.set(true)
+    }
+    pub(crate) fn closing(&self) -> bool {
+        self.local.close.get()
+    }
+    fn close_requested(&mut self) {
+        #[cfg(windows)]
+        if let Some(watch) = self.native.as_ref().and_then(|n| n.watch.as_ref())
+            && let Some(session) = watch.session()
+        {
+            match session {
+                nativyra_platform::Session::Asked => {
+                    let reason = self.app.session_ending(&mut self.ui);
+                    watch.answer(reason.as_deref());
+                    self.changed(true);
+                    return;
+                }
+                nativyra_platform::Session::Ending => {
+                    self.app.save_state();
+                    return self.close();
+                }
+            }
+        }
+        if self.app.close_requested(&mut self.ui) {
+            return self.close();
+        }
+        // The application usually answers with a question in the window.
+        self.changed(true);
     }
     pub(crate) fn app(&mut self) -> &mut (dyn Application + 'a) {
         &mut *self.app
@@ -97,7 +131,7 @@ impl<'a> View<'a> {
             adapter,
             backend,
             #[cfg(windows)]
-            _watch: watch(&window, shared.proxy.clone()),
+            watch: watch(&window, shared.proxy.clone()),
             window: window.clone(),
         });
         if let Some(theme) = window.theme() {
@@ -320,13 +354,13 @@ impl<'a> View<'a> {
             AccessEvent::AccessibilityDeactivated => {}
         }
     }
-    pub(crate) fn window_event(&mut self, shared: &mut Shared, event: WindowEvent) -> Result<Flow> {
+    pub(crate) fn window_event(&mut self, shared: &mut Shared, event: WindowEvent) -> Result<()> {
         let Some(n) = self.native.as_mut() else {
-            return Ok(Flow::Continue);
+            return Ok(());
         };
         n.adapter.process_event(&n.window, &event);
         match event {
-            WindowEvent::CloseRequested => return Ok(Flow::Close),
+            WindowEvent::CloseRequested => self.close_requested(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::RedrawRequested => {
                 self.draw(shared)?;
@@ -437,7 +471,7 @@ impl<'a> View<'a> {
                 ..
             } if event.state == ElementState::Pressed => {
                 if self.editing_key(shared, &event) {
-                    return Ok(Flow::Continue);
+                    return Ok(());
                 }
                 match event.logical_key {
                     Key::Named(NamedKey::Tab) => self.input(Input::Tab {
@@ -467,6 +501,6 @@ impl<'a> View<'a> {
             }
             _ => {}
         }
-        Ok(Flow::Continue)
+        Ok(())
     }
 }

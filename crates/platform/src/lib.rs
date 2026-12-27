@@ -6,3 +6,5 @@
 mod watch;
 #[cfg(windows)]
 pub use watch::*;
+#[cfg(all(windows, feature = "simulate"))]
+pub mod simulate;
