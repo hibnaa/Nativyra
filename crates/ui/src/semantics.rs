@@ -102,6 +102,11 @@ impl Cells {
 }
 
 impl Ui {
+    pub(super) fn touch_id(&mut self, id: Id) {
+        if let Some(slot) = self.slot(id) {
+            self.touch(slot, Stale::Own);
+        }
+    }
     pub(super) fn touch(&mut self, slot: Slot, extent: Stale) {
         self.semantics.changed = true;
         if self.semantics.all {
@@ -121,6 +126,7 @@ impl Ui {
     /// call, including names and live regions that leave no damage. Resizing
     /// changes the tree too, but only the host knows about it.
     pub fn take_semantics_change(&mut self) -> bool {
+        self.follow_targets();
         let moved = self.semantics.reported != self.focus;
         self.semantics.reported = self.focus;
         std::mem::take(&mut self.semantics.changed) || moved
@@ -129,6 +135,7 @@ impl Ui {
     /// first update and those after changes to the modal group or scale are
     /// complete trees. Every update must reach the platform adapter.
     pub fn semantics_update(&mut self, v: Viewport, title: &str) -> Option<TreeUpdate> {
+        self.follow_targets();
         let focus = self.focused_node();
         let scale = v.scale();
         let sent = self
@@ -156,7 +163,7 @@ impl Ui {
             // Cheaper than climbing to the root for every single change.
             let start = (self.outermost(), false);
             self.controls.walk(ROOT, start, |slot, node, (outer, all)| {
-                let (clip, inner) = outer.enter(node, self.modal);
+                let (clip, inner) = outer.enter(node, &self.modal);
                 if all || node.stale != Stale::No {
                     found.push((slot, clip, inner));
                 }
@@ -171,13 +178,13 @@ impl Ui {
                 let mut path: Vec<Slot> = self.controls.path(slot).skip(1).collect();
                 let mut outer = self.outermost();
                 while let Some(ancestor) = path.pop() {
-                    outer = outer.enter(self.controls.node(ancestor), self.modal).1;
+                    outer = outer.enter(self.controls.node(ancestor), &self.modal).1;
                 }
-                let (clip, inner) = outer.enter(node, self.modal);
+                let (clip, inner) = outer.enter(node, &self.modal);
                 found.push((slot, clip, inner));
                 if node.stale == Stale::Tree {
                     self.controls.walk(slot, inner, |slot, node, outer| {
-                        let (clip, inner) = outer.enter(node, self.modal);
+                        let (clip, inner) = outer.enter(node, &self.modal);
                         found.push((slot, clip, inner));
                         Some(inner)
                     });
@@ -212,7 +219,7 @@ impl Ui {
         let mut states = vec![None; self.controls.capacity()];
         self.controls
             .walk(ROOT, self.outermost(), |slot, node, outer| {
-                let (clip, inner) = outer.enter(node, self.modal);
+                let (clip, inner) = outer.enter(node, &self.modal);
                 states[slot as usize] = Some((clip, inner));
                 Some(inner)
             });
@@ -248,6 +255,9 @@ impl Ui {
             clip: None,
             enabled: true,
             reachable: self.modal.is_none(),
+            reach: None,
+            present: true,
+            scrolls: false,
         }
     }
     fn child_nodes(&self, slot: Slot) -> Vec<NodeId> {
@@ -264,7 +274,7 @@ impl Ui {
     ) -> (NodeId, Node) {
         let entry = self.controls.node(slot);
         let c = self.controls.content(slot);
-        let interactive = entry.target && state.enabled && state.reachable && clip.is_some();
+        let interactive = entry.target && state.enabled && state.reachable && state.present;
         let mut node = Node::new(if entry.group {
             Role::Group
         } else if c.editor.is_some() {
@@ -283,6 +293,22 @@ impl Ui {
                 node.set_role(Role::MenuItemCheckBox);
                 node.set_toggled(on.into());
             }
+            Some(Kind::Submenu(open)) => {
+                node.set_role(Role::MenuItem);
+                node.set_has_popup(accesskit::HasPopup::Menu);
+                node.set_expanded(open);
+            }
+            Some(Kind::ListBox) => node.set_role(Role::ListBox),
+            Some(Kind::ListOption { selected }) => {
+                node.set_role(Role::ListBoxOption);
+                node.set_selected(selected);
+            }
+            Some(Kind::Dialog) => {
+                node.set_role(Role::Dialog);
+                node.set_modal();
+            }
+            Some(Kind::Tooltip) => node.set_role(Role::Tooltip),
+            Some(Kind::Plain) => node.set_role(Role::GenericContainer),
             Some(Kind::Separator) => node.set_role(Role::Splitter),
             Some(Kind::List) => node.set_role(Role::List),
             Some(Kind::Table { rows, columns }) => {
@@ -331,7 +357,7 @@ impl Ui {
                 node.add_action(Action::Click);
                 node.add_action(Action::Focus);
             }
-        } else if c.kind.is_some() && c.editor.is_none() && !entry.group {
+        } else if (c.kind.is_some() || c.widget.is_some()) && c.editor.is_none() && !entry.group {
             // Only plain labels are read through their value.
             node.set_label(c.name.as_deref().unwrap_or(&c.text));
         } else {
@@ -358,6 +384,13 @@ impl Ui {
                 node.set_label(name.as_str())
             }
         }
+        if matches!(c.kind, Some(Kind::ScrollBar(_))) && c.name.is_none() {
+            node.set_label(self.strings.scroll_bar.as_str());
+        }
+        self.describe_widget(entry.id, interactive, &mut node);
+        if let Some(tip) = &c.tooltip {
+            node.set_description(tip.as_str());
+        }
         if let Some(size) = c.set_size {
             node.set_size_of_set(size)
         }
@@ -370,9 +403,20 @@ impl Ui {
         if !state.enabled {
             node.set_disabled()
         }
-        match clip.map(|r| r.scale(scale)).filter(|r| r.valid()) {
+        // Content that is scrolled out keeps its real place, so that it can be
+        // found and asked for.
+        let shown = clip.or(state.present.then_some(entry.rect));
+        match shown.map(|r| r.scale(scale)).filter(|r| r.valid()) {
             None => node.set_hidden(),
             Some(r) => node.set_bounds(physical(r)),
+        }
+        if state.scrolls && state.present {
+            node.add_action(Action::ScrollIntoView);
+        }
+        if entry.scroll {
+            node.set_role(Role::ScrollView);
+            node.set_clips_children();
+            self.describe_scroll(slot, &mut node);
         }
         for child in self.controls.children(slot) {
             node.push_child(self.id(child).node());
@@ -389,7 +433,7 @@ impl Ui {
                 if let Some(row) = c.set_position {
                     cell.set_row_index(row);
                 }
-                let r = Rect::new(entry.rect.x + area.x, entry.rect.y + area.y, area.w, area.h);
+                let r = self.inside(entry.rect, *area);
                 match clip.and_then(|clip| r.intersect(clip)) {
                     None => cell.set_hidden(),
                     Some(r) => cell.set_bounds(physical(r.scale(scale))),
@@ -486,7 +530,16 @@ impl Ui {
         match (action, data) {
             (Action::SetTextSelection, Some(ActionData::SetTextSelection(selection))) => Access {
                 response: Response {
-                    changed: self.select(target, selection),
+                    changed: self.select_text(target, selection),
+                    ..Default::default()
+                },
+                edited: None,
+            },
+            (Action::SetValue, Some(ActionData::NumericValue(value))) => Access {
+                response: Response {
+                    changed: self
+                        .owner(target)
+                        .is_some_and(|id| self.set_by_user(id, value)),
                     ..Default::default()
                 },
                 edited: None,
@@ -507,7 +560,7 @@ impl Ui {
             },
         }
     }
-    fn select(&mut self, target: NodeId, selection: TextSelection) -> bool {
+    fn select_text(&mut self, target: NodeId, selection: TextSelection) -> bool {
         let Some(id) = self.resolve(target.0).filter(|&id| self.interactive(id)) else {
             return false;
         };
@@ -528,7 +581,14 @@ impl Ui {
         match action {
             Action::Click => self.input(Input::Click(id)),
             Action::Focus => self.input(Input::Focus(id)),
-            _ => Response::default(),
+            Action::ScrollIntoView => Response {
+                changed: self.reveal(id),
+                ..Default::default()
+            },
+            action => Response {
+                changed: self.widget_action(id, action),
+                ..Default::default()
+            },
         }
     }
     /// Apply a text value set by assistive technology. Returns the field when
@@ -540,7 +600,13 @@ impl Ui {
         };
         let editor = self.control(id).editor.as_ref();
         let field = editor.is_some_and(|e| !e.read_only) && self.interactive(id);
-        (field && self.set_text(id, &text)).then_some(id)
+        if !field || !self.set_text(id, &text) {
+            return None;
+        }
+        if !self.commit_number(id) {
+            self.events.push(Event::Edited(id));
+        }
+        Some(id)
     }
 }
 

@@ -57,7 +57,7 @@ jobs:
           cargo test --locked -p nativyra-render --features gpu -- --ignored --skip hardware_soak 2>&1 | tee gpu.log || {
             # A crashed driver prints no panic, so show the end of the log too.
             sed 's/\x1b\[[0-9;]*m//g' gpu.log > plain.log
-            { grep -A4 "panicked at" plain.log | head -20; tail -12 plain.log; } | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error::/'
+            { grep -A4 "panicked at" plain.log | head -20 || true; tail -12 plain.log; } | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error::/'
             exit 1
           }
       # A window that stays open until the timeout stops it exits with 124.

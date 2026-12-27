@@ -36,7 +36,8 @@ impl Paint {
         c
     }
 }
-/// Rectangles are relative to the control's top left corner.
+/// Rectangles are relative to the control's top left corner, or the top right
+/// one in a right-to-left interface.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Piece {
     Fill {
@@ -101,6 +102,17 @@ pub enum Kind {
     /// Group of menu items.
     Menu,
     MenuItem,
+    /// Menu item with a submenu, which may be open.
+    Submenu(bool),
+    /// Group of [`Kind::ListOption`]s.
+    ListBox,
+    ListOption {
+        selected: bool,
+    },
+    Dialog,
+    Tooltip,
+    /// Group without a meaning, left out for assistive technology.
+    Plain,
     /// Menu item that is checked or can be.
     MenuCheck(bool),
     /// Line between groups of items.
@@ -184,6 +196,7 @@ impl Ui {
         {
             (c.size, c.align, c.overflow) = (size, align, overflow);
             self.mark(id);
+            self.resized(id);
         }
     }
     /// Choose how a label or button treats text that is too wide.
@@ -193,6 +206,7 @@ impl Ui {
         {
             c.overflow = overflow;
             self.mark(id);
+            self.resized(id);
         }
     }
     /// Leave a control out of Tab navigation, for example list rows that are
@@ -218,11 +232,13 @@ impl Ui {
         if group.is_some_and(|g| !self.is_group(g)) {
             return false;
         }
-        if self.modal != group {
-            // Every control outside the group gains or loses its actions.
-            self.semantics.restart();
-        }
-        self.modal = group;
+        self.modal.set_fixed(group);
+        self.modal_changed();
+        true
+    }
+    pub(super) fn modal_changed(&mut self) {
+        // Every control outside the group gains or loses its actions.
+        self.semantics.restart();
         // Both change how a control looks, so its old pixels are stale.
         for id in [self.hover.take(), self.pressed.take()]
             .into_iter()
@@ -238,10 +254,9 @@ impl Ui {
             self.mark(old);
             self.focus = None;
         }
-        true
     }
     pub fn modal(&self) -> Option<Id> {
-        self.modal
+        self.modal.groups().first().copied()
     }
     /// Number of items in a list or menu, which may exist only in part.
     pub(super) fn set_size_of_set(&mut self, group: Id, size: usize) {
@@ -262,8 +277,11 @@ impl Ui {
         self.slot(id).is_some_and(|s| self.controls.node(s).group)
     }
     pub(super) fn reachable(&self, slot: Slot) -> bool {
-        self.modal
-            .is_none_or(|m| self.controls.path(slot).any(|s| self.id(s) == m))
+        self.modal.is_none()
+            || self
+                .controls
+                .path(slot)
+                .any(|s| self.modal.holds(self.id(s)))
     }
     /// Last pointer position in logical window coordinates.
     pub fn pointer(&self) -> Option<(f32, f32)> {
@@ -282,7 +300,12 @@ impl Ui {
         };
         if c.editor.is_some() {
             Cursor::Text
-        } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_))) {
+        } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_)))
+            || matches!(
+                c.widget.as_deref(),
+                Some(widget::Widget::Slider(_) | widget::Widget::Splitter { .. })
+            )
+        {
             Cursor::Default
         } else {
             Cursor::Hand
@@ -297,6 +320,25 @@ impl Ui {
         self.copied.take()
     }
 
+    /// Part of the free space that lies left of a text.
+    pub(super) fn offset(&self, align: Align) -> f32 {
+        match align {
+            Align::Center => 0.5,
+            Align::Start if self.mirrored() => 1.,
+            Align::End if self.mirrored() => 0.,
+            Align::Start => 0.,
+            Align::End => 1.,
+        }
+    }
+    /// Window rectangle of a part of a control.
+    pub(super) fn inside(&self, control: Rect, part: Rect) -> Rect {
+        let x = if self.mirrored() {
+            control.w - part.x - part.w
+        } else {
+            part.x
+        };
+        Rect::new(control.x + x, control.y + part.y, part.w, part.h)
+    }
     pub(super) fn draw_pieces(
         &self,
         item: &Painted,
@@ -309,7 +351,7 @@ impl Ui {
         let bounds = self.controls.node(item.slot).rect;
         let clip = item.clip;
         let dim = if item.enabled { 255 } else { 100 };
-        let place = |r: Rect| Rect::new(bounds.x + r.x, bounds.y + r.y, r.w, r.h).scale(scale);
+        let place = |r: Rect| self.inside(bounds, r).scale(scale);
         let fade = |mut color: [u8; 4]| {
             color[3] = (u32::from(color[3]) * dim / 255) as u8;
             color
@@ -351,22 +393,13 @@ impl Ui {
                     };
                     let (w, h) = image.size();
                     scene.blit(
-                        r.x + (r.w - w as f32) * align.offset(),
+                        r.x + (r.w - w as f32) * self.offset(*align),
                         r.y + (r.h - h as f32) * 0.5,
                         image,
                         clip,
                     );
                 }
             }
-        }
-    }
-}
-impl Align {
-    pub(super) fn offset(self) -> f32 {
-        match self {
-            Align::Start => 0.,
-            Align::Center => 0.5,
-            Align::End => 1.,
         }
     }
 }

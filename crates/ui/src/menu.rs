@@ -2,7 +2,7 @@
 //! all input. Arrow keys map to [`Menu::step`], Home, End and Page keys to
 //! [`Menu::navigate`], the wheel to [`Menu::scroll`], Escape and presses
 //! outside to [`Menu::close`].
-use super::*;
+use super::{overlay::Side, *};
 
 #[derive(Clone, Debug, Default)]
 pub struct MenuItem {
@@ -16,6 +16,9 @@ pub struct MenuItem {
     /// A line between groups of items. It cannot be reached or activated but
     /// counts for [`Menu::index`].
     pub separator: bool,
+    /// Opened beside the item by [`Ui::open_menu`]. A [`Menu`] of its own
+    /// only shows that there is one.
+    pub items: Vec<MenuItem>,
 }
 impl MenuItem {
     pub fn new(label: impl Into<String>) -> Self {
@@ -29,6 +32,10 @@ impl MenuItem {
             separator: true,
             ..Default::default()
         }
+    }
+    pub fn submenu(mut self, items: Vec<MenuItem>) -> Self {
+        self.items = items;
+        self
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
@@ -74,7 +81,16 @@ impl Menu {
         window: Rect,
     ) {
         self.close(ui);
-        self.previous = ui.focused();
+        let at = Rect::new(at.0, at.1, 0., 0.);
+        let at = Rect {
+            // A menu that does not fit moves instead of changing sides.
+            y: at.y.min(window.y + window.h - self.measure(items, window)),
+            ..at
+        };
+        self.show(ui, items, at, Side::Below, width, window, None);
+    }
+    /// Set the places of all items. Returns the height of the menu.
+    fn measure(&mut self, items: &[MenuItem], window: Rect) -> f32 {
         self.tops.clear();
         let mut end = 0.;
         self.tops.push(end);
@@ -82,20 +98,31 @@ impl Menu {
             end += if item.separator { LINE } else { ROW };
             self.tops.push(end);
         }
-        let h = (end + 2. * PAD).min(window.h);
-        let w = width.min(window.w);
-        let x = at.0.min(window.x + window.w - w).max(window.x);
-        let y = at.1.min(window.y + window.h - h).max(window.y);
-        self.view = Rect::new(x, y, w, h);
-        let radius = ui.theme.radius.min(8.);
-        let border = ui.panel(self.view, Paint(Ink::Foreground, 60), radius);
-        let r = Rect::new(x + 1., y + 1., w - 2., h - 2.);
-        let face = ui.panel(r, Paint(Ink::Surface, 255), radius - 1.);
-        ui.set_parent(face, Some(border));
-        ui.set_kind(face, Kind::Menu);
+        (end + 2. * PAD).min(window.h)
+    }
+    /// Show next to a rectangle. `choice` turns the items into options of
+    /// which one may be selected.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        items: &[MenuItem],
+        beside: Rect,
+        side: Side,
+        width: f32,
+        window: Rect,
+        choice: Option<Option<usize>>,
+    ) {
+        self.previous = ui.focused();
+        let h = self.measure(items, window);
+        self.view = overlay::beside(beside, (width, h), side, window, ui.mirrored());
+        let w = self.view.w;
+        let (border, face) = overlay::frame(ui, self.view);
+        let list = choice.is_some();
+        ui.set_kind(face, if list { Kind::ListBox } else { Kind::Menu });
         ui.set_size_of_set(face, items.iter().filter(|i| !i.separator).count());
         let mut position = 0;
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
             let row = Rect::new(0., 0., w - 2. * PAD, ROW);
             if item.separator {
                 let id = ui.label("", 1., Align::Start);
@@ -122,13 +149,23 @@ impl Menu {
                 let hint = Piece::text(hint, item.hint.as_str(), 12., Paint::MUTED);
                 pieces.push(hint.aligned(Align::End));
             }
-            if item.checked {
+            if !item.items.is_empty() {
+                let sign = if ui.mirrored() { "‹" } else { "›" };
+                let end = Rect::new(28., 0., row.w - 38., ROW);
+                pieces.push(Piece::text(end, sign, 16., Paint::MUTED).aligned(Align::End));
+            }
+            if item.checked || choice.flatten() == Some(index) {
                 let dot = Rect::new(11., ROW * 0.5 - 3.5, 7., 7.);
                 pieces.push(Piece::fill(dot, 3.5, Paint::ACCENT));
             }
             ui.set_kind(
                 id,
-                if item.checked || item.checkable {
+                if list {
+                    let selected = choice.flatten() == Some(index);
+                    Kind::ListOption { selected }
+                } else if !item.items.is_empty() {
+                    Kind::Submenu(false)
+                } else if item.checked || item.checkable {
                     Kind::MenuCheck(item.checked)
                 } else {
                     Kind::MenuItem
@@ -141,7 +178,16 @@ impl Menu {
         self.panel = Some(border);
         self.face = Some(face);
         self.place(ui, 0.);
-        ui.set_modal(Some(border));
+        ui.push_modal(border, side == Side::After);
+    }
+    pub(super) fn width(&self) -> f32 {
+        self.view.w
+    }
+    pub(super) fn contains(&self, x: f32, y: f32) -> bool {
+        self.view.contains(x, y)
+    }
+    pub(super) fn item(&self, index: usize) -> Option<Id> {
+        self.items.get(index).copied()
     }
     fn room(&self) -> f32 {
         self.view.h - 2. * PAD
@@ -231,6 +277,16 @@ impl Menu {
             (Step::PageDown, Some(i)) => page(i, true),
             (Step::PageUp, Some(i)) => page(i, false),
         };
+        self.show_item(ui, target, first, last);
+        true
+    }
+    /// Move the focus to an item and scroll it into view.
+    pub(super) fn focus(&self, ui: &mut Ui, index: usize) {
+        if index < self.items.len() {
+            self.show_item(ui, index, 0, self.items.len() - 1);
+        }
+    }
+    fn show_item(&self, ui: &mut Ui, target: usize, first: usize, last: usize) {
         // Leading and trailing items without focus come along with their
         // neighbor, or they could never be seen from the keyboard.
         let top = if target == first {
@@ -249,7 +305,6 @@ impl Menu {
             self.place(ui, wanted.clamp(0., self.limit()));
         }
         ui.focus_from_keyboard(self.items[target]);
-        true
     }
     /// Returns false when no menu was open. Restores the previous focus.
     pub fn close(&mut self, ui: &mut Ui) -> bool {
