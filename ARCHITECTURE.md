@@ -32,14 +32,40 @@ Semantic roles, names, bounds, focus and allowed actions derive from the same wi
 
 ## ADR 004 · Dynamic controls
 
-Use a process-wide checked u64 generation as the control and AccessKit key. Storage is a per-Ui map and a separate ordered list. Reclaim storage independently of generations. Iterative ancestor walks share clipping and enabled state across drawing, hit testing and semantics. Subtree removal cancels capture and moves focus to the next eligible control. Painting accumulates a conservative union. A changed palette or viewport invalidates the framebuffer. GPU draws and semantic snapshots still traverse the scene.
+Use a process-wide checked u64 generation as the control and AccessKit key. Storage is a per-Ui arena, see ADR 006. Reclaim storage independently of generations. Iterative ancestor walks share clipping and enabled state across drawing, hit testing and semantics. Subtree removal cancels capture and moves focus to the next eligible control. Painting accumulates up to four separate rectangles. A changed palette or viewport invalidates the framebuffer. The GPU always draws the whole frame, because one draw call costs it microseconds and partial redraw would need a persistent target.
 
 ## ADR 005 · UI state and foreign ownership
 
 Keep a reverse index of text signal subscribers. Validate a whole batch before propagation and merge damage across subscribers. Editing keeps preedit outside committed state. Recycled rows get new identities and detach from previous signals before reuse. The UI ABI uses an owner-thread registry and separate opaque context and control IDs. Copy borrowed UTF-8 inputs into Rust and copy completed CPU frames to caller storage. This keeps allocator ownership local and avoids retaining language-runtime callbacks. See ABI.md for limits.
 
+## ADR 006 · Tree storage
+
+Controls live in slots of an arena with parent, child and sibling links, plus one linked list for paint, tab and hit order. That order stays creation order, independent of the tree. Slots are reused, identities never. The former map and order vector made every removal and every recycled row scan all controls, so removing 10,000 controls one by one took seconds. Traversals are iterative, inherit clip, theme and enabled state from parent to child, and skip subtrees that cannot be visible. Safe Rust only.
+
+Accessibility changes are recorded per control, apart from pixel damage. A name can change without a redraw, and one changed control does not rebuild the whole semantic tree.
+
+## ADR 007 · Text and image caches, atlas
+
+Caches must never drop what the current or previous frame used. Clearing a full cache turned one label too many into a complete re-rasterization on every frame. Entries carry the frame of their last use. Only idle entries are evicted, so a large working set costs memory instead of time.
+
+Single-color text is stored as 8-bit coverage and tinted when drawn. Color glyphs stay RGBA. Both kinds have their own atlas sheets of several pages. An image keeps its place while it is in use, so scrolling uploads only new rows. Images larger than a page are split into tiles. The atlas budget is fixed, and a scene beyond it returns `PresentError::Limit`.
+
+## ADR 008 · Platform crate
+
+Win32 services that winit does not offer are in nativyra-platform. It is the only desktop crate that may use unsafe code, each block states why it is sound, and all public functions are safe. It uses windows-sys with a small set of features instead of a convenience crate, because the previous power crate enabled most of the windows crate and added about 39 % to a clean build. Blocking system dialogs and the tray menu run on their own threads and answer through events.
+
+## ADR 009 · Limits of the application trait
+
+Application has three required methods. New methods need a default and must answer a question that the host asks synchronously, such as whether a window may close. Everything that only informs the application is a variant of the non-exhaustive Event enum. Everything the application asks for is a method of the Window handle.
+
 ### Desktop GPU recovery
 
-The loss callback holds a weak window reference and requests a redraw. The host drops the old swapchain before retrying the same scene on one new device. A second failure forces a full software repaint. CPU mode is sticky until resume, which honors the original backend preference. Windows and macOS use rightkit-power notifications in addition to winit lifecycle events. Other hosts rely on winit and presentation failures. A power resume keeps the UI and window, clears transient input and defers recreation until a drawable viewport exists.
+The renderer reports why a frame failed, and the host reacts to each reason:
+
+- **Surface**: nothing is wrong with the device. The frame is skipped and retried with increasing delays. If this lasts for about 15 seconds the device is rebuilt.
+- **DeviceLost**: the host drops the old swapchain and retries the same scene on one new device. A second failure continues in software.
+- **Limit**: a new device would fail in the same way, so the window continues in software and tries the GPU again later or after a resize.
+
+A resume honors the original backend preference again. The loss callback holds a weak window reference and requests a redraw. Windows uses a window subclass and macOS uses rightkit-power for resume notifications in addition to winit lifecycle events. Other hosts rely on winit and presentation failures. A power resume keeps the UI and window, clears transient input and defers recreation until a drawable viewport exists.
 
 On Windows run `cargo test -p nativyra --lib hardware_recovery -- --ignored` with WGPU_BACKEND set to dx12 and vulkan separately. For manual qualification suspend with an edited Lines search field, wake, verify a redraw without input, preserved search and working keyboard input. Repeat minimized, restore and resize, then repeat with software forced.
