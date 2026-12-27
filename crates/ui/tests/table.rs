@@ -86,8 +86,14 @@ impl App {
         self.send(Input::Down);
         let id = self.ui.pressed().unwrap();
         self.table.drag_to(&mut self.ui, id, from.0, from.1);
-        self.send(Input::Move(to.0, to.1));
-        self.table.drag_to(&mut self.ui, id, to.0, to.1);
+        for i in 1..=8 {
+            let part = i as f32 / 8.;
+            let x = from.0 + (to.0 - from.0) * part;
+            let y = from.1 + (to.1 - from.1) * part;
+            self.send(Input::Move(x, y));
+            self.table.drag_to(&mut self.ui, id, x, y);
+            self.frame();
+        }
         self.send(Input::Up);
         self.table.release();
         self.frame();
