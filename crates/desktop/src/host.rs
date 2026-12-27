@@ -122,19 +122,24 @@ impl<'a> Host<'a> {
                 view.close();
             }
         }
-        while let Some(view) = self.views.iter().find(|v| v.closing()) {
+        let mut closing = Vec::new();
+        for view in self.views.iter().filter(|v| v.closing()) {
             for id in self.tree.closing(view.id()) {
-                self.remove(id);
+                if !closing.contains(&id) {
+                    closing.push(id);
+                }
             }
-            called = true;
+        }
+        called |= !closing.is_empty();
+        // Releasing a graphics device takes a while. Nobody has to watch it.
+        let openers: Vec<_> = closing.iter().map(|&id| self.hide(id)).collect();
+        for (id, opener) in closing.into_iter().zip(openers) {
+            self.remove(id, opener);
         }
         called
     }
-    fn remove(&mut self, id: WindowId) {
-        let Some(index) = self.views.iter().position(|v| v.id() == id) else {
-            return;
-        };
-        let mut view = self.views.remove(index);
+    /// Take a window off the screen for good. Returns who opened it.
+    fn hide(&mut self, id: WindowId) -> Option<WindowId> {
         let owner = self.tree.owner(id);
         let opener = self.tree.remove(id);
         // Enable the owner first, or Windows activates another application.
@@ -144,6 +149,16 @@ impl<'a> Host<'a> {
         {
             set_enabled(window, true);
         }
+        if let Some(window) = self.find(id).and_then(|v| v.window()) {
+            window.set_visible(false);
+        }
+        opener
+    }
+    fn remove(&mut self, id: WindowId, opener: Option<WindowId>) {
+        let Some(index) = self.views.iter().position(|v| v.id() == id) else {
+            return;
+        };
+        let mut view = self.views.remove(index);
         let error = view.closed();
         drop(view);
         match opener.and_then(|id| self.find(id)).filter(|v| !v.closing()) {
