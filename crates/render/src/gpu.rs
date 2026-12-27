@@ -10,6 +10,30 @@ use wgpu::*;
 type Result<T> = std::result::Result<T, String>;
 type InstanceData = [f32; 18];
 
+/// Why a frame was not presented. Hosts react differently to each case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PresentError {
+    /// The device is gone or unusable. Build a new one.
+    DeviceLost(String),
+    /// The surface was temporarily unavailable. The device is healthy, so
+    /// draw again later.
+    Surface(String),
+    /// This scene cannot be drawn within device limits. A new device would
+    /// fail in the same way.
+    Limit(String),
+}
+impl std::fmt::Display for PresentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DeviceLost(m) => write!(f, "device lost: {m}"),
+            Self::Surface(m) => write!(f, "surface unavailable: {m}"),
+            Self::Limit(m) => write!(f, "scene exceeds device limits: {m}"),
+        }
+    }
+}
+impl std::error::Error for PresentError {}
+
 pub struct Gpu {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
@@ -119,15 +143,15 @@ impl Gpu {
     pub fn last_image_upload_bytes(&self) -> u64 {
         self.renderer.uploaded
     }
-    pub fn present(&mut self, scene: &Scene) -> Result<()> {
+    pub fn present(&mut self, scene: &Scene) -> std::result::Result<(), PresentError> {
         let (width, height) = scene.size();
         let device = &self.renderer.device;
-        if width == 0
-            || height == 0
-            || width.max(height) > device.limits().max_texture_dimension_2d
-            || self.renderer.failed()
+        if self.renderer.failed() {
+            return Err(PresentError::DeviceLost("reported by the driver".into()));
+        }
+        if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d
         {
-            return Err("device unavailable or unsupported surface size".into());
+            return Err(PresentError::Limit("unsupported surface size".into()));
         }
         if !self.configured || (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
@@ -145,12 +169,21 @@ impl Gpu {
             }
             other => other,
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e {
+            SurfaceError::OutOfMemory => PresentError::DeviceLost(e.to_string()),
+            _ => PresentError::Surface(e.to_string()),
+        })?;
         if self.profiling {
             checkpoint("acquire", Some(device), 0);
         }
         let view = frame.texture.create_view(&Default::default());
-        self.renderer.draw(scene, &view)?;
+        if let Err(e) = self.renderer.draw(scene, &view) {
+            return Err(if self.renderer.failed() {
+                PresentError::DeviceLost(e)
+            } else {
+                PresentError::Limit(e)
+            });
+        }
         if self.profiling {
             checkpoint("submit", Some(&self.renderer.device), 0);
         }
@@ -163,7 +196,7 @@ impl Gpu {
             let r = &self.renderer;
             r.device
                 .poll(PollType::wait_indefinitely())
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| PresentError::DeviceLost(e.to_string()))?;
             let texture = &r.atlas.as_ref().unwrap().0;
             let owned = u64::from(texture.width()) * u64::from(texture.height()) * 4
                 + r.buffer.as_ref().unwrap().size();
