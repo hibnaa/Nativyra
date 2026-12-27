@@ -1,14 +1,13 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
 use super::{Data, Item, Pixels, Scene, Shape};
 use atlas::{AtlasPolicy, PAGES, SIDE, Sheet};
+use device::{Core, Status};
 use nativyra_core::Rect;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use wgpu::*;
 
 mod atlas;
+mod device;
 
 type Result<T> = std::result::Result<T, String>;
 /// Raw bits of the rectangle, the clip, four numbers and two words that depend
@@ -29,8 +28,8 @@ pub enum PresentError {
     /// fail in the same way. Reasons are a surface wider or taller than a
     /// texture may be, more visible image pixels than fit on four atlas pages
     /// of 4096 x 4096 (256 MiB for colors and another 64 MiB for masks such as
-    /// text, less if the device limits textures to a smaller size), an atlas the graphics memory has no room for, or
-    /// millions of shapes. Later, smaller scenes work again.
+    /// text, less if the device limits textures to a smaller size), an atlas the
+    /// graphics memory has no room for, or millions of shapes. Later, smaller scenes work again.
     Limit(String),
 }
 impl std::fmt::Display for PresentError {
@@ -44,10 +43,15 @@ impl std::fmt::Display for PresentError {
 }
 impl std::error::Error for PresentError {}
 
+/// One window on a graphics device. Further windows can use the same device,
+/// see [`Gpu::share`].
 pub struct Gpu {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
-    renderer: Renderer,
+    core: Arc<Core>,
+    /// Tells windows on the same device apart.
+    view: u64,
+    uploaded: u64,
     configured: bool,
     profiling: bool,
 }
@@ -70,7 +74,7 @@ fn checkpoint(stage: &str, device: Option<&Device>, owned: u64) {
 }
 
 /// Graphics objects that do not depend on a window, see [`prepare`].
-pub struct Prepared(std::thread::JoinHandle<Result<(Instance, Adapter, Renderer)>>);
+pub struct Prepared(std::thread::JoinHandle<Result<Core>>);
 
 /// Start loading the graphics driver on another thread.
 ///
@@ -88,8 +92,7 @@ pub fn prepare() -> Prepared {
         let adapter = select(&instance, None)?;
         // Practically every surface supports this format. If not, only the
         // device and the pipeline are created again.
-        let renderer = Renderer::new(adapter.clone(), TextureFormat::Bgra8Unorm, false)?;
-        Ok((instance, adapter, renderer))
+        Core::new(instance, adapter, TextureFormat::Bgra8Unorm, false)
     }))
 }
 /// Backends to try first.
@@ -133,21 +136,39 @@ impl Gpu {
         prepared: Prepared,
         window: impl Into<SurfaceTarget<'static>> + Clone,
     ) -> Result<Self> {
-        let ready = match prepared.0.join() {
-            Ok(ready) => ready,
-            Err(_) => Err("preparing the graphics driver panicked".into()),
-        };
-        ready
-            .and_then(|(instance, adapter, renderer)| {
-                let surface = instance
-                    .create_surface(window.clone())
-                    .map_err(|e| e.to_string())?;
-                if !adapter.is_surface_supported(&surface) {
-                    return Err("prepared adapter cannot present".into());
-                }
-                Self::assemble(surface, adapter, Some(renderer), false)
-            })
-            .or_else(|_: String| Self::desktop(window))
+        match prepared.0.join() {
+            Ok(Ok(core)) => Self::attach(Arc::new(core), window.clone()),
+            _ => Err("preparing the graphics driver failed".into()),
+        }
+        .or_else(|_| Self::desktop(window))
+    }
+
+    /// Open another window on the device of this one.
+    ///
+    /// Both use the same instance, device, pipeline and image memory, so a
+    /// further window costs little more than its swapchain, and images that
+    /// one window uploaded are there for the other. Closing windows in any
+    /// order is fine, the device is released with the last one.
+    ///
+    /// Fails if the device is lost or cannot present to the window. Use
+    /// [`Gpu::desktop`] in that case. After a loss every window needs a new
+    /// `Gpu`: drop the old one, create the first with [`Gpu::desktop`] and
+    /// share that with the others.
+    pub fn share(&self, window: impl Into<SurfaceTarget<'static>> + Clone) -> Result<Self> {
+        Self::attach(self.core.clone(), window)
+    }
+    fn attach(core: Arc<Core>, window: impl Into<SurfaceTarget<'static>>) -> Result<Self> {
+        if core.status.failed() {
+            return Err("device lost".into());
+        }
+        let surface = (core.instance.create_surface(window)).map_err(|e| e.to_string())?;
+        if !core.adapter.is_surface_supported(&surface) {
+            return Err("adapter cannot present to this window".into());
+        }
+        if format(&surface, &core.adapter) != Some(core.format) {
+            return Err("window needs another pixel format".into());
+        }
+        Self::assemble(surface, core, false)
     }
 
     fn with_backends(
@@ -165,65 +186,65 @@ impl Gpu {
         }
         let surface = instance.create_surface(window).map_err(|e| e.to_string())?;
         let adapter = select(&instance, Some(&surface))?;
-        Self::assemble(surface, adapter, None, profiling)
-    }
-    fn assemble(
-        surface: Surface<'static>,
-        adapter: Adapter,
-        renderer: Option<Renderer>,
-        profiling: bool,
-    ) -> Result<Self> {
-        let mut config = surface
-            .get_default_config(&adapter, 1, 1)
-            .ok_or("no surface configuration")?;
-        // Use the same byte-space compositing convention as the CPU path.
-        config.format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
-            .ok_or("no compatible unorm surface")?;
         if profiling {
             eprintln!("{:?}", adapter.get_info());
             checkpoint("adapter", None, 0);
         }
-        let renderer = match renderer {
-            Some(r) if r.format == config.format && !r.failed() => r,
-            _ => Renderer::new(adapter, config.format, profiling)?,
-        };
+        let format = format(&surface, &adapter).ok_or("no compatible unorm surface")?;
+        let core = Arc::new(Core::new(instance, adapter, format, profiling)?);
         if profiling {
-            checkpoint("pipeline", Some(&renderer.device), 0);
+            checkpoint("pipeline", Some(&core.device), 0);
         }
+        Self::assemble(surface, core, profiling)
+    }
+    fn assemble(surface: Surface<'static>, core: Arc<Core>, profiling: bool) -> Result<Self> {
+        let mut config = surface
+            .get_default_config(&core.adapter, 1, 1)
+            .ok_or("no surface configuration")?;
+        config.format = core.format;
         Ok(Self {
             surface,
             config,
-            renderer,
+            view: core.views.fetch_add(1, Ordering::Relaxed),
+            core,
+            uploaded: 0,
             configured: false,
             profiling,
         })
     }
-    /// Install a one-time wake hook for event loops that sleep between frames.
-    /// The hook may run on a driver thread and must only enqueue work.
+    /// Install a wake hook for event loops that sleep between frames, in place
+    /// of an earlier one of this window. A lost device calls the hooks of all
+    /// windows that use it, each of them once. They may run on a driver thread
+    /// and must only enqueue work.
     pub fn on_device_lost(&self, wake: impl Fn() + Send + Sync + 'static) {
-        if self.renderer.wake.set(Box::new(wake)).is_ok() && self.renderer.failed() {
-            self.renderer.wake.get().unwrap()();
-        }
+        self.core.status.watch(self.view, Box::new(wake));
     }
 
-    /// Explicitly retire this device. Subsequent presentations report loss.
+    /// Explicitly retire this device, for all windows that use it. Subsequent
+    /// presentations report loss.
     pub fn destroy_device(&self) {
-        self.renderer.lost.store(true, Ordering::Release);
-        self.renderer.device.destroy();
+        self.core.status.fail();
+        self.core.device.destroy();
     }
 
-    /// Unpadded atlas bytes queued by the most recent successful frame.
+    /// Unpadded atlas bytes queued by the most recent successful frame of this
+    /// window.
     pub fn last_image_upload_bytes(&self) -> u64 {
-        self.renderer.uploaded
+        self.uploaded
     }
+    /// Draw the scene and show it. If the device is lost, every window that
+    /// uses it gets [`PresentError::DeviceLost`].
     pub fn present(&mut self, scene: &Scene) -> std::result::Result<(), PresentError> {
+        let result = self.present_frame(scene);
+        if let Err(PresentError::DeviceLost(_)) = result {
+            self.core.status.fail();
+        }
+        result
+    }
+    fn present_frame(&mut self, scene: &Scene) -> std::result::Result<(), PresentError> {
         let (width, height) = scene.size();
-        let device = &self.renderer.device;
-        if self.renderer.failed() {
+        let device = &self.core.device;
+        if self.core.status.failed() {
             return Err(PresentError::DeviceLost("reported by the driver".into()));
         }
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d
@@ -254,9 +275,15 @@ impl Gpu {
             checkpoint("acquire", Some(device), 0);
         }
         let view = frame.texture.create_view(&Default::default());
-        self.renderer.draw(scene, &view)?;
+        {
+            // Only drawing needs the lock, waiting for the display does not.
+            let mut renderer = (self.core.renderer.lock())
+                .map_err(|_| PresentError::DeviceLost("a frame panicked".into()))?;
+            renderer.draw(self.view, scene, &view)?;
+            self.uploaded = renderer.uploaded;
+        }
         if self.profiling {
-            checkpoint("submit", Some(&self.renderer.device), 0);
+            checkpoint("submit", Some(device), 0);
         }
         frame.present();
         if self.profiling && std::env::var_os("NATIVYRA_TIME_STARTUP").is_some() {
@@ -264,16 +291,34 @@ impl Gpu {
             self.profiling = false;
         }
         if self.profiling {
-            let r = &self.renderer;
-            r.device
+            device
                 .poll(PollType::wait_indefinitely())
                 .map_err(|e| PresentError::DeviceLost(e.to_string()))?;
-            let owned = r.atlas_bytes() + r.buffer.as_ref().unwrap().size();
-            checkpoint("present", Some(&r.device), owned);
+            let owned = self.core.renderer.lock().map_or(0, |r| {
+                r.atlas_bytes() + r.buffer.as_ref().map_or(0, Buffer::size)
+            });
+            checkpoint("present", Some(device), owned);
             self.profiling = false;
         }
         Ok(())
     }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        self.core.status.forget(self.view);
+        if let Ok(mut renderer) = self.core.renderer.lock() {
+            renderer.leave(self.view);
+        }
+    }
+}
+
+/// Use the same byte-space compositing convention as the CPU path.
+fn format(surface: &Surface<'_>, adapter: &Adapter) -> Option<TextureFormat> {
+    let formats = surface.get_capabilities(adapter).formats;
+    formats
+        .into_iter()
+        .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
 }
 
 fn select(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Adapter> {
@@ -288,8 +333,6 @@ fn select(instance: &Instance, surface: Option<&Surface<'_>>) -> Result<Adapter>
     }
     Ok(a)
 }
-
-type WakeHook = std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>;
 
 /// Uploads and replaced pages of at least this size wait for the GPU, so
 /// that at most one generation of them is alive besides the current one.
@@ -312,13 +355,13 @@ fn bytes(t: &Texture) -> u64 {
     u64::from(t.width()) * u64::from(t.height()) * u64::from(texel(t.format()))
 }
 
+/// Draws the scenes of all windows of a device. Buffer writes take effect in
+/// the order of submissions, so consecutive frames can share the buffers.
 struct Renderer {
-    wake: Arc<WakeHook>,
-    format: TextureFormat,
+    status: Arc<Status>,
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
-    lost: Arc<AtomicBool>,
     instances: Vec<InstanceData>,
     buffer: Option<Buffer>,
     buffer_policy: AtlasPolicy,
@@ -371,7 +414,7 @@ fn page(device: &Device, format: TextureFormat, width: u32, height: u32) -> Text
 }
 
 impl Renderer {
-    fn new(adapter: Adapter, format: TextureFormat, profiling: bool) -> Result<Self> {
+    fn new(adapter: &Adapter, format: TextureFormat, profiling: bool) -> Result<Self> {
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             memory_hints: MemoryHints::MemoryUsage,
             required_limits: Limits::downlevel_defaults().using_resolution(adapter.limits()),
@@ -381,20 +424,13 @@ impl Renderer {
         if profiling {
             checkpoint("device", Some(&device), 0);
         }
-        let lost = Arc::new(AtomicBool::new(false));
-        let flag = lost.clone();
-        let wake = Arc::new(WakeHook::new());
-        let notify = wake.clone();
-        device.set_device_lost_callback(move |_, _| {
-            flag.store(true, Ordering::Release);
-            if let Some(wake) = notify.get() {
-                wake();
-            }
-        });
-        let flag = lost.clone();
+        let status = Arc::new(Status::default());
+        let notify = status.clone();
+        device.set_device_lost_callback(move |_, _| notify.fail());
+        let notify = status.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
             eprintln!("Nativyra GPU error: {e}");
-            flag.store(true, Ordering::Release)
+            notify.fail();
         }));
         device.push_error_scope(ErrorFilter::Validation);
         let shader = device.create_shader_module(include_wgsl!("scene.wgsl"));
@@ -423,9 +459,7 @@ impl Renderer {
             device,
             queue,
             pipeline,
-            lost,
-            wake,
-            format,
+            status,
             instances: Vec::new(),
             buffer: None,
             buffer_policy: AtlasPolicy::default(),
@@ -445,15 +479,24 @@ impl Renderer {
         })
     }
     fn failed(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
+        self.status.failed()
+    }
+    fn leave(&mut self, window: u64) {
+        self.sheets.iter_mut().for_each(|s| s.leave(window));
     }
     fn atlas_bytes(&self) -> u64 {
         self.textures.iter().flatten().map(|(_, t)| bytes(t)).sum()
     }
-    fn draw(&mut self, scene: &Scene, view: &TextureView) -> std::result::Result<(), PresentError> {
+    /// `window` identifies what else shares the atlas.
+    fn draw(
+        &mut self,
+        window: u64,
+        scene: &Scene,
+        view: &TextureView,
+    ) -> std::result::Result<(), PresentError> {
         // Every image of the scene is known before anything is placed, so
         // making room never hits an image that is still needed.
-        self.sheets.iter_mut().for_each(Sheet::begin);
+        self.sheets.iter_mut().for_each(|s| s.begin(window));
         for item in &scene.items {
             if let Some(im) = &item.image {
                 let sheet = &mut self.sheets[kind(im)];
@@ -651,11 +694,16 @@ impl Renderer {
             {
                 self.retirement = Some(before.elapsed());
             }
-        } else if self.pending.len() == 3 {
-            // Limit driver command pools even on cache hits without draining
-            // the two newer draws. Windowless targets have no present throttle.
+            return Ok(());
+        }
+        // Limit driver command pools even on cache hits without draining the
+        // two newer draws of a window. Windowless targets have no present
+        // throttle.
+        let limit = 3 * self.sheets[0].views().max(1);
+        let excess = (self.pending.len() + 1).saturating_sub(limit);
+        if let Some(last) = self.pending.drain(..excess).next_back() {
             self.device.poll(PollType::Wait {
-                submission_index: self.pending.pop_front(),
+                submission_index: Some(last),
                 timeout: None,
             })?;
             #[cfg(test)]
