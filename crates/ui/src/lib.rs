@@ -567,6 +567,15 @@ impl Ui {
             self.mark(id);
         }
     }
+    /// Where the text is in its control. Rows of a list have it in the center
+    /// at first.
+    pub fn set_align(&mut self, id: Id, align: Align) {
+        if let Some(control) = self.control_mut(id)
+            && std::mem::replace(&mut control.align, align) != align
+        {
+            self.mark(id);
+        }
+    }
     pub fn set_bounds(&mut self, id: Id, rect: Rect) {
         let Some(slot) = self.slot(id) else { return };
         let old = std::mem::replace(&mut self.controls.node_mut(slot).rect, rect);
