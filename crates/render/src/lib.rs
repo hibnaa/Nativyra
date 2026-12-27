@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "text")]
 mod cache;
+mod paint;
 #[cfg(feature = "text")]
 mod text;
 #[cfg(feature = "text")]
@@ -163,93 +164,6 @@ impl Scene {
                 image: Some(image.pixels.clone()),
             });
         }
-    }
-    /// Repaint an arbitrary dirty region of an existing 0x00RRGGBB buffer.
-    pub fn paint(&self, pixels: &mut [u32], damage: Rect) -> Result<(), &'static str> {
-        if self.width as u64 * self.height as u64 != pixels.len() as u64 {
-            return Err("framebuffer size mismatch");
-        }
-        let Some(d) = self.bounds().intersect(damage) else {
-            return Ok(());
-        };
-        let stride = self.width as usize;
-        let x0 = d.x.floor() as usize;
-        let x1 = ((d.x + d.w).ceil() as usize).min(stride);
-        let y0 = d.y.floor() as usize;
-        let y1 = ((d.y + d.h).ceil() as usize).min(self.height as usize);
-        let region = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
-        let [r, g, b, _] = self.clear;
-        for row in y0..y1 {
-            pixels[row * stride + x0..row * stride + x1].fill(u32::from_be_bytes([0, r, g, b]));
-        }
-        for item in &self.items {
-            let Some(c) = item.clip.intersect(region) else {
-                continue;
-            };
-            let r = item.rect;
-            // Pixel centers use the same half-open rule as Rect::contains.
-            let edge = |v: f32| (v - 0.5).ceil() as usize;
-            let left = edge(c.x).max(x0);
-            let right = edge(c.x + c.w).min(x1);
-            if left >= right {
-                continue;
-            }
-            let opaque = item.image.is_none() && item.color[3] == 255;
-            let [red, green, blue, _] = item.color;
-            let packed = u32::from_be_bytes([0, red, green, blue]);
-            for y in edge(c.y).max(y0)..edge(c.y + c.h).min(y1) {
-                // The interior of an opaque rounded rectangle needs neither
-                // destination reads nor coverage calculations.
-                let py = y as f32 + 0.5;
-                let edge_distance = (py - r.y).min(r.y + r.h - py);
-                let flat = edge_distance >= item.radius;
-                let pad = if flat { 0.5 } else { item.radius.max(0.5) };
-                let start = edge(r.x + pad).clamp(left, right);
-                let end = edge(r.x + r.w - pad).clamp(left, right);
-                let (before, after) = if opaque && (flat || edge_distance >= 0.5) && end > start {
-                    pixels[y * stride + start..y * stride + end].fill(packed);
-                    (start, end)
-                } else {
-                    (right, right)
-                };
-                for x in (left..before).chain(after..right) {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let (color, coverage) = if let Some(image) = &item.image {
-                        let ix = (px - r.x) as usize;
-                        let iy = (py - r.y) as usize;
-                        if ix >= image.width as usize || iy >= image.height as usize {
-                            continue;
-                        }
-                        let i = iy * image.width as usize + ix;
-                        let ([r, g, b, a], tint) = match &image.data {
-                            Data::Color(v) => (v[i], item.color[3]),
-                            Data::Mask(v) => (item.color, v[i]),
-                        };
-                        let alpha = (a as u32 * tint as u32 + 127) / 255;
-                        ([r, g, b, alpha as u8], 1.)
-                    } else {
-                        let rad = item.radius;
-                        let dx = ((px - r.x - 0.5 * r.w).abs() - 0.5 * r.w + rad).max(0.);
-                        let dy = ((py - r.y - 0.5 * r.h).abs() - 0.5 * r.h + rad).max(0.);
-                        let coverage = if dx == 0. && dy == 0. {
-                            1.
-                        } else {
-                            (rad + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.)
-                        };
-                        (item.color, coverage)
-                    };
-                    let dst = &mut pixels[y * stride + x];
-                    let [red, green, blue, a] = color;
-                    let alpha = (a as f32 * coverage).round() as u32;
-                    let mix = |channel: u8, shift: u32| {
-                        (channel as u32 * alpha + ((*dst >> shift) & 255) * (255 - alpha) + 127)
-                            / 255
-                    };
-                    *dst = (mix(red, 16) << 16) | (mix(green, 8) << 8) | mix(blue, 0);
-                }
-            }
-        }
-        Ok(())
     }
 }
 
