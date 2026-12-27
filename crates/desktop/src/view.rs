@@ -154,6 +154,8 @@ pub(crate) struct View<'a> {
     preferences: Option<SystemPreferences>,
     /// `save_state` was called.
     saved: bool,
+    #[cfg(feature = "inspector")]
+    inspector: crate::inspector::Inspector,
     error: Option<Box<dyn std::error::Error>>,
     handle: Handle,
 }
@@ -188,6 +190,8 @@ impl<'a> View<'a> {
             options,
             preferences: None,
             saved: false,
+            #[cfg(feature = "inspector")]
+            inspector: Default::default(),
             error: None,
             handle,
         }
@@ -444,6 +448,12 @@ impl<'a> View<'a> {
             return;
         };
         self.pointer = Some((x, y));
+        #[cfg(feature = "inspector")]
+        if self.inspector.is_open()
+            && let Some(n) = &self.native
+        {
+            n.window.request_redraw();
+        }
         let mut response = self.ui.input(Input::Move(x, y));
         if self.ui.dragging_text() {
             self.ui
@@ -654,15 +664,53 @@ impl<'a> View<'a> {
             n.window
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
+        #[cfg(feature = "inspector")]
+        let arranged = Instant::now();
         let damage = self.ui.take_damage_rects(v);
+        #[cfg(feature = "inspector")]
+        let (damage, facts) = if self.inspector.covers() {
+            let all = v.bounds().scale(v.scale());
+            let area: f32 = damage.iter().map(|r| r.w * r.h).sum();
+            let (renderer, atlas) = n.backend.facts();
+            let facts = crate::inspector::Facts {
+                renderer,
+                atlas,
+                damage: (area / (all.w * all.h)).abs(),
+                regions: damage.len(),
+            };
+            (vec![all], Some(facts))
+        } else {
+            (damage, None)
+        };
         if damage.is_empty() && n.backend.repeat(&n.window)? {
             self.dispatch(Response::default());
             self.point();
             self.announce(shared);
             return Ok(());
         }
+        #[cfg(not(feature = "inspector"))]
         let scene = self.ui.scene(v, text);
+        #[cfg(feature = "inspector")]
+        let mut scene = self.ui.scene(v, text);
+        #[cfg(feature = "inspector")]
+        let built = Instant::now();
+        #[cfg(feature = "inspector")]
+        if self.inspector.is_open()
+            && let Some(facts) = &facts
+        {
+            let pointer = self.pointer;
+            self.inspector
+                .draw(&mut self.ui, text, &mut scene, v, pointer, facts);
+        }
+        #[cfg(feature = "inspector")]
+        let presenting = Instant::now();
         let delay = n.backend.present(&n.window, &scene, damage, now)?;
+        #[cfg(feature = "inspector")]
+        self.inspector.record(crate::inspector::Cost {
+            layout: arranged - now,
+            scene: built - arranged,
+            present: presenting.elapsed(),
+        });
         self.retry = delay.map(|delay| now + delay);
         // Texts are measured by the layout.
         self.dispatch(Response::default());
@@ -993,6 +1041,16 @@ impl<'a> View<'a> {
                 is_synthetic: false,
                 ..
             } if event.state == ElementState::Pressed => {
+                #[cfg(feature = "inspector")]
+                if self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                    && self.inspector.key(&self.ui, &event.logical_key)
+                {
+                    if let Some(n) = &self.native {
+                        n.window.request_redraw();
+                    }
+                    return Ok(());
+                }
                 if self.editing_key(shared, &event) {
                     return Ok(());
                 }

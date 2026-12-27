@@ -6,6 +6,8 @@ mod damage;
 mod draw;
 mod edit;
 mod event;
+#[cfg(feature = "inspect")]
+mod inspect;
 mod list;
 mod look;
 mod menu;
@@ -26,6 +28,8 @@ pub use area::Span;
 pub use arrange::Direction;
 pub use build::{Added, Builder};
 pub use event::{Check, Event};
+#[cfg(feature = "inspect")]
+pub use inspect::Inspection;
 pub use list::VirtualList;
 pub use look::{Fit, Gradient, Look, Picture, Shadow};
 pub use menu::{Menu, MenuItem};
@@ -81,7 +85,7 @@ pub enum Style {
     /// No background until hovered, focused or selected.
     Flat,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub background: u32,
     pub foreground: u32,
@@ -190,6 +194,8 @@ pub struct Ui {
     signals: HashMap<TextSignal, state::State>,
     controls: Tree,
     damage: damage::Damage,
+    #[cfg(feature = "inspect")]
+    trace: inspect::Trace,
     painted: Option<(Viewport, Theme)>,
     hover: Option<Id>,
     pressed: Option<Id>,
@@ -223,6 +229,8 @@ impl Default for Ui {
             tokens: IdMap::default(),
             controls: Tree::default(),
             damage: damage::Damage::default(),
+            #[cfg(feature = "inspect")]
+            trace: inspect::Trace::default(),
             painted: None,
             hover: None,
             pressed: None,

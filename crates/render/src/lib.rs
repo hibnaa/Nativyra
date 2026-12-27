@@ -116,7 +116,7 @@ struct Item {
     color: Rgba,
     image: Option<Arc<Pixels>>,
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 impl Item {
     /// The part of an image inside the clip: x0, y0, x1 and y1 in its pixels.
     fn visible(&self, image: &Pixels) -> [f32; 4] {
@@ -141,6 +141,10 @@ impl Scene {
             clear: rgb(background),
             items: Vec::new(),
         }
+    }
+    /// Number of shapes and images that something is visible of.
+    pub fn shapes(&self) -> usize {
+        self.items.len()
     }
     /// Make room for this many further shapes at once.
     pub fn reserve(&mut self, shapes: usize) {
@@ -348,5 +352,5 @@ mod tests {
     }
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 pub mod gpu;

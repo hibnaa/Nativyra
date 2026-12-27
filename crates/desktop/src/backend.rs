@@ -1,10 +1,10 @@
 //! Presentation of a scene through a GPU surface or a CPU buffer.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 use crate::recovery::{Action, Fault, Recovery};
 use crate::{Rect, Renderer, Scene};
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 use nativyra_render::gpu::{Gpu, Prepared, PresentError, prepare_then};
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 use std::{
     cell::{Cell, RefCell},
     rc::Weak,
@@ -124,30 +124,30 @@ fn pixels(r: Rect, (w, h): (u32, u32)) -> Option<softbuffer::Rect> {
 #[derive(Default)]
 pub(crate) struct Devices {
     /// Being loaded for the next window that needs one.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     prepared: RefCell<Option<Prepared>>,
     /// Windows to draw again once it is loaded.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     waiting: Arc<Mutex<Vec<std::sync::Weak<Window>>>>,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     last: Cell<u64>,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     open: RefCell<Vec<(u64, Weak<RefCell<Gpu>>)>>,
 }
 impl Devices {
     /// Start loading the driver on another thread if the renderer needs it.
     pub(crate) fn new(renderer: Renderer) -> Self {
         let devices = Self::default();
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "hardware")]
         if matches!(renderer, Renderer::Auto | Renderer::Gpu) {
             devices.prepare();
         }
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(feature = "hardware"))]
         let _ = renderer;
         devices
     }
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 impl Devices {
     fn prepare(&self) {
         self.prepared.borrow_mut().get_or_insert_with(|| {
@@ -223,17 +223,17 @@ impl Devices {
 }
 /// What the device draws on. Only on Windows a window cannot go back to the
 /// CPU after it.
-#[cfg(all(feature = "gpu", windows))]
+#[cfg(all(feature = "hardware", windows))]
 fn target(window: &Window) -> Result<Arc<nativyra_platform::Canvas>> {
     let parent = crate::view::win32_handle(window).ok_or("no native window")?;
     let canvas = nativyra_platform::Canvas::new(parent, window.inner_size().into());
     Ok(Arc::new(canvas.ok_or("no child window")?))
 }
-#[cfg(all(feature = "gpu", not(windows)))]
+#[cfg(all(feature = "hardware", not(windows)))]
 fn target(window: &Arc<Window>) -> Result<Arc<Window>> {
     Ok(window.clone())
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 struct Hardware {
     device: u64,
     // Fields drop in order, and the canvas has to go last.
@@ -241,7 +241,7 @@ struct Hardware {
     #[cfg(windows)]
     canvas: Arc<nativyra_platform::Canvas>,
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 impl Hardware {
     fn present(&self, scene: &Scene) -> std::result::Result<(), PresentError> {
         #[cfg(windows)]
@@ -252,13 +252,13 @@ impl Hardware {
 
 enum Backend {
     Offline,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     Hardware(Hardware),
     Software(Cpu),
 }
 
 /// Decides for `Renderer::Adaptive` who draws.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 #[derive(Default)]
 struct Load {
     /// Start of the period and what was drawn since.
@@ -266,7 +266,7 @@ struct Load {
     spent: Duration,
     frames: u32,
 }
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 impl Load {
     /// The CPU gives up after drawing for this part of a period.
     const BUSY: (Duration, Duration) = (Duration::from_millis(100), Duration::from_millis(500));
@@ -299,39 +299,39 @@ impl Load {
 /// Owns the backend of one window and replaces it when it fails.
 pub(crate) struct Presenter {
     backend: Backend,
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    #[cfg_attr(not(feature = "hardware"), allow(dead_code))]
     devices: Rc<Devices>,
     renderer: Renderer,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     recovery: Recovery,
     /// Scene size when the CPU took over from working hardware.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     fallback: Option<(u32, u32)>,
     /// The CPU only draws until the GPU is ready.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     bridging: bool,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     load: Load,
     /// The CPU shall draw the next frame and release the GPU.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     leaving: bool,
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     hidden: Option<Instant>,
 }
 /// Returning to a window soon should not wait for the GPU.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 const HIDDEN: Duration = Duration::from_secs(5);
 impl Presenter {
     pub(crate) fn new(
-        window: &Arc<Window>,
+        #[cfg_attr(not(feature = "hardware"), allow(unused_variables))] window: &Arc<Window>,
         renderer: Renderer,
         devices: &Rc<Devices>,
     ) -> Result<Self> {
         let mut new = Self::offline(renderer, devices.clone());
         if renderer == Renderer::Gpu {
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             let opened = devices.open(window).map(Backend::Hardware);
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(feature = "hardware"))]
             let opened: Result<Backend> = Err("built without the gpu feature".into());
             new.backend = opened.map_err(|e| format!("the GPU cannot draw this window: {e}"))?;
         }
@@ -342,29 +342,39 @@ impl Presenter {
             backend: Backend::Offline,
             devices,
             renderer,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             recovery: Recovery::default(),
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             fallback: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             bridging: false,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             load: Load::default(),
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             leaving: false,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "hardware")]
             hidden: None,
         }
     }
     /// Release the surface and start over with the next frame. Windows that
     /// shared a device share the next one as well.
     pub(crate) fn reset(&mut self) {
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "hardware")]
         if let Backend::Hardware(h) = &self.backend {
             self.devices.retire(h.device);
         }
         // Drop the swapchain before attaching another to this window.
         *self = Self::offline(self.renderer, self.devices.clone());
+    }
+    /// What draws, and its memory for images.
+    #[cfg(feature = "inspector")]
+    pub(crate) fn facts(&self) -> (&'static str, u64) {
+        match &self.backend {
+            #[cfg(feature = "hardware")]
+            Backend::Hardware(h) => ("GPU", h.gpu.borrow().image_bytes()),
+            Backend::Software(_) => ("CPU", 0),
+            Backend::Offline => ("-", 0),
+        }
     }
     /// Presentation waits for the display. The CPU path returns at once.
     pub(crate) fn synchronized(&self) -> bool {
@@ -378,7 +388,7 @@ impl Presenter {
         }
     }
     /// Give back a GPU that is not needed. Returns whether that takes a frame.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     pub(crate) fn tick(&mut self, now: Instant, visible: bool) -> bool {
         // Elsewhere a window keeps the backend it started with.
         let movable = matches!(self.renderer, Renderer::Auto | Renderer::Adaptive);
@@ -400,13 +410,13 @@ impl Presenter {
         }
         false
     }
-    #[cfg(not(feature = "gpu"))]
+    #[cfg(not(feature = "hardware"))]
     pub(crate) fn tick(&mut self, _: Instant, _: bool) -> bool {
         false
     }
     /// When to call `tick` again.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "hardware")]
         if cfg!(windows) && matches!(self.backend, Backend::Hardware(_)) {
             if let Some(hidden) = self.hidden {
                 return Some(hidden + HIDDEN);
@@ -421,7 +431,7 @@ impl Presenter {
     /// false if that takes the scene. Hardware always draws, which also finds
     /// a lost device.
     pub(crate) fn repeat(&mut self, window: &Arc<Window>) -> Result<bool> {
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "hardware")]
         if self.bridging && self.devices.ready(window) {
             return Ok(false);
         }
@@ -431,7 +441,7 @@ impl Presenter {
         }
     }
     /// Choose who draws this frame when nobody does.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     fn choose(&mut self, window: &Arc<Window>, scene: &Scene, now: Instant) -> Result<Backend> {
         let hardware = self.renderer != Renderer::Cpu && self.fallback.is_none();
         if hardware && self.renderer != Renderer::Adaptive {
@@ -448,7 +458,7 @@ impl Presenter {
         }
         Ok(Backend::Software(Cpu::new(window)?))
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "hardware")]
     fn unusable(&mut self, now: Instant, scene: &Scene, e: &dyn std::error::Error) {
         eprintln!("GPU initialization failed, switching to CPU: {e}");
         self.recovery.fall_back(now);
@@ -461,9 +471,9 @@ impl Presenter {
         window: &Arc<Window>,
         scene: &Scene,
         mut damage: Vec<Rect>,
-        #[cfg_attr(not(feature = "gpu"), allow(unused_variables))] now: Instant,
+        #[cfg_attr(not(feature = "hardware"), allow(unused_variables))] now: Instant,
     ) -> Result<Option<Duration>> {
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "hardware")]
         {
             if let Some(size) = self.fallback
                 && self.recovery.retry(now, size != scene.size())
@@ -498,14 +508,14 @@ impl Presenter {
         loop {
             match &mut self.backend {
                 Backend::Offline => {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "hardware")]
                     let next = self.choose(window, scene, now)?;
-                    #[cfg(not(feature = "gpu"))]
+                    #[cfg(not(feature = "hardware"))]
                     let next = Backend::Software(Cpu::new(window)?);
                     self.backend = next;
                     damage = vec![scene.bounds()];
                 }
-                #[cfg(feature = "gpu")]
+                #[cfg(feature = "hardware")]
                 Backend::Hardware(h) => {
                     window.pre_present_notify();
                     let result = h.present(scene);
@@ -533,10 +543,10 @@ impl Presenter {
                     self.backend = Backend::Offline;
                 }
                 Backend::Software(cpu) => {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "hardware")]
                     let start = Instant::now();
                     cpu.present(window, scene, damage)?;
-                    #[cfg(feature = "gpu")]
+                    #[cfg(feature = "hardware")]
                     if self.renderer == Renderer::Adaptive
                         && self.fallback.is_none()
                         && !self.bridging
@@ -583,7 +593,7 @@ mod software_tests {
     }
 }
 
-#[cfg(all(test, feature = "gpu"))]
+#[cfg(all(test, feature = "hardware"))]
 mod load_tests {
     use super::*;
     #[test]
@@ -611,7 +621,7 @@ mod load_tests {
         assert!(load.calm(load.due().unwrap()));
     }
 }
-#[cfg(all(test, windows, feature = "gpu"))]
+#[cfg(all(test, windows, feature = "hardware"))]
 mod tests {
     use super::*;
     use winit::{dpi::LogicalSize, event_loop::EventLoop};

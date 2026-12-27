@@ -208,10 +208,12 @@ pub use editing::press;
 mod event;
 pub use event::{ClipboardError, Event};
 mod host;
+#[cfg(feature = "inspector")]
+mod inspector;
 mod motion;
 pub use motion::{Easing, FrameTime, Transition};
 mod preferences;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "hardware")]
 mod recovery;
 pub use preferences::SystemPreferences;
 mod schedule;

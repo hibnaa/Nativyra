@@ -45,6 +45,13 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets --all-features
       - run: cargo test --locked -p nativyra-render --no-default-features
+      # A program can leave out graphics APIs that it does not need.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for api in "" dx12 vulkan; do
+            cargo clippy --locked -p nativyra --no-default-features --features "$api" --all-targets -- -D warnings
+          done
       # Software adapters: WARP on Windows and lavapipe on Linux. The macOS
       # runner has none, so Metal needs a machine with a display.
       - if: runner.os != 'macOS'

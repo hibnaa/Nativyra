@@ -272,6 +272,11 @@ impl Gpu {
     pub fn last_image_upload_bytes(&self) -> u64 {
         self.uploaded
     }
+    /// Memory for images on the device, which all of its windows share.
+    pub fn image_bytes(&self) -> u64 {
+        let renderer = self.core.renderer.lock();
+        renderer.map_or(0, |r| r.atlas_bytes())
+    }
     /// Draw the scene and show it. If the device is lost, every window that
     /// uses it gets [`PresentError::DeviceLost`].
     pub fn present(&mut self, scene: &Scene) -> std::result::Result<(), PresentError> {
