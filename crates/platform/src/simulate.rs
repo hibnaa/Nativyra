@@ -16,7 +16,7 @@ use windows_sys::Win32::{
             FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
             SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION, WM_MOUSEHWHEEL,
-            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
             WindowFromPoint,
         },
     },
@@ -29,6 +29,8 @@ pub enum Event {
     Minimize(bool),
     Resume,
     SettingChange,
+    /// Physical client coordinates below 32768.
+    MouseMove(u16, u16),
     /// The result is false when the application refuses.
     QueryEndSession,
     EndSession(bool),
@@ -59,6 +61,7 @@ fn notches(count: i16) -> usize {
 
 /// Returns after the window handled the event.
 pub fn send(window: isize, event: Event) -> bool {
+    let mut long = 0;
     let (message, wide) = match event {
         Event::Minimize(minimize) => {
             let command = if minimize {
@@ -70,6 +73,10 @@ pub fn send(window: isize, event: Event) -> bool {
             return unsafe { ShowWindow(window as _, command) } != 0;
         }
         Event::Close => (WM_CLOSE, 0),
+        Event::MouseMove(x, y) => {
+            long = isize::from(x as i16) | isize::from(y as i16) << 16;
+            (WM_MOUSEMOVE, 0)
+        }
         Event::SettingChange => (WM_SETTINGCHANGE, 0),
         Event::Resume => (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize),
         Event::QueryEndSession => (WM_QUERYENDSESSION, 0),
@@ -78,7 +85,7 @@ pub fn send(window: isize, event: Event) -> bool {
         Event::TiltWheel(n) => (WM_MOUSEHWHEEL, notches(n)),
     };
     // SAFETY: none of these messages carries a pointer.
-    unsafe { SendMessageW(window as _, message, wide, 0) != 0 }
+    unsafe { SendMessageW(window as _, message, wide, long) != 0 }
 }
 
 /// Touch the window at client positions as one finger that moves through them.

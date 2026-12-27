@@ -13,6 +13,7 @@ const SCENARIOS: &[Scenario] = &[
     ("close", close),
     ("session", session),
     ("pointer", pointer),
+    ("panic", panic),
     ("motion_cpu", || motion(true)),
     ("motion_gpu", || motion(false)),
 ];
@@ -131,6 +132,10 @@ impl Application for Editor {
     fn session_ending(&mut self, _: &mut Ui) -> Option<String> {
         self.log.add("session ending");
         std::mem::take(&mut self.dirty).then(|| "Report is not saved".into())
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        assert!(self.log.count("panic") == 0, "expected panic");
+        false
     }
     fn save_state(&mut self) {
         self.log.add("saved")
@@ -355,4 +360,20 @@ fn motion(software: bool) {
     };
     run(options, ui, app).unwrap();
     driver();
+}
+
+fn panic() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra panic");
+        seen.wait("layout");
+        seen.add("panic");
+        simulate::send(window, System::MouseMove(20, 20));
+    });
+    let result = std::panic::catch_unwind(|| editor("Nativyra panic", &log));
+    driver();
+    let message = result.expect_err("the panic must reach the caller");
+    assert_eq!(message.downcast_ref(), Some(&"expected panic"));
+    assert_eq!(log.count("saved"), 1);
 }

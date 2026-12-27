@@ -3,7 +3,7 @@ use crate::{
     Application, Cursor, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey, Response,
     SystemPreferences, Ui, Viewport, WindowOptions,
     backend::Presenter,
-    clipboard::clipboard_action,
+    clipboard::{Clipboard, clipboard_action},
     host::{Message, Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
@@ -88,6 +88,8 @@ pub(crate) struct View<'a> {
     ui: Ui,
     options: WindowOptions,
     preferences: Option<SystemPreferences>,
+    /// `save_state` was called.
+    saved: bool,
     local: Rc<Local>,
 }
 
@@ -109,6 +111,7 @@ impl<'a> View<'a> {
             ui,
             options,
             preferences: None,
+            saved: false,
             local: Rc::default(),
         }
     }
@@ -139,7 +142,7 @@ impl<'a> View<'a> {
                     return;
                 }
                 nativyra_platform::Session::Ending => {
-                    self.app.save_state();
+                    self.save_state();
                     return self.close();
                 }
             }
@@ -159,8 +162,23 @@ impl<'a> View<'a> {
     pub(crate) fn owns(&self, id: Id) -> bool {
         self.ui.resolve(id.raw()).is_some()
     }
-    pub(crate) fn take_copy(&mut self) -> Option<String> {
-        self.ui.take_copy()
+    /// Write text placed with `Ui::copy`.
+    pub(crate) fn copy(&mut self, shared: &mut Shared) {
+        if let Some(text) = self.ui.take_copy() {
+            shared.clipboard.write(&text);
+            self.report_clipboard(shared);
+        }
+    }
+    fn report_clipboard(&mut self, shared: &mut Shared) {
+        if let Some(error) = shared.clipboard.take_error() {
+            let changed = self.app.event(&mut self.ui, Event::ClipboardFailed(error));
+            self.changed(changed);
+        }
+    }
+    pub(crate) fn save_state(&mut self) {
+        if !std::mem::replace(&mut self.saved, true) {
+            self.app.save_state()
+        }
     }
     fn open(&mut self, events: &ActiveEventLoop, shared: &Shared) -> Result<()> {
         let o = &self.options;
@@ -375,10 +393,9 @@ impl<'a> View<'a> {
                 "c" if self.ui.selected_text().is_none_or(str::is_empty) => return false,
                 "a" => self.edit(Edit::SelectAll),
                 action @ ("x" | "c" | "v") => {
-                    let Some(clipboard) = shared.clipboard() else {
-                        return true;
-                    };
-                    if clipboard_action(&mut self.ui, clipboard, action) {
+                    let edited = clipboard_action(&mut self.ui, &mut shared.clipboard, action);
+                    self.report_clipboard(shared);
+                    if edited {
                         if let Some(id) = self.ui.editing() {
                             self.app.edited(&mut self.ui, id);
                         }

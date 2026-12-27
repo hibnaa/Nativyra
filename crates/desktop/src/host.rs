@@ -1,7 +1,13 @@
 use super::*;
-use crate::{clipboard::Clipboard, view::View};
+use crate::{clipboard::SystemClipboard, view::View};
 use accesskit_winit::Event as AccessKitEvent;
-use std::{cell::LazyCell, error::Error, sync::Arc, time::Instant};
+use std::{
+    cell::LazyCell,
+    error::Error,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::Arc,
+    time::Instant,
+};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -30,15 +36,7 @@ pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(crate) struct Shared {
     pub(crate) proxy: EventLoopProxy<Message>,
     pub(crate) text: LazyCell<Text, Box<dyn FnOnce() -> Text>>,
-    clipboard: Option<arboard::Clipboard>,
-}
-impl Shared {
-    pub(crate) fn clipboard(&mut self) -> Option<&mut arboard::Clipboard> {
-        if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
-        }
-        self.clipboard.as_mut()
-    }
+    pub(crate) clipboard: SystemClipboard,
 }
 
 struct Host<'a> {
@@ -108,11 +106,7 @@ impl ApplicationHandler<Message> for Host<'_> {
     }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         for view in &mut self.views {
-            if let Some(text) = view.take_copy()
-                && let Some(clipboard) = self.shared.clipboard()
-            {
-                clipboard.write(&text);
-            }
+            view.copy(&mut self.shared);
         }
         self.views.retain(|v| !v.closing());
         if self.views.is_empty() {
@@ -141,6 +135,21 @@ fn load_text(font: Option<String>) -> Text {
     text
 }
 /// Run a single desktop window on the process main thread.
+///
+/// # Panics
+///
+/// A panic in an application callback ends the event loop. The application
+/// gets one call of `Application::save_state`, then the panic continues out of
+/// this function, so the process fails unless the caller handles it. Nothing
+/// is saved with `panic = "abort"`. A program without a console shows nothing
+/// by default. Install a hook to keep a record:
+///
+/// ```no_run
+/// std::panic::set_hook(Box::new(|info| {
+///     let path = std::env::temp_dir().join("my-app-crash.txt");
+///     let _ = std::fs::write(path, info.to_string());
+/// }));
+/// ```
 pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> {
     // Overlap system font enumeration with window and device creation.
     let fonts = std::thread::Builder::new()
@@ -162,11 +171,9 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         },
         shared: Shared {
             proxy: events.create_proxy(),
-            clipboard: None,
+            clipboard: SystemClipboard::default(),
             text: LazyCell::new(Box::new(move || match fonts {
-                Ok(worker) => worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Ok(worker) => worker.join().unwrap_or_else(|panic| resume_unwind(panic)),
                 Err(_) => load_text(font),
             })),
         },
@@ -179,7 +186,16 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
             proxy.send_event(Message::Wake(id)).is_ok()
         })))?;
     host.views[0].attach();
-    events.run_app(&mut host)?;
+    match catch_unwind(AssertUnwindSafe(|| events.run_app(&mut host))) {
+        Ok(result) => result?,
+        Err(panic) => {
+            for view in &mut host.views {
+                // Every window gets its chance, whatever the others do.
+                let _ = catch_unwind(AssertUnwindSafe(|| view.save_state()));
+            }
+            resume_unwind(panic);
+        }
+    }
     match host.error {
         Some(e) => Err(e),
         None => Ok(()),

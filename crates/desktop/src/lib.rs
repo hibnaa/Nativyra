@@ -30,7 +30,8 @@ pub trait Application {
         None
     }
     /// Last chance to store work before the process ends without closing the
-    /// window. Called at most once, after the session end was decided.
+    /// window. Called at most once, after the session end was decided or after
+    /// a panic in a callback, see `run`.
     fn save_state(&mut self) {}
     /// Called on the UI thread for a live target. Return true to redraw.
     fn wake(&mut self, _ui: &mut Ui, _target: Id) -> bool {
@@ -139,7 +140,7 @@ pub use worker::{Cancellation, Dispatcher, Worker};
 mod backend;
 mod clipboard;
 mod event;
-pub use event::Event;
+pub use event::{ClipboardError, Event};
 mod host;
 mod motion;
 pub use motion::{Easing, FrameTime, Transition};
