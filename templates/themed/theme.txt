@@ -1,0 +1,10 @@
+# Colors are hexadecimal, sizes logical pixels. With `cargo run`, the window
+# follows this file as soon as it is saved.
+background = 1b1420
+foreground = fbf3ff
+surface    = 33263d
+secondary  = 4a3759
+accent     = ffb86b
+on_accent  = 2b1600
+focus      = 8be9fd
+radius     = 8

@@ -1502,6 +1502,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "nativyra-template-background"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-big-data"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-custom-widget"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-data-grid"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-desktop"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-minimal"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-multi-window"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
+name = "nativyra-template-themed"
+version = "0.1.0"
+dependencies = [
+ "nativyra",
+]
+
+[[package]]
 name = "nativyra-ui"
 version = "0.1.0-dev.1"
 dependencies = [
