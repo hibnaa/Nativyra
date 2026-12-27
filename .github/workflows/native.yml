@@ -22,8 +22,8 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
@@ -51,7 +51,15 @@ jobs:
         env:
           NATIVYRA_TEST_SOFTWARE_ADAPTER: 1
           WGPU_BACKEND: ${{ runner.os == 'Windows' && 'dx12' || 'vulkan' }}
-        run: cargo test --locked -p nativyra-render --features gpu -- --ignored --skip hardware_soak
+        shell: bash
+        # Annotations are readable without signing in, unlike the log.
+        run: |
+          cargo test --locked -p nativyra-render --features gpu -- --ignored --skip hardware_soak 2>&1 | tee gpu.log || {
+            # A crashed driver prints no panic, so show the end of the log too.
+            sed 's/\x1b\[[0-9;]*m//g' gpu.log > plain.log
+            { grep -A4 "panicked at" plain.log | head -20; tail -12 plain.log; } | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error::/'
+            exit 1
+          }
       # A window that stays open until the timeout stops it exits with 124.
       - if: runner.os == 'Linux'
         run: |
