@@ -31,7 +31,7 @@
 | [21 Framework karşılaştırması](21-framework-comparison.md) | 58 |
 | [22 Üretime hazırlık](22-production-readiness.md) | 28 |
 
-[23 Yol haritası](23-optimization-roadmap.md) · [24 Benchmark referansı](24-benchmark-baseline.md)
+[23 Yol haritası](23-optimization-roadmap.md) · [24 Benchmark referansı](24-benchmark-baseline.md) · [25 Uygulama durumu](25-implementation-status.md)
 
 ## Okuma anahtarı
 

@@ -18,3 +18,7 @@ Each milestone requires a build, lint, targeted regression tests, a support reco
 ## Checkpoint after the desktop foundation
 
 The first GPU memory study, dynamic controls, wrapping layout, transactional text values, fixed-height recycling, single-line input and host-driven UI clients are implemented. See [project memory](PROJECT_MEMORY.md#current-handoff) for remaining work. Native composition, accessible editing, driver-reset and physical sleep qualification, full foreign presentation, additional language ports and the remaining platform and release gates above are still open.
+
+## Checkpoint after the technical audit
+
+Layout tree, form controls, pop-ups, multi-line editing, several windows, dialogs, motion, widget calls in the C interface and automated GPU tests are done. Open are native qualification on AMD, Intel, macOS and Wayland desktops, screen readers, physical sleep and touch, signing and installers, developer tools, further languages and a benchmark gate with thresholds. The [status report](docs/audits/full-technical-audit/25-implementation-status.md) lists every finding.

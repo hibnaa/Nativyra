@@ -95,17 +95,24 @@ Vulkan follow-up at e72bda0 on Windows RTX 4060. Bounded atlas reuse alone faile
 
 Controls for data-heavy applications were added for the Diskara file search and disk analysis application. Drawn content is a list of pieces on an ordinary control, so clipping, damage, focus and activation needed no second widget system. Panels are found by hit testing but never become targets. Windows checks: 23 automatic Rust tests in the render and UI crates plus the unchanged FFI and layout suites, DX12 and Vulkan readbacks, calculator UIA in every mode, and Lines UIA. File drop, system theme changes and the window icon have no automated test. Known gaps: menus do not scroll, there is no horizontal scrolling, pieces are not individually accessible, text fields stay limited to 512 bytes, and the ellipsis is always at the end.
 
-## Audit fixes in progress (2026-12-27)
+## Technical audit (2026-12-27)
 
-Branch feature/audit-fixes implements docs/audits/full-technical-audit. Merged so far: arena tree and incremental accessibility, layout tree, widgets, pop-ups and form builder, persistent atlas with pages, 8-bit text masks, new primitives, paragraphs, shared GPU device, multiple windows, dialogs, tray, close requests, typed recovery, platform crate, FFI paste and field modes, ARM64 CI, dependency audit and static-runtime packages.
+The current state. Older sections above are history, and several gaps they name are closed. docs/audits/full-technical-audit/25-implementation-status.md lists all 58 findings with what is left: 44 fixed, 12 partly, 2 not done with a reason.
 
-Also merged: one GPU device for all windows, early driver start, damage-only presentation, incremental accessibility in the host, undo and word keys, polygon cache and character extents. 189 automatic tests and 13 GPU tests on DX12 and Vulkan passed on the merged tree.
+Evidence at c073be0 on Windows with an RTX 4060: 231 automatic tests, 13 GPU tests each on DX12 and Vulkan, 16 native window scenarios and the UI Automation scripts of calculator, lines, gallery and forms. CI passed on Windows and Linux (x64 and ARM64) and on macOS at 901eb02.
 
-Still open, in the worktrees of the sibling directory nv-wt (merge feature/audit-fixes into them first):
+Worth knowing:
 
-1. desktop, not started: caret blinking and the host calls for layout, key, wheel, tick, resizing and widget events, a forms example with UI Automation. New widgets do not work in real windows before that. The calculator, lines and gallery scripts have not run on the merged tree.
-2. ui, uncommitted and not compiling: images, borders, gradients and shadows (look.rs). `extent` exists twice and the match in paint.rs needs an arm for draw_shape. Not started: multi-line editor.
-3. render, uncommitted: rich text. Its 51 unit tests pass, the workspace gate has not run. The 60 s soaks have not run since the shared device.
-4. Hosted CI: GPU tests crash now and then with STATUS_ACCESS_VIOLATION on ARM64 Windows (WARP), before any test finishes, and at times on Linux x64 (cause not shown there). Local WARP passed 12 of 12. Unproven suspicion: devices created in parallel. Compare with --test-threads=1 before deciding.
-5. Look at the form in software rendering: page groups have no padding by default, a focus ring touches the text of a switch, and the hovered option of the light theme is tinted with the orange focus color.
-6. FFI for widgets and layout, docs/RUST.md, CHANGELOG.md, PLATFORM_SUPPORT.md, before and after benchmarks, then a pull request to main. Delete the helper files and target directories in nv-wt at the end.
+- GPU tests hold a process-wide lock. Many instances created in parallel crash the Vulkan loader on Linux and WARP on ARM64, without our code being involved. Applications share one device through Gpu::share.
+- winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 (RUSTSEC-2026-0724) before accesskit does, so the audit workflow fails until then or until the owner accepts a documented exception.
+- WSLg's compositor crashes with software presentation on Wayland (PLT-03). Judge Wayland on a real desktop.
+- The probe of the audit harness still prints DEFECT for ACC-02 and LAY-04. The status report explains why.
+- Partial redraw on the GPU was examined and left out: the swapchain dominates, not drawing.
+
+Next:
+
+1. Decide on the zbus exception, and drop it once accesskit accepts zbus 6.9.
+2. Qualify AMD, Intel, macOS and Wayland desktops, screen readers, touch and physical sleep.
+3. Signing, installer and package registries need the owner.
+4. Spans of a text area do not follow edits. Texts over 1500 lines reach assistive technology in part. Tooltips have one line. The older Menu type cannot open submenus.
+5. Text areas are in the C interface, rich text is not.

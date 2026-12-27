@@ -1,6 +1,6 @@
 # Optimizasyon yol haritası
 
-Hiçbir madde uygulanmadı. Uygulama proje sahibinin onayını bekler. Her maddenin kazancı ve riski kendi raporundadır, burada tekrar edilmez.
+Bu liste denetim anındaki durumu anlatır. Uygulananlar ve kalanlar [25 Uygulama durumu](25-implementation-status.md) raporunda. Her maddenin kazancı ve riski kendi raporundadır, burada tekrar edilmez.
 
 ## Ortak kökler (kazanç bir kez sayılır)
 

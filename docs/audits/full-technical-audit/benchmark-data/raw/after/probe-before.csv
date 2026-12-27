@@ -1,0 +1,18 @@
+result,probe,detail
+DEFECT,modal_open_leaves_stale_hover_pixels,11764 stale pixels under damage painting
+DEFECT,paste_with_newline,insert accepted=false; field=""
+DEFECT,paste_over_512_bytes,insert accepted=false; field length=0
+DEFECT,default_label_keeps_readable_size,14 px text in 80 px wide label is drawn 6 px tall
+INFO,editor_chars_until_atlas_width_limit,scale=1 worst_case_m=Some(245) prose=Some(470)
+INFO,editor_chars_until_atlas_width_limit,scale=1.5 worst_case_m=Some(164) prose=Some(314)
+INFO,editor_chars_until_atlas_width_limit,scale=2 worst_case_m=Some(123) prose=Some(235)
+DEFECT,accessible_name_change_requests_frame,set_name leaves no damage; tree is refreshed only by the next unrelated frame
+DEFECT,menu_taller_than_window_is_reachable,10 of 40 items reachable by keyboard
+OK,fuzz_stack_contiguous,200000 cases; gaps wrong=0
+OK,fuzz_stack_no_unforced_overflow,cases over extent=0
+OK,fuzz_stack_no_panic,0
+OK,fuzz_extreme_geometry_no_panic,2187 cases; panics=0
+OK,fuzz_text_no_panic,4000 strings; panics=0
+DEFECT,fuzz_text_respects_width,labels wider than their cell=283; of these in cells wider than 3 em=1
+DEFECT,fuzz_incremental_equals_full,frames=24000 mismatching ops={"menu_open": 1; "set_modal": 26}
+OK,fuzz_ui_operations_no_panic,400 seeds x 60 ops; panics=0
