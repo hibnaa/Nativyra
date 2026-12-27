@@ -13,7 +13,8 @@ def check():
     with TemporaryDirectory() as directory:
         path = Path(directory) / "lines.txt"
         path.write_bytes(b"item\n42\n" + b"item\n" * 999_998)
-        proc = subprocess.Popen(["target/release/examples/lines.exe", path])
+        binary = Path("target/release/examples/lines.exe").resolve()
+        proc = subprocess.Popen([binary, path])
         try:
             app = Application(backend="uia").connect(process=proc.pid, timeout=15)
             window = app.window(title="Nativyra Lines")
