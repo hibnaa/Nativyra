@@ -419,3 +419,84 @@ fn tinted_masks_share_one_upload() {
     assert_eq!(screen.renderer.uploaded, 40 * 30 + 5 * 20 * 20 * 4);
     screen.matches_cpu(&scene, 1);
 }
+
+/// Draw in a grid over a pattern, so that blending is part of the comparison.
+fn compare(tolerance: u8, side: u32, draw: impl Fn(&mut Scene, f32, f32)) {
+    let mut screen = Offscreen::new(400, 300);
+    screen.renderer.sheets = [Sheet::new(side), Sheet::new(side)];
+    let mut scene = Scene::new(400, 300, 0x406080);
+    for i in 0..10 {
+        let color = rgb(0x31_7f_c5_u32.wrapping_mul(i + 1) >> 4);
+        scene.fill(Rect::new(i as f32 * 40., 0., 20., 300.), 0., color);
+    }
+    for i in 0..12 {
+        let (x, y) = ((i % 4) as f32 * 100., (i / 4) as f32 * 100.);
+        // Positions off the pixel grid as well.
+        draw(&mut scene, x + i as f32 * 0.37, y + i as f32 * 0.21);
+    }
+    screen.renderer.draw(&scene, &screen.view).unwrap();
+    screen.matches_cpu(&scene, tolerance);
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn borders_and_gradients_match_the_cpu() {
+    compare(2, 4096, |s, x, y| {
+        let r = Rect::new(x + 5., y + 5., 80., 60.);
+        s.border(r, x * 0.1, 1. + y * 0.02, [255, 200, 0, 200], s.bounds());
+    });
+    // Color and alpha are rounded once more on the CPU.
+    compare(2, 4096, |s, x, y| {
+        let r = Rect::new(x + 5., y + 5., 80., 60.);
+        let (from, to) = ([255, 0, 40, 255], [0, 255, 90, 60]);
+        let clip = Rect::new(x, y, 70., 90.);
+        s.gradient(r, 12., from, to, x > 200., clip);
+    });
+}
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn shadows_match_the_cpu() {
+    compare(2, 4096, |s, x, y| {
+        let r = Rect::new(x + 20., y + 20., 55., 40. + y * 0.1);
+        s.shadow(r, 6., 2. + x * 0.06, [0, 0, 0, 160], s.bounds());
+    });
+}
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn lines_and_polygons_match_the_cpu() {
+    compare(2, 4096, |s, x, y| {
+        let to = (x + 90. - y * 0.3, y + 10. + x * 0.2);
+        s.line(
+            (x + 4., y + 50.),
+            to,
+            0.5 + x * 0.02,
+            [255, 255, 255, 230],
+            s.bounds(),
+        );
+    });
+    // Polygons are masks from the same rasterizer.
+    compare(1, 4096, |s, x, y| {
+        let points = [(5., 9.), (90., 30.), (40., 85.), (45., 40.)];
+        let points = points.map(|p| (x + p.0, y + p.1));
+        s.polygon(&points, [20, 255, 120, 180], s.bounds());
+    });
+}
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn scaled_images_match_the_cpu() {
+    // Neighboring pixels differ by up to 255, which turns the limited
+    // precision of the position into the largest possible difference.
+    let photo = pattern(37, 23, 5);
+    let coverage = (0..500).map(|i| (i * 31) as u8).collect();
+    let icon = Arc::new(Image::mask(25, 20, coverage, rgb(0xffe040)).unwrap());
+    // With pages of 32 pixels the wider image consists of tiles.
+    for side in [4096, 32] {
+        compare(3, side, |s, x, y| {
+            let r = Rect::new(x + 3., y + 3., 20. + x * 0.2, 50.);
+            s.image(r, photo.clone(), y * 0.1, 0.8, s.bounds());
+            let r = Rect::new(x + 40., y + 60., 31., 12. + y * 0.1);
+            let clip = Rect::new(x + 45., y, 100., 90.);
+            s.image(r, icon.clone(), 0., 1., clip);
+        });
+    }
+}

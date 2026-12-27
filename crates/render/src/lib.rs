@@ -5,6 +5,7 @@ use std::sync::Arc;
 #[cfg(feature = "text")]
 mod cache;
 mod paint;
+mod polygon;
 #[cfg(feature = "text")]
 mod text;
 #[cfg(feature = "text")]
@@ -93,19 +94,38 @@ impl Image {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Fill,
+    /// Line width.
+    Border(f32),
+    /// Final color, and whether it is at the bottom instead of the right.
+    Gradient(Rgba, bool),
+    /// Distance from the edge over which the shadow fades, on both sides.
+    Shadow(f32),
+    /// Line width. The rectangle holds the start and the way to the end.
+    Line(f32),
+    /// Image pixels are scene pixels.
+    Blit,
+    /// Scaled with bilinear filtering.
+    Image,
+}
 struct Item {
     rect: Rect,
     clip: Rect,
+    shape: Shape,
     radius: f32,
     color: Rgba,
     image: Option<Arc<Pixels>>,
 }
+#[cfg(feature = "gpu")]
 impl Item {
-    /// The part of the image inside the clip: x0, y0, x1 and y1 in its pixels.
-    #[cfg(feature = "gpu")]
-    fn visible(&self) -> [f32; 4] {
-        let (x, y) = (self.clip.x - self.rect.x, self.clip.y - self.rect.y);
-        [x, y, x + self.clip.w, y + self.clip.h]
+    /// The part of an image inside the clip: x0, y0, x1 and y1 in its pixels.
+    fn visible(&self, image: &Pixels) -> [f32; 4] {
+        let r = self.rect;
+        let (sx, sy) = (image.width as f32 / r.w, image.height as f32 / r.h);
+        let (x, y) = ((self.clip.x - r.x) * sx, (self.clip.y - r.y) * sy);
+        [x, y, x + self.clip.w * sx, y + self.clip.h * sy]
     }
 }
 pub struct Scene {
@@ -134,34 +154,126 @@ impl Scene {
         self.fill_clipped(rect, radius, color, self.bounds())
     }
     pub fn fill_clipped(&mut self, rect: Rect, radius: f32, color: Rgba, clip: Rect) {
-        if let Some(clip) = self
-            .bounds()
-            .intersect(clip)
-            .and_then(|r| r.intersect(rect))
-        {
-            self.items.push(Item {
-                rect,
-                clip,
-                radius: radius.max(0.).min(rect.w.min(rect.h) * 0.5),
-                color,
-                image: None,
-            });
-        }
+        self.push(rect, rect, clip, Shape::Fill, radius, color, None);
     }
+    /// Draw an image at its own size, with the position rounded to pixels.
     pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
         let (w, h) = image.size();
         let rect = Rect::new(x.round(), y.round(), w as f32, h as f32);
+        let pixels = Some(image.pixels.clone());
+        self.push(rect, rect, clip, Shape::Blit, 0., image.tint, pixels);
+    }
+    /// Scale an image to `rect` with rounded corners. `opacity` is 0 to 1.
+    ///
+    /// Filtering is bilinear. Provide a smaller version of images that are
+    /// shown at less than half their size.
+    pub fn image(&mut self, rect: Rect, image: Arc<Image>, radius: f32, opacity: f32, clip: Rect) {
+        let mut color = image.tint;
+        color[3] = (color[3] as f32 * opacity.clamp(0., 1.)).round() as u8;
+        let (w, h) = image.size();
+        let exact = Rect::new(rect.x.round(), rect.y.round(), w as f32, h as f32);
+        let shape = if rect == exact && radius <= 0. {
+            Shape::Blit
+        } else {
+            Shape::Image
+        };
+        let pixels = Some(image.pixels.clone());
+        self.push(rect, rect, clip, shape, radius, color, pixels);
+    }
+    /// An outline of the given width along the inside of `rect`.
+    pub fn border(&mut self, rect: Rect, radius: f32, width: f32, color: Rgba, clip: Rect) {
+        if width > 0. {
+            let shape = if width * 2. < rect.w.min(rect.h) {
+                Shape::Border(width)
+            } else {
+                Shape::Fill
+            };
+            self.push(rect, rect, clip, shape, radius, color, None);
+        }
+    }
+    /// A linear gradient from left to right, or from top to bottom if
+    /// `vertical`. Colors and alpha are interpolated separately, so fade out
+    /// to the same color with alpha 0.
+    pub fn gradient(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        from: Rgba,
+        to: Rgba,
+        vertical: bool,
+        clip: Rect,
+    ) {
+        let shape = Shape::Gradient(to, vertical);
+        self.push(rect, rect, clip, shape, radius, from, None);
+    }
+    /// A soft shadow of a rounded rectangle. It fades out from `blur` pixels
+    /// inside the edge to `blur` pixels outside of it. Move `rect` to offset
+    /// the shadow, and draw the element itself afterwards.
+    pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, color: Rgba, clip: Rect) {
+        if !(blur > 0. && rect.valid()) {
+            return self.fill_clipped(rect, radius, color, clip);
+        }
+        let area = Rect::new(
+            rect.x - blur,
+            rect.y - blur,
+            rect.w + 2. * blur,
+            rect.h + 2. * blur,
+        );
+        // Blurring rounds the corners as well.
+        let radius = radius.max(blur);
+        self.push(rect, area, clip, Shape::Shadow(blur), radius, color, None);
+    }
+    /// An antialiased straight line with flat ends. Lines thinner than a pixel
+    /// are drawn fainter instead.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Rgba, clip: Rect) {
+        let way = Rect::new(from.0, from.1, to.0 - from.0, to.1 - from.1);
+        if width > 0. && way.w.hypot(way.h) > 0. {
+            let pad = width * 0.5 + 1.;
+            let area = Rect::new(
+                from.0.min(to.0) - pad,
+                from.1.min(to.1) - pad,
+                way.w.abs() + 2. * pad,
+                way.h.abs() + 2. * pad,
+            );
+            self.push(way, area, clip, Shape::Line(width), 0., color, None);
+        }
+    }
+    /// A filled, antialiased polygon that is closed automatically. Parts that
+    /// overlap in the same direction stay filled.
+    ///
+    /// The visible part is rasterized on each call. For a large static shape
+    /// it is cheaper to keep an [`Image::mask`].
+    pub fn polygon(&mut self, points: &[(f32, f32)], color: Rgba, clip: Rect) {
+        if let Some(clip) = self.bounds().intersect(clip)
+            && let Some((x, y, w, h, mask)) = polygon::rasterize(points, clip)
+            && let Some(image) = Image::mask(w, h, mask, color)
+        {
+            self.blit(x as f32, y as f32, Arc::new(image), clip);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        rect: Rect,
+        area: Rect,
+        clip: Rect,
+        shape: Shape,
+        radius: f32,
+        color: Rgba,
+        image: Option<Arc<Pixels>>,
+    ) {
         if let Some(clip) = self
             .bounds()
             .intersect(clip)
-            .and_then(|r| r.intersect(rect))
+            .and_then(|r| r.intersect(area))
         {
             self.items.push(Item {
                 rect,
                 clip,
-                radius: 0.,
-                color: image.tint,
-                image: Some(image.pixels.clone()),
+                shape,
+                radius: radius.max(0.).min(rect.w.min(rect.h) * 0.5),
+                color,
+                image,
             });
         }
     }

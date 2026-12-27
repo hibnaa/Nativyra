@@ -1,5 +1,5 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
-use super::{Data, Pixels, Scene};
+use super::{Data, Item, Pixels, Scene, Shape};
 use atlas::{AtlasPolicy, PAGES, SIDE, Sheet};
 use nativyra_core::Rect;
 use std::sync::{
@@ -11,8 +11,10 @@ use wgpu::*;
 mod atlas;
 
 type Result<T> = std::result::Result<T, String>;
-/// Rectangle, clip, atlas offset, color, radius and texture + 1 as raw bits.
-type InstanceData = [u32; 13];
+/// Raw bits of the rectangle, the clip, four numbers and two words that depend
+/// on the shape, the color, the radius, and the shape with its texture. See
+/// `scene.wgsl`.
+type InstanceData = [u32; 17];
 
 /// Why a frame was not presented. Hosts react differently to each case.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +273,18 @@ struct Renderer {
     pending: std::collections::VecDeque<SubmissionIndex>,
 }
 
+fn instance(item: &Item, clip: Rect, n: [f32; 4], w: [u32; 2], shape: u32) -> InstanceData {
+    let [x, y, width, height] = [item.rect.x, item.rect.y, item.rect.w, item.rect.h];
+    let [x, y, width, height] = [x, y, width, height].map(f32::to_bits);
+    let [cx, cy, cw, ch] = [clip.x, clip.y, clip.w, clip.h].map(f32::to_bits);
+    let [n0, n1, n2, n3] = n.map(f32::to_bits);
+    let color = u32::from_ne_bytes(item.color);
+    let radius = item.radius.to_bits();
+    [
+        x, y, width, height, cx, cy, cw, ch, n0, n1, n2, n3, w[0], w[1], color, radius, shape,
+    ]
+}
+
 fn page(device: &Device, format: TextureFormat, width: u32, height: u32) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some("image atlas"),
@@ -320,7 +334,7 @@ impl Renderer {
             label:Some("Nativyra"),layout:None,
             vertex:VertexState{module:&shader,entry_point:Some("vertex"),compilation_options:Default::default(),
             buffers:&[VertexBufferLayout{array_stride:size_of::<InstanceData>() as u64,step_mode:VertexStepMode::Instance,
-            attributes:&vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x2,3=>Unorm8x4,4=>Float32,5=>Uint32]}]},
+            attributes:&vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Uint32x2,4=>Unorm8x4,5=>Float32,6=>Uint32]}]},
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
             fragment:Some(FragmentState{module:&shader,entry_point:Some("fragment"),compilation_options:Default::default(),
             targets:&[Some(ColorTargetState{format,blend:Some(BlendState::ALPHA_BLENDING),write_mask:ColorWrites::ALL})]}),
@@ -374,7 +388,8 @@ impl Renderer {
         for item in &scene.items {
             if let Some(im) = &item.image {
                 let sheet = &mut self.sheets[kind(im)];
-                for (tile, part) in Sheet::tiles(sheet.side, (im.width, im.height), item.visible())
+                for (tile, part) in
+                    Sheet::tiles(sheet.side, (im.width, im.height), item.visible(im))
                 {
                     sheet.want(im, tile, part);
                 }
@@ -409,29 +424,50 @@ impl Renderer {
         self.instances.clear();
         for item in &scene.items {
             let r = item.rect;
-            let mut push = |c: Rect, u: f32, v: f32, page: u32| {
-                let [x, y, w, h] = [r.x, r.y, r.w, r.h].map(f32::to_bits);
-                let [cx, cy, cw, ch] = [c.x, c.y, c.w, c.h].map(f32::to_bits);
-                let color = u32::from_ne_bytes(item.color);
-                let [u, v, radius] = [u, v, item.radius].map(f32::to_bits);
-                self.instances
-                    .push([x, y, w, h, cx, cy, cw, ch, u, v, color, radius, page]);
-            };
             let Some(im) = &item.image else {
-                push(item.clip, 0., 0., 0);
+                let mut words = [0; 2];
+                let (shape, size) = match item.shape {
+                    Shape::Border(width) => (1, width),
+                    Shape::Gradient(to, vertical) => {
+                        words[0] = u32::from_ne_bytes(to);
+                        (2, if vertical { 1. } else { 0. })
+                    }
+                    Shape::Shadow(blur) => (3, blur),
+                    Shape::Line(width) => (4, width),
+                    _ => (0, 0.),
+                };
+                let numbers = [size, 0., 0., 0.];
+                self.instances
+                    .push(instance(item, item.clip, numbers, words, shape));
                 continue;
             };
             let kind = kind(im);
             let sheet = &self.sheets[kind];
+            // Scene pixels per image pixel. Tiles meet at the same edges.
+            let (sx, sy) = (r.w / im.width as f32, r.h / im.height as f32);
             for (tile, [x, y, w, h]) in
-                Sheet::tiles(sheet.side, (im.width, im.height), item.visible())
+                Sheet::tiles(sheet.side, (im.width, im.height), item.visible(im))
             {
-                let part = Rect::new(r.x + x as f32, r.y + y as f32, w as f32, h as f32);
-                if let Some(clip) = item.clip.intersect(part) {
-                    let (page, px, py, [sx, sy, ..]) = sheet.find(im, tile);
-                    let (u, v) = (px as f32 - sx as f32, py as f32 - sy as f32);
-                    push(clip, u, v, (kind * PAGES + page) as u32 + 1);
-                }
+                let (left, top) = (r.x + x as f32 * sx, r.y + y as f32 * sy);
+                let right = r.x + (x + w) as f32 * sx;
+                let bottom = r.y + (y + h) as f32 * sy;
+                let part = Rect::new(left, top, right - left, bottom - top);
+                let Some(clip) = item.clip.intersect(part) else {
+                    continue;
+                };
+                let (page, px, py, [tx, ty, tw, th]) = sheet.find(im, tile);
+                let numbers = [
+                    px as f32 - tx as f32,
+                    py as f32 - ty as f32,
+                    im.width as f32 / r.w,
+                    im.height as f32 / r.h,
+                ];
+                // Filtering must not reach neighbors on the page.
+                let words = [px | py << 16, (px + tw - 1) | (py + th - 1) << 16];
+                let shape = if item.shape == Shape::Blit { 5 } else { 6 };
+                let texture = ((kind * PAGES + page) as u32) << 8;
+                self.instances
+                    .push(instance(item, clip, numbers, words, shape | texture));
             }
         }
     }
