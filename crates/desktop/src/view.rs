@@ -38,9 +38,23 @@ fn watch(window: &Window, proxy: EventLoopProxy<Event>) -> Option<nativyra_platf
     })
 }
 
+/// Whether drawing would reach the screen. A minimized window has no viewport,
+/// so only windows covered by others need this.
+#[derive(Default)]
+struct Occlusion {
+    hidden: bool,
+}
+impl Occlusion {
+    /// Returns true when the window needs one frame to catch up.
+    fn set(&mut self, hidden: bool) -> bool {
+        std::mem::replace(&mut self.hidden, hidden) && !hidden
+    }
+}
+
 pub(crate) struct View<'a> {
     native: Option<Native>,
     frames: Frames,
+    occlusion: Occlusion,
     modifiers: winit::keyboard::ModifiersState,
     ime_target: Option<Id>,
     dragging: bool,
@@ -59,6 +73,7 @@ impl<'a> View<'a> {
         Self {
             native: None,
             frames: Frames::default(),
+            occlusion: Occlusion::default(),
             modifiers: Default::default(),
             ime_target: None,
             dragging: false,
@@ -375,6 +390,13 @@ impl<'a> View<'a> {
         let (Some(v), Some(n)) = (self.frames.begin(), self.native.as_mut()) else {
             return Ok(());
         };
+        if self.occlusion.hidden {
+            // Damage stays in the Ui until the window is visible again.
+            // Assistive technology can still read a covered window.
+            n.adapter
+                .update_if_active(|| self.ui.semantics(v, &self.options.title));
+            return Ok(());
+        }
         let target = self.ui.editing();
         if self.ime_target != target {
             n.window.set_ime_allowed(target.is_some());
@@ -462,8 +484,11 @@ impl<'a> View<'a> {
         match event {
             WindowEvent::CloseRequested => self.close_requested(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
-            WindowEvent::RedrawRequested => {
-                self.draw(shared)?;
+            WindowEvent::RedrawRequested => self.draw(shared)?,
+            WindowEvent::Occluded(hidden) => {
+                if self.occlusion.set(hidden) {
+                    n.window.request_redraw();
+                }
             }
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
@@ -593,5 +618,19 @@ impl<'a> View<'a> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn uncovering_draws_once() {
+        let mut o = Occlusion::default();
+        assert!(!o.set(false), "never covered");
+        assert!(!o.set(true) && o.hidden);
+        assert!(!o.set(true));
+        assert!(o.set(false) && !o.hidden);
+        assert!(!o.set(false));
     }
 }
