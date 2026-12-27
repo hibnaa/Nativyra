@@ -163,11 +163,18 @@ impl Ui {
             return false;
         }
         self.modal = group;
-        self.hover = None;
-        self.pressed = None;
+        // Both change how a control looks, so its old pixels are stale.
+        for id in [self.hover.take(), self.pressed.take()]
+            .into_iter()
+            .flatten()
+        {
+            self.mark(id);
+        }
         if let Some(old) = self.focus
             && !self.interactive(old)
         {
+            // Also drop a composition, which would reappear on refocus.
+            self.edit(Edit::Cancel, false);
             self.mark(old);
             self.focus = None;
         }

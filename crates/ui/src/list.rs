@@ -92,6 +92,8 @@ impl VirtualList {
         let mut next = Vec::with_capacity(range.len());
         for (i, &id) in self.rows.iter().enumerate() {
             if !range.contains(&(self.first + i)) {
+                // Disabling marks damage only for rows that were enabled.
+                ui.mark(id);
                 ui.set_enabled(id, false);
                 ui.unbind_text(id);
                 ui.tokens.remove(&id);
