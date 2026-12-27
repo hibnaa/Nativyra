@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
-from nativyra import Layout, Rect, Ui, Event, Edit
+from nativyra import (
+    Arrange, Display, Edit, Event, EventKind, Key, Layout, Part, Place, Property, Rect, Ui
+)
 
 NAME = {"win32": "nativyra_ffi.dll", "darwin": "libnativyra_ffi.dylib"}.get(
     sys.platform, "libnativyra_ffi.so"
@@ -74,6 +76,94 @@ class UiTest(unittest.TestCase):
             self.assertFalse(ui.edit(field, Edit.BACKSPACE))
             with self.assertRaises(ValueError):
                 ui.insert(field, "y")
+
+    def test_form(self):
+        with Ui(library) as ui:
+            page = ui.group()
+            ui.layout(page, Arrange(Display.FORM, gap=8, padding=16, width=Part(1)))
+            volume = ui.slider(0, 10, 1, 5)
+            size = ui.combo(["Small", "Large"])
+            agree = ui.checkbox("I agree")
+            for name, widget in (("Volume", volume), ("Size", size)):
+                caption = ui.label(name)
+                ui.name(widget, name)
+                for child in (caption, widget):
+                    ui.parent(child, page)
+                    ui.layout(child, Arrange())
+            ui.parent(agree, page)
+            ui.layout(agree, Arrange(span=2, justify_self=Place.START))
+            self.assertTrue(ui.arrange(400, 300))
+            self.assertFalse(ui.arrange(400, 300))
+
+            ui.input(Event.FOCUS, volume)
+            self.assertTrue(ui.key(Key.RIGHT))
+            ui.input(Event.CLICK, agree)
+            ui.input(Event.CLICK, size)
+            self.assertTrue(ui.key(Key.DOWN))
+            self.assertTrue(ui.key(Key.ENTER))
+            events = list(ui.events())
+            self.assertIn((EventKind.CHANGED, volume, 0, 6), events)
+            self.assertIn((EventKind.TOGGLED, agree, 0, 1), events)
+            chosen = [e.index for e in events if e.kind == EventKind.CHOSE_ITEM]
+            self.assertEqual(ui.get(size, Property.SELECTED), chosen[-1])
+            self.assertEqual(list(ui.events()), [])
+
+            self.assertTrue(ui.set(volume, Property.VALUE, 99))
+            self.assertEqual(ui.get(volume, Property.VALUE), 10)
+            self.assertFalse(ui.set(agree, Property.CHECKED, 1))
+            with self.assertRaises(ValueError):
+                ui.set(size, Property.SELECTED, 2)
+            with self.assertRaises(ValueError):
+                ui.set(volume, Property.CHECKED, 1)
+            with self.assertRaises(ValueError):
+                ui.slider(3, 1, 1, 2)
+            with self.assertRaises(ValueError):
+                ui.layout(page, Arrange(gap=float("nan")))
+            ui.set(agree, Property.HIDDEN, 1)
+            self.assertEqual(ui.get(agree, Property.HIDDEN), 1)
+
+    def test_popups(self):
+        with Ui(library) as ui:
+            owner = ui.button("File")
+            ui.bounds(owner, Rect(0, 0, 80, 30))
+            ui.tooltip(owner, "Menu")
+            ui.arrange(400, 300)
+            ui.input(Event.MOVE, x=10, y=10)
+            redraw, wait = ui.tick()
+            self.assertFalse(redraw)
+            self.assertGreater(wait, 0)
+            ui.open_menu(owner, ["New", "Open"])
+            ui.key(Key.DOWN)
+            ui.key(Key.DOWN)
+            ui.key(Key.ENTER)
+            self.assertIn((EventKind.CHOSE_MENU, owner, 1, 0), list(ui.events()))
+            dialog = ui.open_dialog("Delete?")
+            delete = ui.button("Delete")
+            ui.parent(delete, dialog)
+            ui.layout(delete, Arrange())
+            ui.default_button(dialog, delete)
+            ui.arrange(400, 300)
+            self.assertIsNone(ui.input(Event.CLICK, owner).activated)
+            ui.key(Key.ESCAPE)
+            self.assertEqual(list(ui.events()), [(EventKind.DISMISSED, dialog, 0, 0)])
+            ui.close_dialog(dialog)
+            with self.assertRaises(ReferenceError):
+                ui.close_dialog(dialog)
+            self.assertEqual(ui.input(Event.CLICK, owner).activated, owner)
+
+    def test_scroll(self):
+        with Ui(library) as ui:
+            area = ui.group()
+            ui.layout(area, Arrange(Display.COLUMN, scrolls=True, width=Part(1), height=100))
+            for i in range(20):
+                row = ui.label(f"Row {i}")
+                ui.parent(row, area)
+                ui.layout(row, Arrange(height=20))
+            ui.arrange(200, 200)
+            ui.input(Event.MOVE, x=10, y=10)
+            self.assertTrue(ui.wheel(50))
+            self.assertEqual(ui.get(area, Property.SCROLL), 50)
+            self.assertFalse(ui.key(Key.CHARACTER, "x"))
 
     def test_tree(self):
         with Ui(library) as ui, Ui(library) as other:

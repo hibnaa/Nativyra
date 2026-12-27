@@ -23,7 +23,7 @@ pub struct NvResult {
     pub value: u64,
 }
 
-type Outcome = Result<(bool, u64), u32>;
+pub(super) type Outcome = Result<(bool, u64), u32>;
 fn guard(f: impl FnOnce() -> Outcome + UnwindSafe) -> NvResult {
     match catch_unwind(f).unwrap_or(Err(INTERNAL)) {
         Ok((changed, value)) => NvResult {
@@ -40,8 +40,8 @@ fn guard(f: impl FnOnce() -> Outcome + UnwindSafe) -> NvResult {
 }
 
 #[derive(Default)]
-struct Context {
-    ui: Ui,
+pub(super) struct Context {
+    pub(super) ui: Ui,
     /// A panic left this context half updated. Only destroy accepts it.
     broken: bool,
 }
@@ -68,10 +68,13 @@ fn registry(handle: u64, f: impl FnOnce(&mut Registry) -> Outcome) -> Outcome {
         f(&mut r)
     })
 }
-fn with_context(handle: u64, f: impl FnOnce(&mut Context) -> Outcome + UnwindSafe) -> NvResult {
+pub(super) fn with_context(
+    handle: u64,
+    f: impl FnOnce(&mut Context) -> Outcome + UnwindSafe,
+) -> NvResult {
     with_text(handle, |ctx, _| f(ctx))
 }
-fn with_text(
+pub(super) fn with_text(
     handle: u64,
     f: impl FnOnce(&mut Context, &mut Option<Text>) -> Outcome + UnwindSafe,
 ) -> NvResult {
@@ -102,7 +105,7 @@ fn with_text(
     }
     result
 }
-fn resolve(ui: &Ui, id: u64) -> Result<Id, u32> {
+pub(super) fn resolve(ui: &Ui, id: u64) -> Result<Id, u32> {
     ui.resolve(id).ok_or(STALE)
 }
 
@@ -153,10 +156,13 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
         };
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
         // Pasted text is cleaned instead, see below.
-        if kind != 7 && text.contains(['\r', '\n', '\0']) {
+        if kind != 7 && text.contains(['\r', '\0']) || kind < 7 && text.contains('\n') {
             return Err(INVALID);
         }
         let ui = &mut ctx.ui;
+        if kind > 7 {
+            return super::widgets::text(ui, kind, id, text);
+        }
         let control = match (kind, id) {
             (0, _) => {
                 let target = resolve(ui, id)?;
@@ -301,6 +307,17 @@ pub extern "C" fn nativyra_v1_ui_control(handle: u64, id: u64, op: u32, arg: u64
             }
             5 if arg <= 1 => ui.set_masked(id, arg == 1),
             6 if arg <= 1 => ui.set_read_only(id, arg == 1),
+            7 => {
+                let button = resolve(ui, arg)?;
+                if !ui.set_default(id, button) {
+                    return Err(INVALID);
+                }
+            }
+            8 if arg == 0 => {
+                if !ui.close_dialog(id) {
+                    return Err(INVALID);
+                }
+            }
             _ => return Err(INVALID),
         }
         Ok((true, 0))
@@ -358,7 +375,9 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
         if len > capacity {
             return Err(CAPACITY);
         }
-        let scene = ctx.ui.scene(v, text.get_or_insert_with(Text::default));
+        let text = text.get_or_insert_with(Text::default);
+        ctx.ui.layout(text, v);
+        let scene = ctx.ui.scene(v, text);
         let mut frame = vec![0; len as usize];
         scene
             .paint(&mut frame, scene.bounds())

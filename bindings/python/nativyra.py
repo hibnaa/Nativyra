@@ -1,5 +1,6 @@
 """Typed layout and UI access to the Nativyra v1 native library."""
 import ctypes as c
+from collections.abc import Iterable, Iterator
 from enum import IntEnum
 from pathlib import Path
 from typing import NamedTuple
@@ -108,6 +109,122 @@ class Edit(IntEnum):
     REDO = 14
 
 
+class Property(IntEnum):
+    CHECKED = 1
+    SELECTED = 2
+    VALUE = 3
+    PART = 4
+    SCROLL = 5
+    HIDDEN = 6
+
+
+class Key(IntEnum):
+    UP = 1
+    DOWN = 2
+    LEFT = 3
+    RIGHT = 4
+    HOME = 5
+    END = 6
+    PAGE_UP = 7
+    PAGE_DOWN = 8
+    ENTER = 9
+    ESCAPE = 10
+    CHARACTER = 11
+
+
+class Display(IntEnum):
+    ROW = 0
+    COLUMN = 1
+    GRID = 2
+    STACK = 3
+    FORM = 4
+
+
+class Justify(IntEnum):
+    START = 0
+    CENTER = 1
+    END = 2
+    BETWEEN = 3
+    AROUND = 4
+    EVENLY = 5
+
+
+class Place(IntEnum):
+    STRETCH = 0
+    START = 1
+    CENTER = 2
+    END = 3
+
+
+class EventKind(IntEnum):
+    ACTIVATED = 1
+    EDITED = 2
+    TOGGLED = 3
+    CHOSE_ITEM = 4
+    CHANGED = 5
+    CHOSE_MENU = 6
+    DISMISSED = 7
+
+
+class UiEvent(NamedTuple):
+    """A change made by the user. The index belongs to items and menus, the
+    value to toggled and changed controls."""
+    kind: EventKind
+    widget: int
+    index: int
+    value: float
+
+
+class Part(float):
+    """A length relative to the space in the parent, 1 for all of it."""
+
+
+class Arrange(NamedTuple):
+    """How a widget arranges its children and takes its own place."""
+    display: Display = Display.ROW
+    justify: Justify = Justify.START
+    align: Place = Place.STRETCH
+    align_self: Place | None = None
+    justify_self: Place = Place.STRETCH
+    scrolls: bool = False
+    wraps: bool = False
+    columns: int = 0
+    span: int = 1
+    gap: float = 0
+    padding: float = 0
+    grow: float = 0
+    max_width: float = 0
+    width: float | Part | None = None
+    height: float | Part | None = None
+
+
+class _Length(c.Structure):
+    _fields_ = [("unit", c.c_uint32), ("value", c.c_float)]
+
+    @classmethod
+    def of(cls, value: float | Part | None) -> "_Length":
+        if value is None:
+            return cls(0, 0)
+        return cls(2 if isinstance(value, Part) else 1, value)
+
+
+class _Layout(c.Structure):
+    _fields_ = [(name, c.c_uint32) for name in (
+        "size", "display", "justify", "align", "align_self", "justify_self",
+        "flags", "columns", "span"
+    )] + [(name, c.c_float) for name in ("gap", "padding", "grow", "max_width")
+    ] + [("width", _Length), ("height", _Length)]
+
+
+class _Number(c.Structure):
+    _fields_ = [("status", c.c_uint32), ("value", c.c_double)]
+
+
+class _UiEvent(c.Structure):
+    _fields_ = [("status", c.c_uint32), ("kind", c.c_uint32), ("id", c.c_uint64),
+                ("index", c.c_uint32), ("reserved", c.c_uint32), ("value", c.c_double)]
+
+
 class _Result(c.Structure):
     _fields_ = [("status", c.c_uint32), ("changed", c.c_uint32), ("value", c.c_uint64)]
 
@@ -122,16 +239,19 @@ class Ui:
 
     def __init__(self, library: str | Path):
         self._lib = Layout(library)._lib
-        h, u, f = c.c_uint64, c.c_uint32, c.c_float
+        h, u, f, d = c.c_uint64, c.c_uint32, c.c_float, c.c_double
         for name, args in {
             "create": [], "destroy": [h], "text": [h, h, u, c.c_char_p, u],
             "read": [h, h, c.POINTER(c.c_ubyte), u], "edit": [h, h, u, u],
             "bounds": [h, h, _Rect], "control": [h, h, u, h],
             "input": [h, u, h, f, f], "paint": [h, u, u, f, c.POINTER(u), h],
+            "number": [h, u, d, d, d, d], "get": [h, h, u], "set": [h, h, u, d],
+            "layout": [h, h, c.POINTER(_Layout)], "arrange": [h, u, u, f],
+            "key": [h, u, u], "wheel": [h, d], "tick": [h], "event": [h],
         }.items():
             function = getattr(self._lib, "nativyra_v1_ui_" + name)
             function.argtypes = args
-            function.restype = _Result
+            function.restype = {"get": _Number, "event": _UiEvent}.get(name, _Result)
         result = self._lib.nativyra_v1_ui_create()
         _check(result.status)
         self._handle = result.value
@@ -227,6 +347,136 @@ class Ui:
 
     def read_only(self, widget: int, on: bool) -> None:
         self._control(widget, 6, int(on))
+
+    def _new(self, kind: int, text: str) -> int:
+        return self._text(0, kind, text).value
+
+    def link(self, text: str) -> int:
+        return self._new(11, text)
+
+    def checkbox(self, text: str) -> int:
+        return self._new(12, text)
+
+    def switch(self, text: str) -> int:
+        return self._new(13, text)
+
+    def _list(self, widget: int, kind: int, items: Iterable[str]) -> int:
+        items = list(items)
+        if any("\n" in item for item in items):
+            raise ValueError("Items are single lines")
+        return self._text(widget, kind, "\n".join(items)).value
+
+    def radio(self, items: Iterable[str]) -> int:
+        return self._list(0, 14, items)
+
+    def tabs(self, items: Iterable[str]) -> int:
+        return self._list(0, 15, items)
+
+    def combo(self, items: Iterable[str]) -> int:
+        return self._list(0, 16, items)
+
+    def options(self, combo: int, items: Iterable[str]) -> None:
+        self._list(combo, 17, items)
+
+    def open_menu(self, owner: int, items: Iterable[str]) -> None:
+        self._list(owner, 19, items)
+
+    def open_dialog(self, name: str) -> int:
+        """Return the group for the content of the dialog."""
+        return self._new(18, name)
+
+    def default_button(self, dialog: int, button: int) -> None:
+        self._control(dialog, 7, button)
+
+    def close_dialog(self, dialog: int) -> None:
+        self._control(dialog, 8, 0)
+
+    def name(self, widget: int, text: str) -> None:
+        self._text(widget, 8, text)
+
+    def placeholder(self, widget: int, text: str) -> None:
+        self._text(widget, 9, text)
+
+    def tooltip(self, widget: int, text: str) -> None:
+        self._text(widget, 10, text)
+
+    def _number(self, kind: int, low: float, high: float, step: float, value: float) -> int:
+        result = self._lib.nativyra_v1_ui_number(self._handle, kind, low, high, step, value)
+        _check(result.status)
+        return result.value
+
+    def slider(self, low: float, high: float, step: float, value: float) -> int:
+        return self._number(1, low, high, step, value)
+
+    def number(self, low: float, high: float, step: float, value: float) -> int:
+        return self._number(2, low, high, step, value)
+
+    def progress(self, part: float | None) -> int:
+        return self._number(3, 0, 1, 0, -1 if part is None else part)
+
+    def get(self, widget: int, what: Property) -> float:
+        result = self._lib.nativyra_v1_ui_get(
+            self._handle, _unsigned(widget, 64), Property(what)
+        )
+        _check(result.status)
+        return result.value
+
+    def set(self, widget: int, what: Property, value: float) -> bool:
+        result = self._lib.nativyra_v1_ui_set(
+            self._handle, _unsigned(widget, 64), Property(what), value
+        )
+        _check(result.status)
+        return bool(result.changed)
+
+    def layout(self, widget: int, how: Arrange | None) -> None:
+        """Let the parent arrange a widget, or None to use bounds again."""
+        native = None
+        if how is not None:
+            own = 0 if how.align_self is None else how.align_self + 1
+            native = _Layout(
+                c.sizeof(_Layout), how.display, how.justify, how.align, own,
+                how.justify_self, how.scrolls | how.wraps << 1,
+                _unsigned(how.columns), _unsigned(how.span), how.gap, how.padding,
+                how.grow, how.max_width, _Length.of(how.width), _Length.of(how.height)
+            )
+        _check(self._lib.nativyra_v1_ui_layout(
+            self._handle, _unsigned(widget, 64), native and c.byref(native)
+        ).status)
+
+    def arrange(self, width: int, height: int, scale: float = 1) -> bool:
+        """Apply layouts for a window of this physical size before input."""
+        result = self._lib.nativyra_v1_ui_arrange(
+            self._handle, _unsigned(width), _unsigned(height), scale
+        )
+        _check(result.status)
+        return bool(result.changed)
+
+    def key(self, key: Key, character: str = "\0") -> bool:
+        """Return whether the UI had a use for the key."""
+        result = self._lib.nativyra_v1_ui_key(self._handle, Key(key), ord(character))
+        _check(result.status)
+        return bool(result.value)
+
+    def wheel(self, pixels: float) -> bool:
+        result = self._lib.nativyra_v1_ui_wheel(self._handle, pixels)
+        _check(result.status)
+        return bool(result.changed)
+
+    def tick(self) -> tuple[bool, float | None]:
+        """Return whether to redraw and the seconds until the next call."""
+        result = self._lib.nativyra_v1_ui_tick(self._handle)
+        _check(result.status)
+        idle = result.value == (1 << 64) - 1
+        return bool(result.changed), None if idle else result.value / 1000
+
+    def events(self) -> Iterator[UiEvent]:
+        """Take the changes made by the user since the last call."""
+        while True:
+            event = self._lib.nativyra_v1_ui_event(self._handle)
+            _check(event.status)
+            if not event.kind:
+                return
+            yield UiEvent(EventKind(event.kind), event.id, event.index, event.value)
 
     def input(self, event: Event, target: int = 0, *, x: float = 0, y: float = 0) -> Response:
         result = self._lib.nativyra_v1_ui_input(
