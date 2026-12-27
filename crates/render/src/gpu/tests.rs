@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Image, rgb};
 use nativyra_core::Rect;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[test]
 fn alternating_sizes_stop_reallocating_until_demand_settles() {
@@ -24,6 +25,13 @@ fn alternating_sizes_stop_reallocating_until_demand_settles() {
 fn software() -> bool {
     std::env::var_os("NATIVYRA_TEST_SOFTWARE_ADAPTER").is_some_and(|v| v == "1")
 }
+/// Held while a test owns graphics objects. Drivers and the Vulkan loader can
+/// crash while other threads create and destroy instances, as parallel tests do.
+fn exclusive() -> MutexGuard<'static, ()> {
+    static GPU: Mutex<()> = Mutex::new(());
+    // A failed test must not fail the others.
+    GPU.lock().unwrap_or_else(PoisonError::into_inner)
+}
 /// Hardware only, as in production, unless a software rasterizer such as WARP
 /// or llvmpipe is explicitly requested for machines without a GPU.
 fn adapter() -> Adapter {
@@ -46,15 +54,19 @@ struct Offscreen {
     renderer: Renderer,
     target: Texture,
     view: TextureView,
+    /// Fields drop in this order, so this has to stay the last one.
+    _exclusive: MutexGuard<'static, ()>,
 }
 impl Offscreen {
     fn new(width: u32, height: u32) -> Self {
+        let exclusive = exclusive();
         let renderer = Renderer::new(&adapter(), TextureFormat::Rgba8Unorm, false).unwrap();
         let (target, view) = Self::on(renderer.device.clone(), width, height);
         Self {
             renderer,
             target,
             view,
+            _exclusive: exclusive,
         }
     }
     fn on(device: Device, width: u32, height: u32) -> (Texture, TextureView) {
@@ -513,10 +525,23 @@ fn preparing_yields_a_working_renderer() {
     if software() {
         return; // Production code refuses software adapters.
     }
+    let _exclusive = exclusive();
     let core = prepare().0.join().unwrap().unwrap();
     assert!(!core.status.failed() && core.format == TextureFormat::Bgra8Unorm);
-    // An unused handle must not block or fail.
-    drop(prepare());
+    drop(core);
+    // Dropping an unused handle must not block while its thread is running.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    drop(Prepared(std::thread::spawn(move || {
+        let _ = wait.recv();
+        Err("unused".into())
+    })));
+    drop(release);
+    // Nor fail afterwards. Waiting keeps the device within the lock.
+    let unused = prepare();
+    while !unused.0.is_finished() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(unused);
 }
 
 #[test]
