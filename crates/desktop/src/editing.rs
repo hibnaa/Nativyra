@@ -26,10 +26,23 @@ pub(crate) enum Action {
     Delete,
     BackspaceWord,
     DeleteWord,
+    /// The rest is for fields with several lines.
+    LineBreak,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    TextStart,
+    TextEnd,
 }
 impl Action {
     /// None for a key that the field leaves to the application.
-    pub(crate) fn new(key: &Key, modifiers: ModifiersState, mac: bool) -> Option<Self> {
+    pub(crate) fn new(
+        key: &Key,
+        modifiers: ModifiersState,
+        mac: bool,
+        lines: bool,
+    ) -> Option<Self> {
         // Control and Alt together type characters on many keyboards.
         let control = modifiers.control_key() && !modifiers.alt_key();
         let command = if mac { modifiers.super_key() } else { control };
@@ -51,6 +64,9 @@ impl Action {
             }
             _ => return None,
         };
+        if lines && let Some(action) = Self::in_lines(*named, modifiers, mac) {
+            return Some(action);
+        }
         Some(match named {
             NamedKey::ArrowLeft if word => Self::WordLeft,
             NamedKey::ArrowRight if word => Self::WordRight,
@@ -68,6 +84,29 @@ impl Action {
             NamedKey::Delete => Self::Delete,
             NamedKey::Escape => Self::Cancel,
             NamedKey::Space => Self::Type,
+            _ => return None,
+        })
+    }
+    /// Keys that only mean something with several lines.
+    fn in_lines(key: NamedKey, modifiers: ModifiersState, mac: bool) -> Option<Self> {
+        let (control, alt) = (modifiers.control_key(), modifiers.alt_key());
+        let plain = !control && !modifiers.super_key() && (mac || !alt);
+        let ends = if mac {
+            modifiers.super_key()
+        } else {
+            control && !alt
+        };
+        Some(match key {
+            NamedKey::ArrowUp if mac && ends => Self::TextStart,
+            NamedKey::ArrowDown if mac && ends => Self::TextEnd,
+            NamedKey::Home if !mac && ends => Self::TextStart,
+            NamedKey::End if !mac && ends => Self::TextEnd,
+            _ if !plain => return None,
+            NamedKey::ArrowUp => Self::Up,
+            NamedKey::ArrowDown => Self::Down,
+            NamedKey::PageUp => Self::PageUp,
+            NamedKey::PageDown => Self::PageDown,
+            NamedKey::Enter if !alt => Self::LineBreak,
             _ => return None,
         })
     }
@@ -89,6 +128,13 @@ impl Action {
             Self::Delete => Edit::Delete,
             Self::BackspaceWord => Edit::BackspaceWord,
             Self::DeleteWord => Edit::DeleteWord,
+            Self::LineBreak => Edit::Insert("\n"),
+            Self::Up => Edit::Up,
+            Self::Down => Edit::Down,
+            Self::PageUp => Edit::PageUp,
+            Self::PageDown => Edit::PageDown,
+            Self::TextStart => Edit::TextStart,
+            Self::TextEnd => Edit::TextEnd,
         })
     }
 }
@@ -269,8 +315,40 @@ mod tests {
             (Key::Named(NamedKey::Home), CTRL, None, Some(Action::Home)),
             (Key::Named(NamedKey::Tab), NONE, None, None),
         ] {
-            let actual = [false, true].map(|mac| Action::new(&key, modifiers, mac));
+            let actual = [false, true].map(|mac| Action::new(&key, modifiers, mac, false));
             assert_eq!(actual, [pc, mac], "{key:?} {modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn several_lines_take_more_keys() {
+        const NONE: ModifiersState = ModifiersState::empty();
+        const SHIFT: ModifiersState = ModifiersState::SHIFT;
+        const CTRL: ModifiersState = ModifiersState::CONTROL;
+        const ALT: ModifiersState = ModifiersState::ALT;
+        const CMD: ModifiersState = ModifiersState::SUPER;
+        use Action::*;
+        for (key, modifiers, pc, mac) in [
+            (NamedKey::Enter, NONE, Some(LineBreak), Some(LineBreak)),
+            (NamedKey::Enter, SHIFT, Some(LineBreak), Some(LineBreak)),
+            (NamedKey::Enter, CTRL, None, None),
+            (NamedKey::Enter, CMD, None, None),
+            (NamedKey::Enter, ALT, None, None),
+            (NamedKey::ArrowUp, SHIFT, Some(Action::Up), Some(Action::Up)),
+            (NamedKey::ArrowUp, CTRL, None, None),
+            (NamedKey::ArrowUp, ALT, None, Some(Action::Up)),
+            (NamedKey::ArrowDown, CMD, None, Some(TextEnd)),
+            (NamedKey::PageDown, NONE, Some(PageDown), Some(PageDown)),
+            (NamedKey::Home, CTRL | SHIFT, Some(TextStart), Some(Home)),
+            (NamedKey::End, NONE, Some(End), Some(End)),
+            (NamedKey::Tab, NONE, None, None),
+        ] {
+            let key = Key::Named(key);
+            let actual = [false, true].map(|mac| Action::new(&key, modifiers, mac, true));
+            assert_eq!(actual, [pc, mac], "{key:?} {modifiers:?}");
+        }
+        for key in [NamedKey::Enter, NamedKey::ArrowUp, NamedKey::PageDown] {
+            assert_eq!(Action::new(&Key::Named(key), NONE, false, false), None);
         }
     }
 

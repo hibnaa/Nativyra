@@ -48,6 +48,14 @@ def check(executable, args):
         status("Agree to the terms first")
         control("Name", "Edit").iface_value.SetValue("Ada")
         status("Hello Ada")
+        # Screen readers follow the lines of the notes by the text pattern.
+        notes = control("Notes", "Edit")
+        notes.iface_value.SetValue("First\nSecond")
+        read = lambda text: text.iface_text.DocumentRange.GetText(-1)
+        wait_until(10, 0.1, lambda: read(notes).splitlines() == ["First", "Second"])
+        about = control("About this form", "Document")
+        if read(about) != "Fields marked with * are needed.":
+            raise RuntimeError(f"rich text is read as {read(about)!r}")
         control("Priority", "Slider").iface_range_value.SetValue(8)
         status("Priority 8")
         agree = control("I agree to the terms", "CheckBox")

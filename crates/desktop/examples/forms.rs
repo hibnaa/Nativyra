@@ -90,8 +90,16 @@ impl Forms {
         })
     }
     fn fields(b: &mut Builder) -> (Id, Id, Id, Id) {
+        let text = "Fields marked with * are needed.";
+        let star = Span {
+            bold: true,
+            paint: Some(Paint::ACCENT),
+            ..Span::new(19..20)
+        };
+        b.rich_text(text, vec![star]).name("About this form");
         let fields = b.form(|b| {
             let name = b.text_field("Name", "").placeholder("First and last").id();
+            b.text_area("Notes", "").height(80.);
             b.password("PIN").tooltip("Four digits");
             b.number_field("Age", 0. ..=150., 1., 30.);
             b.combo_box("Country", ["France", "Germany", "Japan", "Türkiye"], None);
@@ -228,7 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     run(
         WindowOptions {
             title: "Nativyra Forms".into(),
-            size: (620, 560),
+            size: (620, 680),
             minimum: (420, 300),
             renderer,
             ..Default::default()

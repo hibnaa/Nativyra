@@ -21,6 +21,7 @@ const SCENARIOS: &[Scenario] = &[
     ("editing", editing),
     ("caret", caret),
     ("widgets", widgets),
+    ("notes", notes),
     ("display_cpu", || display(Renderer::Cpu)),
     ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
@@ -1138,5 +1139,146 @@ fn widgets() {
         (button, area)
     });
     run(options(title), ui, Widgets { log, button, area }).unwrap();
+    driver();
+}
+
+/// A text area above a line of rich text.
+struct Notes {
+    log: Log,
+    area: Id,
+    rich: Id,
+    selected: String,
+}
+impl Application for Notes {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        window.every(Duration::from_millis(20));
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.area, Rect::new(0., 0., bounds.w, 60.));
+        ui.set_bounds(self.rich, Rect::new(0., 70., bounds.w, 30.));
+    }
+    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+        self.log.add(format!("application gets {key:?}"));
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, x: f32, y: f32) -> bool {
+        if y < 110. {
+            return false;
+        }
+        // Sent from here the clicks and moves stay together, see `Field`.
+        simulate::hold_control(x < 100.);
+        self.log.add(format!("control {}", x < 100.));
+        let window = simulate::find("Nativyra notes").unwrap();
+        let scale = simulate::client_size(window).0 as f32 / 320.;
+        let to = |x: f32, y: f32| {
+            let at = System::MouseMove((x * scale) as u16, (y * scale) as u16);
+            simulate::send(window, at);
+        };
+        if x > 250. {
+            // Stay below the area with the button down.
+            to(10., 12.);
+            simulate::send(window, System::Button(true));
+            to(10., 64.);
+        } else if x > 200. {
+            to(10., 85.);
+            for pressed in [true, false, true, false] {
+                simulate::send(window, System::Button(pressed));
+            }
+        }
+        false
+    }
+    fn edited(&mut self, ui: &mut Ui, id: Id) {
+        self.log.add(ui.text(id).unwrap())
+    }
+    fn event(&mut self, ui: &mut Ui, event: Event) -> bool {
+        if let Event::Timer(_) = event {
+            self.log.add("timer");
+            let selected = ui.selected_text().unwrap_or_default();
+            if self.selected != selected {
+                self.selected = selected.into();
+                self.log.add(format!("selected {selected}"));
+            }
+        }
+        false
+    }
+}
+
+fn notes() {
+    let title = "Nativyra notes";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        // Posted keys lose their text when they pile up behind the first frame.
+        wait("a steady loop", || (seen.count("timer") > 20).then_some(()));
+        let scale = simulate::client_size(window).0 as f32 / 320.;
+        let to = |x: f32| {
+            let at = System::MouseMove((x * scale) as u16, (150. * scale) as u16);
+            simulate::send(window, at);
+        };
+        let key = |key| simulate::send(window, System::Key(key));
+        let (enter, up, home, page_up) = (13, 0x26, 0x24, 0x21);
+        key(b'1');
+        key(enter);
+        key(b'2');
+        seen.wait("1\n2");
+        key(up);
+        key(b'3');
+        seen.wait("13\n2");
+        to(50.);
+        seen.wait("control true");
+        key(enter);
+        seen.wait("application gets Named(Enter)");
+        // To the start of the text, not of the line.
+        key(b'Z');
+        key(b'Y');
+        key(home);
+        to(150.);
+        seen.wait("control false");
+        key(b'4');
+        seen.wait("413\n2");
+        for _ in 0..6 {
+            key(enter);
+        }
+        seen.wait("4\n\n\n\n\n\n13\n2");
+        for _ in 0..7 {
+            key(page_up);
+        }
+        // Messages sent directly would overtake keys that are still queued.
+        key(b'5');
+        seen.wait("54\n\n\n\n\n\n13\n2");
+        // Only time passes while the selection grows over all lines.
+        to(260.);
+        let grown = |start: &str| {
+            let log = seen.0.lock().unwrap();
+            let last = log.iter().rfind(|e| e.starts_with("selected"))?;
+            (last.starts_with(start) && last.ends_with("13\n")).then_some(())
+        };
+        // The press is near the first digit, on either side of it.
+        wait("a longer selection", || {
+            grown("selected 4\n\n").or_else(|| grown("selected 54\n\n"))
+        });
+        simulate::send(window, System::Button(false));
+        to(210.);
+        seen.wait("selected Rich");
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let area = ui.text_area("").unwrap();
+    let bold = Span {
+        bold: true,
+        ..Span::new(0..4)
+    };
+    let rich = ui.rich_text("Rich text", vec![bold]).unwrap();
+    ui.set_bounds(area, Rect::new(0., 0., 320., 60.));
+    ui.input(Input::Focus(area));
+    let selected = String::new();
+    let app = Notes {
+        log,
+        area,
+        rich,
+        selected,
+    };
+    run(options(title), ui, app).unwrap();
     driver();
 }

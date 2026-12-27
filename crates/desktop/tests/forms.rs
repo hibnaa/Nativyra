@@ -22,7 +22,7 @@ fn nothing_overlaps_at_any_scale() {
     for scale in [1., 1.25, 1.5, 1.75, 2.] {
         let mut ui = Ui::default();
         let Forms { page, groups, .. } = Forms::new(&mut ui, Some(0));
-        let (w, h) = (620. * scale, 640. * scale);
+        let (w, h) = (620. * scale, 760. * scale);
         let v = Viewport::new(w as u32, h as u32, scale).unwrap();
         ui.layout(&mut text, v);
         assert!(!ui.layout(&mut text, v), "settled at {scale}");
