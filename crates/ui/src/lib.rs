@@ -719,6 +719,7 @@ impl Ui {
         (painted, themes)
     }
     pub fn scene(&self, v: Viewport, text: &mut Text) -> Scene {
+        text.begin_frame();
         let t = self.theme;
         let (width, height) = v.size();
         let mut scene = Scene::new(width, height, t.background);

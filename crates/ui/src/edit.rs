@@ -349,6 +349,11 @@ impl Ui {
     fn editor_mut(&mut self, id: Id) -> Option<&mut Editor> {
         self.control_mut(id)?.editor.as_deref_mut()
     }
+    /// Whether a control is a text field.
+    pub fn is_text_field(&self, id: Id) -> bool {
+        self.slot(id)
+            .is_some_and(|s| self.controls.content(s).editor.is_some())
+    }
     /// Hint shown while the field is empty. Set an accessible name as well.
     pub fn set_placeholder(&mut self, id: Id, text: impl Into<String>) {
         if let Some(c) = self.control_mut(id) {
