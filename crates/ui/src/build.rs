@@ -271,6 +271,17 @@ impl Builder<'_> {
         self.ui.set_font(id, SIZE, Align::Start, true);
         self.named(id, name)
     }
+    /// See [`Ui::text_area`]. An unusable value starts empty.
+    pub fn text_area(&mut self, name: &str, value: &str) -> Added<'_> {
+        let input = self.ui.text_area(value).or_else(|| self.ui.text_area(""));
+        self.named(input.expect("an empty value is valid"), name)
+    }
+    /// See [`Ui::rich_text`]. An unusable text is left out.
+    pub fn rich_text(&mut self, text: &str, spans: Vec<Span>) -> Added<'_> {
+        let made = self.ui.rich_text(text, spans);
+        let id = made.or_else(|| self.ui.rich_text("", Vec::new()));
+        self.place(id.expect("an empty text is valid"), false)
+    }
     /// Empty text field that shows dots.
     ///
     /// ```

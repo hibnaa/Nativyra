@@ -168,7 +168,7 @@ fn incremental_painting_and_semantics_equal_full_ones() {
             );
             let ui = &mut h.ui;
             let id = (!ids.is_empty()).then(|| ids[r.below(ids.len())]);
-            let op = match (r.below(41), id) {
+            let op = match (r.below(43), id) {
                 (0, _) | (_, None) => {
                     let id = match r.below(5) {
                         0 => ui.label("Label", 14., Align::Start),
@@ -521,6 +521,43 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                     let some = r.below(5);
                     ui.set_pieces(i, pieces.into_iter().take(some).collect());
                     "pieces"
+                }
+                (41, _) => {
+                    let text = r.pick(&["One\ntwo\n\nthree", "A text that wraps and wraps"]);
+                    let spans = vec![Span {
+                        bold: true,
+                        paint: Some(Paint::ACCENT),
+                        ..Span::new(2..9)
+                    }];
+                    let id = if r.flip() {
+                        ui.text_area(text).unwrap()
+                    } else {
+                        ui.rich_text(text, spans.clone()).unwrap()
+                    };
+                    ui.set_bounds(id, rect);
+                    ui.input(Input::Focus(id));
+                    if r.flip() {
+                        ui.set_spans(id, spans);
+                    }
+                    ids.push(id);
+                    "text_area"
+                }
+                (42, _) => {
+                    for _ in 0..r.below(4) {
+                        let edit = match r.below(9) {
+                            0 => Edit::Up,
+                            1 => Edit::Down,
+                            2 => Edit::PageUp,
+                            3 => Edit::PageDown,
+                            4 => Edit::Home,
+                            5 => Edit::End,
+                            6 => Edit::TextStart,
+                            7 => Edit::TextEnd,
+                            _ => Edit::Insert("more\nlines "),
+                        };
+                        ui.edit(edit, r.flip());
+                    }
+                    "edit lines"
                 }
                 (_, Some(i)) => {
                     match r.below(5) {

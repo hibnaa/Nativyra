@@ -1,4 +1,5 @@
 //! Retained controls for the desktop driver or an embedding host.
+mod area;
 mod arrange;
 mod build;
 mod damage;
@@ -21,6 +22,7 @@ mod style;
 mod table;
 mod tree;
 mod widget;
+pub use area::Span;
 pub use arrange::Direction;
 pub use build::{Added, Builder};
 pub use event::{Check, Event};
@@ -202,6 +204,8 @@ pub struct Ui {
     overlays: overlay::Overlays,
     events: event::Events,
     splitters: Vec<Id>,
+    /// Text fields.
+    fields: Vec<Id>,
     strings: Strings,
     pub theme: Theme,
 }
@@ -222,6 +226,7 @@ impl Default for Ui {
             overlays: overlay::Overlays::default(),
             events: event::Events::default(),
             splitters: Vec::new(),
+            fields: Vec::new(),
             strings: Strings::default(),
             pointer: None,
             copied: None,
@@ -516,10 +521,7 @@ impl Ui {
         let Some(c) = self.control_mut(id) else {
             return false;
         };
-        if c.editor
-            .as_ref()
-            .is_some_and(|e| !edit::valid(text, e.limit))
-        {
+        if c.editor.as_ref().is_some_and(|e| !e.accepts(text)) {
             return false;
         }
         if let Some(signal) = c.signal {
@@ -685,7 +687,9 @@ impl Ui {
                     self.focus = self.hover.and_then(|id| {
                         let takes = |&id: &Id| {
                             let node = self.slot(id).map(|s| self.controls.node(s));
-                            node.is_some_and(|n| n.target && n.tab_stop)
+                            node.is_some_and(|n| {
+                                n.target && (n.tab_stop || self.control(id).editor.is_some())
+                            })
                         };
                         self.path(id).find(takes)
                     });
@@ -756,6 +760,7 @@ impl Ui {
             && let Some(id) = before.2
         {
             self.release_bar(id);
+            self.release_text(id);
         }
         if chosen && let Some(id) = self.focus {
             scrolled |= self.reveal(id);

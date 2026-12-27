@@ -189,6 +189,7 @@ impl Ui {
     }
     /// Measure everything again, for example after another font was chosen.
     pub fn remeasure(&mut self) {
+        self.reshape_text();
         let mut at = self.controls.node(ROOT).after;
         while at != ROOT {
             let node = self.controls.node(at);
@@ -235,6 +236,7 @@ impl Ui {
             moved |= self.arrange_once(text, v);
         }
         self.enter_dialog();
+        self.settle_text(text, v);
         if !moved {
             return false;
         }
@@ -374,6 +376,9 @@ impl Ui {
             .and_then(|w| self.natural_size(w, c, limit, line, &mut width))
         {
             return size;
+        }
+        if let Some(area) = c.editor.as_ref().and_then(|e| e.area.as_ref()) {
+            return self.measure_area(slot, area, limit, text, scale);
         }
         if c.editor.is_some() {
             return (limit.map_or(FIELD, |l| l.clamp(NARROW, FIELD)), line + 12.);
@@ -530,6 +535,9 @@ impl Ui {
         areas.into_iter().any(|id| {
             if let Some(offset) = self.tree_offset(id) {
                 return self.scroll_tree(id, offset + pixels);
+            }
+            if let Some(offset) = self.area_offset(id) {
+                return self.scroll_area_to(id, offset + pixels);
             }
             let offset = self.scroll_offset(id).unwrap_or(0.);
             self.scroll_to(id, offset + pixels)
