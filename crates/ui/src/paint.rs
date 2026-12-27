@@ -349,6 +349,19 @@ mod tests {
     }
 
     #[test]
+    fn labels_with_a_kind_have_a_name() {
+        let mut u = Ui::default();
+        for kind in [Kind::Heading, Kind::Image, Kind::Progress(0.1)] {
+            let id = u.label("Title", 12., Align::Start);
+            u.set_bounds(id, Rect::new(0., 0., 20., 20.));
+            u.set_kind(id, kind);
+            let tree = u.semantics(Viewport::new(20, 20, 1.).unwrap(), "");
+            let node = &tree.nodes[tree.nodes.len() - 2].1;
+            assert_eq!(node.label(), Some("Title"));
+        }
+    }
+
+    #[test]
     fn assistive_technology_sets_text() {
         use accesskit::{Action, ActionData};
         let mut u = Ui::default();

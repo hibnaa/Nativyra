@@ -608,6 +608,9 @@ impl Ui {
                     node.add_action(Action::Click);
                     node.add_action(Action::Focus);
                 }
+            } else if c.kind.is_some() && c.editor.is_none() && !c.group {
+                // Only plain labels are read through their value.
+                node.set_label(c.name.as_deref().unwrap_or(&c.text));
             } else {
                 node.set_value(c.text.as_str());
                 if c.editor.is_some() && self.interactive(key) {
