@@ -546,8 +546,8 @@ impl<'a> View<'a> {
         changed
     }
     fn editing_key(&mut self, shared: &mut Shared, event: &KeyEvent) -> bool {
-        // An open menu of the field gets the keys.
-        if self.ui.editing().is_none_or(|id| self.ui.is_expanded(id)) {
+        // Nor while a menu is open, which gets the keys.
+        if self.ui.editing().is_none() {
             return false;
         }
         let mac = cfg!(target_os = "macos");

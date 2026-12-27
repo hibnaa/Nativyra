@@ -76,6 +76,12 @@ def check(executable, args):
         for name in ("down", "right", "down", "enter"):
             key(name)
         status("Theme Dark")
+        # Assistive technology opens the submenu itself.
+        press("Menu")
+        control("Theme", "MenuItem").expand()
+        window.child_window(title="Light").wait("exists", timeout=10)
+        key("escape")
+        key("escape")
 
         tree = control("Groups", "Tree")
         tree.set_focus()

@@ -53,7 +53,6 @@ impl Forms {
             });
             let content = Layout {
                 grow: 1.,
-                align: Place::Stretch,
                 ..Layout::row(8.)
             };
             let (groups, fields) = b.group(content, |b| {
@@ -141,8 +140,7 @@ impl Forms {
             })
         }));
         let question = self.question.as_ref().unwrap();
-        // Otherwise the first button gets the focus and with it Enter.
-        ui.focus(question.save);
+        ui.set_default(dialog, question.save);
     }
     fn activated(&mut self, ui: &mut Ui, id: Id) -> Option<String> {
         if id == self.menu {
@@ -207,6 +205,7 @@ impl Application for Forms {
         let Event::Preferences(p) = event else {
             return false;
         };
+        ui.set_text_scale(p.text_scale);
         if self.theme.is_none() {
             ui.theme = match (p.high_contrast, p.dark) {
                 (true, _) => Theme::CONTRAST,

@@ -1157,9 +1157,10 @@ impl Application for Notes {
         ui.set_bounds(self.area, Rect::new(0., 0., bounds.w, 60.));
         ui.set_bounds(self.rich, Rect::new(0., 70., bounds.w, 30.));
     }
-    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+    fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool {
         self.log.add(format!("application gets {key:?}"));
-        false
+        *key == Key::Named(NamedKey::Enter)
+            && ui.open_menu(self.area, None, 150., vec![MenuItem::new("7 items")])
     }
     fn hover(&mut self, _: &mut Ui, x: f32, y: f32) -> bool {
         if y < 110. {
@@ -1217,7 +1218,7 @@ fn notes() {
             simulate::send(window, at);
         };
         let key = |key| simulate::send(window, System::Key(key));
-        let (enter, up, home, page_up) = (13, 0x26, 0x24, 0x21);
+        let (enter, escape, up, home, page_up) = (13, 27, 0x26, 0x24, 0x21);
         key(b'1');
         key(enter);
         key(b'2');
@@ -1229,12 +1230,27 @@ fn notes() {
         seen.wait("control true");
         key(enter);
         seen.wait("application gets Named(Enter)");
+        // The menu searches, and nothing reaches the area behind it.
+        let menu = |open: bool| {
+            wait("a menu", || {
+                let names = simulate::names(window);
+                (names.iter().any(|n| n == "7 items") == open).then_some(())
+            })
+        };
+        menu(true);
+        to(150.);
+        key(b'7');
+        key(escape);
+        menu(false);
+        to(50.);
         // To the start of the text, not of the line.
         key(b'Z');
         key(b'Y');
         key(home);
         to(150.);
-        seen.wait("control false");
+        wait("control", || {
+            (seen.count("control false") > 1).then_some(())
+        });
         key(b'4');
         seen.wait("413\n2");
         for _ in 0..6 {
