@@ -60,7 +60,7 @@ impl Ui {
     }
     pub(super) fn mark(&mut self, id: Id) {
         if let Some(slot) = self.slot(id) {
-            self.damage(self.controls.node(slot).rect);
+            self.damage(self.extent(slot, self.controls.node(slot).rect));
         }
     }
     /// Consume physical damage once for a persistent framebuffer. A new

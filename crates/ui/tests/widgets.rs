@@ -884,3 +884,115 @@ fn every_widget_draws_something_in_both_directions() {
         }
     }
 }
+
+fn pixels(a: &mut App) -> Vec<u32> {
+    let (w, h) = a.v.size();
+    let mut pixels = vec![0; (w * h) as usize];
+    let scene = a.ui.scene(a.v, &mut a.text);
+    scene.paint(&mut pixels, scene.bounds()).unwrap();
+    pixels
+}
+fn icon() -> Image {
+    Image::mask(8, 8, vec![255; 64], [0, 0, 0, 255]).unwrap()
+}
+
+#[test]
+fn shadow_reaches_out_and_belongs_to_the_damage() {
+    let mut a = App::new();
+    let area = a.ui.group(Rect::new(0., 0., 300., 120.));
+    let card =
+        a.ui.panel(Rect::new(100., 50., 50., 40.), Paint::ACCENT, 6.);
+    a.ui.set_parent(card, Some(area));
+    let plain = pixels(&mut a);
+    a.ui.take_damage(a.v);
+    let shadow = Shadow {
+        blur: 10.,
+        offset: (5., 30.),
+        paint: Paint(Ink::Rgb(0xff0000), 255),
+    };
+    let look = Look {
+        shadow: Some(shadow),
+        ..Default::default()
+    };
+    assert!(a.ui.set_look(card, look) && !a.ui.set_look(card, look));
+    // From the top of the card to the end of the shadow.
+    let whole = Rect::new(95., 50., 70., 80.);
+    assert_eq!(a.ui.take_damage(a.v), Some(whole));
+    let with = pixels(&mut a);
+    let changed: Vec<usize> = (0..with.len()).filter(|&i| with[i] != plain[i]).collect();
+    assert!(changed.iter().any(|i| i / 400 > 100));
+    assert!(
+        changed.iter().all(|i| i / 400 < 120),
+        "cut off at the parent"
+    );
+    // Still there when the card itself is scrolled out of its parent.
+    a.ui.set_bounds(card, Rect::new(100., -41., 50., 40.));
+    assert_ne!(pixels(&mut a)[8 * 400 + 125], plain[8 * 400 + 125]);
+    a.ui.set_bounds(card, Rect::new(100., 50., 50., 40.));
+    a.ui.take_damage(a.v);
+    a.ui.remove(card);
+    assert_eq!(a.ui.take_damage(a.v), Some(whole));
+    let broken = Look {
+        radius: Some(f32::NAN),
+        ..look
+    };
+    assert!(!a.ui.set_look(area, broken));
+}
+
+#[test]
+fn images_and_icon_buttons_have_names() {
+    let mut a = App::new();
+    let (photo, line, close, save) = a.build(|b| {
+        (
+            b.image(icon(), "Photo").id(),
+            b.image(icon(), "").id(),
+            b.icon_button(icon(), "Close").id(),
+            b.button("Save").icon(icon()).id(),
+        )
+    });
+    assert_eq!(a.ui.bounds(photo).map(|r| (r.w, r.h)), Some((8., 8.)));
+    a.see(photo, |n| {
+        let found = (n.role(), n.label());
+        assert_eq!(found, (Role::Image, Some("Photo".into())));
+    });
+    a.see(line, |n| {
+        assert_eq!((n.role(), n.label()), (Role::GenericContainer, None))
+    });
+    a.see(close, |n| {
+        let found = (n.role(), n.label(), n.description());
+        assert_eq!(found, (Role::Button, Some("Close".into()), None));
+    });
+    assert_eq!(a.click(close).activated, Some(close));
+    a.ui.input(Input::Leave);
+    let r = a.ui.bounds(close).unwrap();
+    assert_eq!((r.w, r.h), (30., 30.));
+    let foreground = 0xff00_0000 | a.ui.theme.foreground;
+    let icons = |pixels: &[u32], r: Rect| {
+        let color = |p: &u32| (*p | 0xff00_0000) == foreground;
+        let rows = pixels.chunks(400).skip(r.y as usize).take(r.h as usize);
+        let hits = rows.flat_map(|row| row[r.x as usize..(r.x + r.w) as usize].iter());
+        hits.filter(|p| color(p)).count()
+    };
+    // Masks take the color of the text.
+    let shot = pixels(&mut a);
+    assert!(icons(&shot, r) >= 18 * 18 - 80);
+    // The icon stands before the text and the button has room for both.
+    let r = a.ui.bounds(save).unwrap();
+    let half = |r: Rect, x| Rect::new(x, r.y, r.w * 0.4, r.h);
+    assert!(icons(&shot, half(r, r.x)) > icons(&shot, half(r, r.x + r.w * 0.6)));
+    a.ui.set_direction(Direction::RightToLeft);
+    a.layout();
+    let shot = pixels(&mut a);
+    let r = a.ui.bounds(save).unwrap();
+    assert!(icons(&shot, half(r, r.x)) < icons(&shot, half(r, r.x + r.w * 0.6)));
+    // Both ways to fill bounds of another shape.
+    let r = Rect::new(200., 200., 100., 50.);
+    a.ui.set_layout(photo, None);
+    a.ui.set_parent(photo, None);
+    a.ui.set_bounds(photo, r);
+    a.ui.set_image_style(photo, Fit::Contain, Some(Paint::TEXT));
+    let contain = icons(&pixels(&mut a), r);
+    assert!((2000..=2500).contains(&contain), "{contain}");
+    assert!(a.ui.set_image_style(photo, Fit::Cover, Some(Paint::TEXT)));
+    assert!(icons(&pixels(&mut a), r) >= 4900);
+}

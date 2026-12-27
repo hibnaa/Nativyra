@@ -388,7 +388,10 @@ impl Ui {
             node.set_label(self.strings.scroll_bar.as_str());
         }
         self.describe_widget(entry.id, interactive, &mut node);
-        if let Some(tip) = &c.tooltip {
+        // Icon buttons would be announced twice.
+        if let Some(tip) = &c.tooltip
+            && c.name.as_ref() != Some(tip)
+        {
             node.set_description(tip.as_str());
         }
         if let Some(size) = c.set_size {

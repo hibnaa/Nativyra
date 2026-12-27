@@ -46,6 +46,11 @@ pub(super) enum Widget {
         selected: Option<usize>,
     },
     Link,
+    Picture {
+        image: Picture,
+        fit: Fit,
+        tint: Option<Paint>,
+    },
     /// Unknown with None.
     Progress(Option<f64>),
     Splitter {
@@ -535,7 +540,7 @@ impl Ui {
     pub fn value(&self, id: Id) -> Option<f64> {
         match self.state(id)? {
             Widget::Slider(span) | Widget::Number { span, .. } => Some(span.value),
-            Widget::Splitter { target, axis, .. } => self.extent(*target, *axis),
+            Widget::Splitter { target, axis, .. } => self.length(*target, *axis),
             Widget::Progress(part) => *part,
             _ => None,
         }
@@ -587,7 +592,7 @@ impl Ui {
         self.changed(id);
         true
     }
-    fn extent(&self, target: Id, axis: Axis) -> Option<f64> {
+    fn length(&self, target: Id, axis: Axis) -> Option<f64> {
         let layout = self.layout_of(target);
         let r = self.bounds(target)?;
         let (length, size) = if axis == Axis::Horizontal {
@@ -898,7 +903,7 @@ impl Ui {
             Some(&Widget::Splitter { target, axis, .. }) => {
                 let at = if axis == Axis::Horizontal { x } else { y };
                 let sign = self.split_sign(id, target, axis);
-                let size = self.extent(target, axis).unwrap_or(0.);
+                let size = self.length(target, axis).unwrap_or(0.);
                 let Some(Widget::Splitter { grab, .. }) = self.state_mut(id) else {
                     return false;
                 };
@@ -1054,6 +1059,14 @@ impl Ui {
                 }
             }
             Widget::Link => node.set_role(Role::Link),
+            Widget::Picture { .. } => {
+                if c.name.as_deref().is_none_or(str::is_empty) {
+                    node.set_role(Role::GenericContainer);
+                    node.clear_label();
+                } else {
+                    node.set_role(Role::Image);
+                }
+            }
             Widget::Progress(part) => {
                 node.set_role(Role::ProgressIndicator);
                 node.clear_value();

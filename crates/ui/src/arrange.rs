@@ -342,7 +342,7 @@ impl Ui {
         let area = self.controls.path(slot).skip(1).take(64);
         let area = area.map(|p| self.controls.node(p)).find(|p| p.scroll);
         let area = area.map(|p| p.rect);
-        for r in [old, rect] {
+        for r in [old, rect].map(|r| self.extent(slot, r)) {
             match area {
                 None => self.damage(r),
                 Some(area) => {
@@ -379,7 +379,12 @@ impl Ui {
             return (limit.map_or(FIELD, |l| l.clamp(NARROW, FIELD)), line + 12.);
         }
         if c.button.is_some() {
-            return (width(&c.text) + 24., line + 12.);
+            let icon = c.icon.as_ref().map_or(0., |i| i.1);
+            if icon > 0. && c.text.is_empty() {
+                return (icon + 12., icon + 12.);
+            }
+            let w = width(&c.text) + Self::icon_room(c) + 24.;
+            return (w, line.max(icon) + 12.);
         }
         if c.text.is_empty() {
             return (0., 0.);
