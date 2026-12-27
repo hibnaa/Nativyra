@@ -1,39 +1,110 @@
 //! Cache shaped and rasterized single-line labels independently of position.
 use super::*;
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Wrap};
-use std::collections::HashMap;
+use crate::cache::{Cache, ENTRY};
+use block::Block;
+use cosmic_text::{Attrs, AttrsList, FontSystem, SwashCache, SwashContent, SwashImage};
+use std::{
+    borrow::Borrow,
+    hash::{Hash, Hasher},
+    sync::Weak,
+};
 
-#[derive(Hash, Eq, PartialEq)]
-struct Key {
-    label: String,
-    size: u32,
-    color: Rgba,
+mod block;
+mod paragraph;
+use paragraph::PARAGRAPHS;
+pub use paragraph::{ParagraphLayout, ParagraphLine};
+
+/// Text, size bits, how a width limit was applied and, only for text with
+/// color glyphs, the color of its other glyphs.
+type Params = (u32, Fit, Option<[u8; 3]>);
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+enum Fit {
+    Natural,
+    Shrunk(u32),
+    Elided(u32),
+    /// Bits of the width of a paragraph.
+    Wrapped(u32),
+}
+#[derive(Eq, PartialEq)]
+struct Key(Box<str>, Params);
+// Look up by borrowed text, so that a hit allocates nothing.
+trait Parts {
+    fn parts(&self) -> (&str, Params);
+}
+impl Parts for Key {
+    fn parts(&self) -> (&str, Params) {
+        (&self.0, self.1)
+    }
+}
+impl Parts for (&str, Params) {
+    fn parts(&self) -> (&str, Params) {
+        *self
+    }
+}
+impl Hash for dyn Parts + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state)
+    }
+}
+impl PartialEq for dyn Parts + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+impl Eq for dyn Parts + '_ {}
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state)
+    }
+}
+impl<'a> Borrow<dyn Parts + 'a> for Key {
+    fn borrow(&self) -> &(dyn Parts + 'a) {
+        self
+    }
 }
 /// Line, size bits and byte ranges.
 type SpanKey = (String, u32, Vec<(u32, u32)>);
+/// Line of a paragraph by block, row and, for color glyphs, color.
+type RowKey = (u64, u32, Option<[u8; 3]>);
+const MIB: usize = 1024 * 1024;
+
+/// Fonts plus bounded caches of shaped and rasterized text.
+///
+/// Entries used in the current or previous frame are never dropped, however
+/// many there are. Call [`Text::begin_frame`] once before building each scene.
+/// Without it frames are estimated from the amount of text that was drawn,
+/// which keeps memory bounded but retains more idle entries.
 pub struct Text {
     fonts: FontSystem,
     glyphs: SwashCache,
-    cache: HashMap<Key, Arc<Image>>,
-    bytes: usize,
-    oversized: HashMap<Key, u32>,
+    glyph_bytes: usize,
+    /// `None` marks text whose pixels depend on the color.
+    images: Cache<Key, Option<Arc<Pixels>>>,
+    /// Shaped lines whose geometry is needed again, such as text fields.
+    blocks: Cache<Key, Arc<Block>>,
+    paragraphs: Cache<Key, Arc<ParagraphLayout>>,
+    /// The latest paragraphs, most recent first.
+    recent: Vec<Weak<ParagraphLayout>>,
+    rows: Cache<RowKey, Option<Arc<Pixels>>>,
     family: Option<String>,
-    elided: HashMap<(String, u32, u32), String>,
-    spans: HashMap<SpanKey, Arc<[(f32, f32)]>>,
+    /// Counts changes of the family.
+    generation: u64,
+    spans: Cache<SpanKey, Arc<[(f32, f32)]>>,
 }
-/// Entries kept in each cache of derived text.
-const DERIVED: usize = 1024;
 impl Default for Text {
     fn default() -> Self {
         Self {
             fonts: FontSystem::new(),
             glyphs: SwashCache::new(),
-            cache: HashMap::new(),
-            bytes: 0,
-            oversized: HashMap::new(),
+            glyph_bytes: 0,
+            images: Cache::new(8 * MIB, 24 * MIB),
+            blocks: Cache::new(2 * MIB, 8 * MIB),
+            paragraphs: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
+            recent: Vec::new(),
+            rows: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
             family: None,
-            elided: HashMap::new(),
-            spans: HashMap::new(),
+            generation: 0,
+            spans: Cache::new(MIB, 4 * MIB),
         }
     }
 }
@@ -44,20 +115,50 @@ pub struct LineGeometry {
 }
 
 impl Text {
-    fn shape(&mut self, line: &str, size: f32) -> Option<Buffer> {
+    /// Mark a frame boundary. Idle entries above the cache budgets are
+    /// reclaimed here, entries of the last two frames always stay.
+    pub fn begin_frame(&mut self) {
+        // Announced frames are the real bound, so the estimate only has to
+        // catch endless work inside a single frame.
+        self.images.set_span(64 * MIB);
+        self.blocks.set_span(64 * MIB);
+        self.spans.set_span(16 * MIB);
+        self.images.advance();
+        self.blocks.advance();
+        self.paragraphs.advance();
+        self.rows.advance();
+        self.spans.advance();
+    }
+    /// Shape a single line, up to the first other kind of line break.
+    fn shape(&mut self, line: &str, size: f32) -> Option<Arc<Block>> {
         if line.len() > 4096 || line.contains(['\r', '\n']) || !(1.0..=512.).contains(&size) {
             return None;
         }
-        let height = (size * 1.4).ceil();
-        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
-        buf.set_wrap(Wrap::None);
-        let attrs = match &self.family {
+        let key = (line, (size.to_bits(), Fit::Natural, None));
+        if let Some(found) = self.blocks.get(&key as &dyn Parts) {
+            return Some(found.clone());
+        }
+        let line = line.split(block::separator).next()?;
+        let attrs = self.attrs();
+        let block = Block::new(&mut self.fonts, line, attrs, size, None);
+        Some(Arc::new(block))
+    }
+    /// Shape a line whose geometry is likely to be needed in the next frame.
+    fn shape_cached(&mut self, line: &str, size: f32) -> Option<Arc<Block>> {
+        let block = self.shape(line, size)?;
+        let key = (line, (size.to_bits(), Fit::Natural, None));
+        if self.blocks.get(&key as &dyn Parts).is_none() {
+            let bytes = line.len() + block.bytes();
+            self.blocks
+                .insert(Key(line.into(), key.1), block.clone(), bytes);
+        }
+        Some(block)
+    }
+    fn attrs(&self) -> AttrsList {
+        AttrsList::new(&match &self.family {
             Some(name) => Attrs::new().family(cosmic_text::Family::Name(name)),
             None => Attrs::new(),
-        };
-        buf.set_text(line, &attrs, Shaping::Advanced, None);
-        buf.shape_until_scroll(&mut self.fonts, false);
-        Some(buf)
+        })
     }
     /// Prefer an installed family. Missing glyphs use the usual fallbacks and
     /// an unknown name has no effect.
@@ -68,10 +169,11 @@ impl Text {
             .faces()
             .any(|f| f.families.iter().any(|(n, _)| n == name))
             .then(|| name.to_owned());
-        self.cache.clear();
-        self.bytes = 0;
-        self.oversized.clear();
-        self.elided.clear();
+        self.images.clear();
+        self.blocks.clear();
+        self.paragraphs.clear();
+        self.rows.clear();
+        self.generation += 1;
         self.spans.clear();
     }
     /// Horizontal extents of byte ranges, cached for repeated frames.
@@ -87,11 +189,9 @@ impl Text {
                 out.extend(g.highlights);
             }
         }
-        if self.spans.len() >= DERIVED {
-            self.spans.clear();
-        }
         let out: Arc<[_]> = out.into();
-        self.spans.insert(key, out.clone());
+        let bytes = line.len() + size_of_val(ranges) + size_of_val(&*out);
+        self.spans.insert(key, out.clone(), bytes);
         out
     }
     /// Keep the size and replace the end with an ellipsis when too wide.
@@ -106,26 +206,29 @@ impl Text {
             return None;
         }
         let limit = width as u32;
-        if let Ok(image) = self.raster(label, size, color, limit)? {
+        // Neither lookup shapes text, so narrow columns cost no more than
+        // wide ones once a frame has been drawn.
+        if let Some(image) = self.cached(label, size, Fit::Natural, color)
+            && image.size().0 <= limit
+        {
             return Some(image);
         }
-        let key = (label.to_owned(), size.to_bits(), limit);
-        if let Some(short) = self.elided.get(&key) {
-            let short = short.clone();
-            return self.label(&short, size, color);
+        if let Some(image) = self.cached(label, size, Fit::Elided(limit), color) {
+            return Some(image);
+        }
+        // The width changes with every step while a column is resized.
+        let block = self.shape_cached(label, size)?;
+        if label.is_empty() || block.rows[0].width.ceil() as u32 <= limit {
+            return self.label(label, size, color);
         }
         let dots = self.measure("…", size)?.0;
-        let buf = self.shape(label, size)?;
-        let run = buf.layout_runs().next()?;
         // Cut before the first cluster that ends beyond the free space. In
         // right-to-left text this keeps the logical start as well.
         let mut used = 0.;
-        let mut glyphs: Vec<_> = run.glyphs.iter().map(|g| (g.start, g.end, g.w)).collect();
-        glyphs.sort_by_key(|g| g.0);
         let mut end = 0;
-        for (start, stop, w) in glyphs {
+        for (start, stop, w) in block.clusters(0) {
             used += w;
-            if used + dots > width - 1. {
+            if used + dots > limit as f32 - 1. {
                 end = start;
                 break;
             }
@@ -133,21 +236,19 @@ impl Text {
         }
         let mut short = label[..end].trim_end().to_owned();
         short.push('…');
-        if self.elided.len() >= DERIVED {
-            self.elided.clear();
-        }
-        self.elided.insert(key, short.clone());
-        self.label(&short, size, color)
+        let image = self.raster(&short, size, color)?;
+        self.store(label, size, Fit::Elided(limit), &image);
+        Some(image)
     }
     /// Physical line advance and line box height, without rasterizing.
     pub fn measure(&mut self, line: &str, size: f32) -> Option<(f32, f32)> {
-        let buf = self.shape(line, size)?;
-        let run = buf.layout_runs().next()?;
-        Some((run.line_w, run.line_height))
+        let block = self.shape_cached(line, size)?;
+        Some((block.rows[0].width, block::line_height(size)))
     }
     /// Pixel data currently owned by the bitmap cache.
     pub fn cached_bytes(&self) -> usize {
-        self.bytes
+        let images = self.images.values().chain(self.rows.values());
+        images.flatten().map(|p| p.bytes()).sum()
     }
     /// UTF-8 byte indices, physical coordinates. Uses the label shaping settings.
     pub fn line_geometry(
@@ -158,23 +259,14 @@ impl Text {
         selection: std::ops::Range<usize>,
         x: Option<f32>,
     ) -> Option<LineGeometry> {
-        use cosmic_text::Cursor;
         if !line.is_char_boundary(caret) || line.get(selection.clone()).is_none() {
             return None;
         }
-        let height = (size * 1.4).ceil();
-        let buf = self.shape(line, size)?;
-        let run = buf.layout_runs().next()?;
-        let cursor = |i| Cursor::new(0, i);
+        let block = self.shape_cached(line, size)?;
         Some(LineGeometry {
-            caret: run.cursor_position(&cursor(caret)).unwrap_or(0.),
-            highlights: run
-                .highlight(cursor(selection.start), cursor(selection.end))
-                .collect(),
-            hit: x
-                .filter(|x| x.is_finite())
-                .and_then(|x| buf.hit(x, height * 0.5))
-                .map(|c| c.index),
+            caret: block.caret(0, caret),
+            highlights: block.highlights(0, selection),
+            hit: x.filter(|x| x.is_finite()).map(|x| block.hit(0, x)),
         })
     }
 
@@ -189,110 +281,185 @@ impl Text {
         if !width.is_finite() || width < 1. {
             return None;
         }
-        for _ in 0..4 {
-            let limit = if size <= 1. { u32::MAX } else { width as u32 };
-            match self.raster(label, size, color, limit)? {
-                Ok(image) => return Some(image),
-                Err(advance) => size = (size * width.floor() / advance as f32 * 0.98).max(1.),
-            }
+        let (wanted, limit) = (size, width as u32);
+        if let Some(image) = self.cached(label, wanted, Fit::Natural, color)
+            && image.size().0 <= limit
+        {
+            return Some(image);
         }
-        self.label(label, size, color)
+        if let Some(image) = self.cached(label, wanted, Fit::Shrunk(limit), color) {
+            return Some(image);
+        }
+        for _ in 0..4 {
+            if label.is_empty() {
+                return None;
+            }
+            let advance = self.measure(label, size)?.0.ceil();
+            if size <= 1. || advance as u32 <= limit {
+                break;
+            }
+            size = (size * width.floor() / advance * 0.98).max(1.);
+        }
+        if size == wanted {
+            return self.label(label, size, color);
+        }
+        let image = self.raster(label, size, color)?;
+        self.store(label, wanted, Fit::Shrunk(limit), &image);
+        Some(image)
     }
     pub fn label(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
-        self.raster(label, size, color, u32::MAX)?.ok()
+        if let Some(image) = self.cached(label, size, Fit::Natural, color) {
+            return Some(image);
+        }
+        let image = self.raster(label, size, color)?;
+        self.store(label, size, Fit::Natural, &image);
+        Some(image)
+    }
+    fn cached(&mut self, text: &str, size: f32, fit: Fit, color: Rgba) -> Option<Arc<Image>> {
+        let mut key = (text, (size.to_bits(), fit, None));
+        let mut found = self.images.get(&key as &dyn Parts)?.clone();
+        if found.is_none() {
+            let [r, g, b, _] = color;
+            key.1.2 = Some([r, g, b]);
+            found = self.images.get(&key as &dyn Parts)?.clone();
+        }
+        Some(Arc::new(Image {
+            pixels: found?,
+            tint: color,
+        }))
+    }
+    fn store(&mut self, text: &str, size: f32, fit: Fit, image: &Image) {
+        let mut key = Key(text.into(), (size.to_bits(), fit, None));
+        if let Data::Color(_) = image.pixels.data {
+            self.images.insert(key, None, text.len());
+            let [r, g, b, _] = image.tint;
+            key = Key(text.into(), (size.to_bits(), fit, Some([r, g, b])));
+        }
+        let bytes = text.len() + image.pixels.bytes();
+        self.images.insert(key, Some(image.pixels.clone()), bytes);
     }
 
-    // Return the measured width of rejected candidates. Avoid allocating
-    // large temporary images while fitting text into narrow controls.
-    fn raster(
-        &mut self,
-        label: &str,
-        size: f32,
-        color: Rgba,
-        limit: u32,
-    ) -> Option<Result<Arc<Image>, u32>> {
-        if label.is_empty() || label.len() > 4096 {
+    fn raster(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
+        if label.is_empty() {
             return None;
         }
-        let key = Key {
-            label: label.into(),
-            size: size.to_bits(),
-            color,
-        };
-        if let Some(image) = self.cache.get(&key) {
-            return Some(if image.width > limit {
-                Err(image.width)
-            } else {
-                Ok(image.clone())
-            });
-        }
-        if let Some(&width) = self.oversized.get(&key)
-            && width > limit
-        {
-            return Some(Err(width));
-        }
-        let height = (size * 1.4).ceil() as u32;
-        let mut buf = self.shape(label, size)?;
-        let width = buf.layout_runs().next()?.line_w.ceil() as u32;
-        if width > limit {
-            if self.oversized.len() >= 128 {
-                self.oversized.clear();
-            }
-            self.oversized.insert(key, width);
-            return Some(Err(width));
-        }
+        let block = self.shape(label, size)?;
+        let width = block.rows[0].width;
+        let pixels = self.rasterize(&block, 0, size, (0., width), color)?;
+        Some(Arc::new(Image {
+            pixels,
+            tint: color,
+        }))
+    }
+    /// Draw the glyphs of a row that start within an extent of left edge and
+    /// width.
+    fn rasterize(
+        &mut self,
+        block: &Block,
+        row: usize,
+        size: f32,
+        (left, width): (f32, f32),
+        color: Rgba,
+    ) -> Option<Arc<Pixels>> {
+        let width = width.ceil() as u32;
+        let height = block::line_height(size) as u32;
         if width == 0 || width > 16384 {
             return None;
         }
-        let mut pixels = vec![[0; 4]; (width * height) as usize];
-        let [r, g, b, a] = color;
-        buf.draw(
-            &mut self.fonts,
-            &mut self.glyphs,
-            Color::rgb(r, g, b),
-            |x, y, w, h, c| {
-                for py in y.max(0)..(y + h as i32).min(height as i32) {
-                    for px in x.max(0)..(x + w as i32).min(width as i32) {
-                        let dst = &mut pixels[(py as u32 * width + px as u32) as usize];
-                        // Glyph masks carry coverage only, so the opacity of
-                        // the requested color is applied here.
-                        let [red, green, blue, alpha] = c.as_rgba();
-                        let alpha = (alpha as u32 * a as u32 / 255) as u8;
-                        let old = dst[3] as u32 * (255 - alpha as u32) / 255;
-                        let total = alpha as u32 + old;
-                        if total > 0 {
-                            let mix = |v: u8, prev: u8| {
-                                ((v as u32 * alpha as u32 + prev as u32 * old) / total) as u8
-                            };
-                            *dst = [
-                                mix(red, dst[0]),
-                                mix(green, dst[1]),
-                                mix(blue, dst[2]),
-                                total as u8,
-                            ];
-                        }
+        let known = self.glyphs.image_cache.len();
+        let mut canvas = Canvas {
+            width: width as i32,
+            height: height as i32,
+            color,
+            data: Data::Mask(vec![0; (width * height) as usize]),
+        };
+        for glyph in block.glyphs(row) {
+            let at = glyph.physical((-left, block.rows[row].baseline), 1.);
+            if let Some(glyph) = self.glyphs.get_image(&mut self.fonts, at.cache_key) {
+                canvas.draw(at.x, at.y, glyph);
+            }
+        }
+        // Glyph bitmaps only speed up new labels, so losing them all at once
+        // costs no more than drawing their glyphs again. New ones cannot
+        // exceed the em box by much, which is precise enough for a budget.
+        let new = self.glyphs.image_cache.len() - known;
+        self.glyph_bytes += new * (ENTRY + (size * size) as usize);
+        if self.glyph_bytes > 8 * MIB {
+            self.glyphs = SwashCache::new();
+            self.glyph_bytes = 0;
+        }
+        Pixels::new(width, height, canvas.data).map(Arc::new)
+    }
+}
+
+/// Collects glyphs as coverage and changes to colors at the first glyph that
+/// brings its own.
+struct Canvas {
+    width: i32,
+    height: i32,
+    color: Rgba,
+    data: Data,
+}
+impl Canvas {
+    fn draw(&mut self, x: i32, y: i32, glyph: &SwashImage) {
+        let colored = glyph.content == SwashContent::Color;
+        let [r, g, b, _] = self.color;
+        if let (true, Data::Mask(mask)) = (colored, &self.data) {
+            self.data = Data::Color(mask.iter().map(|&a| [r, g, b, a]).collect());
+        }
+        let (x, y) = (x + glyph.placement.left, y - glyph.placement.top);
+        let (w, h) = (glyph.placement.width as i32, glyph.placement.height as i32);
+        let (left, right) = ((-x).max(0), w.min(self.width - x));
+        if left >= right {
+            return;
+        }
+        let texel = if colored { 4 } else { 1 };
+        for row in (-y).max(0)..h.min(self.height - y) {
+            let source = ((row * w + left) * texel) as usize..((row * w + right) * texel) as usize;
+            let Some(source) = glyph.data.get(source) else {
+                return;
+            };
+            let start = ((y + row) * self.width + x + left) as usize;
+            let target = start..start + (right - left) as usize;
+            match &mut self.data {
+                Data::Mask(mask) => {
+                    for (dst, &a) in mask[target].iter_mut().zip(source) {
+                        *dst = a + under(*dst, a) as u8;
                     }
                 }
-            },
-        );
-        let image = Arc::new(Image::new(width, height, pixels)?);
-        let bytes = image.pixels.len() * 4;
-        const BUDGET: usize = 8 * 1024 * 1024;
-        if self.bytes + bytes > BUDGET || self.cache.len() >= 2048 {
-            self.cache.clear();
-            self.glyphs = SwashCache::new();
-            self.bytes = 0;
+                Data::Color(pixels) if colored => {
+                    for (dst, &src) in pixels[target].iter_mut().zip(source.as_chunks().0) {
+                        over(dst, src);
+                    }
+                }
+                Data::Color(pixels) => {
+                    for (dst, &a) in pixels[target].iter_mut().zip(source) {
+                        over(dst, [r, g, b, a]);
+                    }
+                }
+            }
         }
-        if bytes <= BUDGET {
-            self.bytes += bytes;
-            self.cache.insert(key, image.clone());
-        }
-        Some(Ok(image))
+    }
+}
+/// What remains of an alpha below another one.
+fn under(below: u8, alpha: u8) -> u32 {
+    below as u32 * (255 - alpha as u32) / 255
+}
+fn over(dst: &mut Rgba, [r, g, b, a]: Rgba) {
+    let old = under(dst[3], a);
+    let total = a as u32 + old;
+    if total > 0 {
+        let mix = |v: u8, prev: u8| ((v as u32 * a as u32 + prev as u32 * old) / total) as u8;
+        *dst = [mix(r, dst[0]), mix(g, dst[1]), mix(b, dst[2]), total as u8];
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Nothing was rasterized again.
+    fn same(a: &Image, b: &Image) -> bool {
+        Arc::ptr_eq(&a.pixels, &b.pixels)
+    }
     #[test]
     fn fit_before_bitmap_allocation() {
         let mut t = Text::default();
@@ -301,10 +468,10 @@ mod tests {
         assert!(width > 16384. && height >= 120.);
         assert_eq!(t.cached_bytes(), 0);
         let image = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
-        assert!(image.width <= 1000);
-        assert_eq!(t.cached_bytes(), image.pixels.len() * 4);
+        assert!(image.size().0 <= 1000);
+        assert_eq!(t.cached_bytes(), image.pixels.bytes());
         let again = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
-        assert!(Arc::ptr_eq(&image, &again));
+        assert!(same(&image, &again));
     }
     #[test]
     fn translucent_colors_dim_glyphs() {
@@ -313,7 +480,7 @@ mod tests {
             let mut color = rgb(0x336699);
             color[3] = alpha;
             let image = t.label("MWH", 40., color).unwrap();
-            image.pixels.iter().map(|p| p[3]).max().unwrap()
+            image.rgba().iter().map(|p| p[3]).max().unwrap()
         };
         assert_eq!(peak(255), 255);
         assert_eq!(peak(100), 100);
@@ -326,10 +493,10 @@ mod tests {
         let full = t.label(long, 20., rgb(0)).unwrap();
         for width in [40., 90., 200., 5000.] {
             let image = t.elided_label(long, 20., rgb(0), width).unwrap();
-            assert_eq!(image.height, full.height);
-            assert!(image.width as f32 <= width, "{} {width}", image.width);
+            assert_eq!(image.size().1, full.size().1);
+            assert!(image.size().0 as f32 <= width, "{} {width}", image.size().0);
             let again = t.elided_label(long, 20., rgb(0), width).unwrap();
-            assert!(Arc::ptr_eq(&image, &again));
+            assert!(same(&image, &again));
         }
         let marks = t.spans(long, 20., &[(0, 2), (3, 8)]);
         assert_eq!(marks.len(), 2);
@@ -338,16 +505,108 @@ mod tests {
         assert!(t.family.is_none());
     }
     #[test]
+    fn large_working_sets_are_rasterized_once() {
+        // Above the former limits of 2048 labels, 8 MiB and 128 rejected
+        // widths, with and without announced frames.
+        for announced in [false, true] {
+            let mut t = Text::default();
+            let mut first = Vec::new();
+            for frame in 0..3 {
+                if announced {
+                    t.begin_frame();
+                }
+                let mut draw = Vec::new();
+                for i in 0..2500 {
+                    draw.push(t.label(&format!("Item {i}"), 9., rgb(0)).unwrap());
+                }
+                for i in 0..500 {
+                    let text = format!("{i} is too long for a narrow cell");
+                    draw.push(t.elided_label(&text, 12., rgb(0), 60.).unwrap());
+                    draw.push(t.fitted_label(&text, 12., rgb(0), 60.).unwrap());
+                }
+                if frame == 0 {
+                    first = draw;
+                } else {
+                    let all = first.iter().zip(&draw).all(|(a, b)| same(a, b));
+                    assert!(all, "{announced} {frame}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn unchanged_lines_are_shaped_once() {
+        let mut t = Text::default();
+        let line = "A text field that did not change since the last frame";
+        let block = t.shape_cached(line, 16.).unwrap();
+        for caret in 0..50 {
+            t.begin_frame();
+            let g = t.line_geometry(line, 16., caret, 3..9, Some(caret as f32 * 7.));
+            assert!(g.unwrap().highlights.len() == 1);
+            t.label(line, 16., rgb(0)).unwrap();
+            assert!(Arc::ptr_eq(&block, &t.shape(line, 16.).unwrap()));
+        }
+        // Idle lines go first and other line breaks end a line.
+        for i in 0..3000 {
+            t.begin_frame();
+            t.measure(&format!("{i} {line}"), 16.).unwrap();
+        }
+        assert!(!Arc::ptr_eq(&block, &t.shape(line, 16.).unwrap()));
+        assert_eq!(t.measure("ab\u{2029}שלום", 16.), t.measure("ab", 16.));
+    }
+    #[test]
+    fn idle_images_are_reclaimed() {
+        let mut t = Text::default();
+        for frame in 0..40 {
+            t.begin_frame();
+            for i in 0..4 {
+                t.label(&format!("{frame} {i} MMMMMMMMMMMM"), 90., rgb(0));
+            }
+        }
+        assert!(t.cached_bytes() <= 12 * MIB, "{}", t.cached_bytes());
+    }
+    #[test]
+    fn colors_share_one_mask() {
+        let mut t = Text::default();
+        let dark = t.label("Tint", 20., rgb(0x102030)).unwrap();
+        let bytes = t.cached_bytes();
+        let light = t.label("Tint", 20., [250, 240, 230, 128]).unwrap();
+        assert!(same(&dark, &light) && t.cached_bytes() == bytes);
+        assert_eq!(bytes, (dark.size().0 * dark.size().1) as usize);
+        for (d, l) in dark.rgba().iter().zip(light.rgba()) {
+            assert_eq!(
+                (d[..3].to_vec(), l[..3].to_vec()),
+                (vec![16, 32, 48], vec![250, 240, 230])
+            );
+            assert_eq!(l[3], ((d[3] as u32 * 128 + 127) / 255) as u8);
+        }
+    }
+    #[test]
+    fn color_glyphs_keep_their_colors() {
+        let mut t = Text::default();
+        let mut get = |color| t.label("a\u{1F600}", 32., color).unwrap();
+        let red = get(rgb(0xff0000));
+        if let Data::Mask(_) = red.pixels.data {
+            return; // No color font is installed.
+        }
+        let blue = get(rgb(0x0000ff));
+        assert!(!same(&red, &blue) && same(&red, &get([255, 0, 0, 50])));
+        // The letter follows the color, the emoji does not.
+        let (red, blue) = (red.rgba(), blue.rgba());
+        let shared = red.iter().zip(&blue).filter(|(a, b)| a == b && a[3] > 0);
+        assert!(shared.count() > 100);
+        assert!(red.contains(&[255, 0, 0, 255]) && blue.contains(&[0, 0, 255, 255]));
+    }
+    #[test]
     fn system_font_and_cache() {
         let mut t = Text::default();
         let mut get = || t.label("İşlem 42", 20., rgb(0x123456)).unwrap();
         let a = get();
-        assert!(a.pixels.iter().any(|p| p[3] > 0));
-        assert!(Arc::ptr_eq(&a, &get()));
+        assert!(a.rgba().iter().any(|p| p[3] > 0));
+        assert!(same(&a, &get()));
         let long = t
             .fitted_label("0,3333333333333333333333333333", 50., rgb(0), 230.)
             .unwrap();
-        assert!(long.width <= 230 && long.height < 70);
+        assert!(long.size().0 <= 230 && long.size().1 < 70);
         assert!(t.label("x", f32::NAN, [0; 4]).is_none());
     }
 }
