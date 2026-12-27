@@ -6,9 +6,13 @@ use cosmic_text::{Attrs, AttrsList, FontSystem, SwashCache, SwashContent, SwashI
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
+    sync::Weak,
 };
 
 mod block;
+mod paragraph;
+use paragraph::PARAGRAPHS;
+pub use paragraph::{ParagraphLayout, ParagraphLine};
 
 /// Text, size bits, how a width limit was applied and, only for text with
 /// color glyphs, the color of its other glyphs.
@@ -18,6 +22,8 @@ enum Fit {
     Natural,
     Shrunk(u32),
     Elided(u32),
+    /// Bits of the width of a paragraph.
+    Wrapped(u32),
 }
 #[derive(Eq, PartialEq)]
 struct Key(Box<str>, Params);
@@ -58,6 +64,8 @@ impl<'a> Borrow<dyn Parts + 'a> for Key {
 }
 /// Line, size bits and byte ranges.
 type SpanKey = (String, u32, Vec<(u32, u32)>);
+/// Line of a paragraph by block, row and, for color glyphs, color.
+type RowKey = (u64, u32, Option<[u8; 3]>);
 const MIB: usize = 1024 * 1024;
 
 /// Fonts plus bounded caches of shaped and rasterized text.
@@ -74,7 +82,13 @@ pub struct Text {
     images: Cache<Key, Option<Arc<Pixels>>>,
     /// Shaped lines whose geometry is needed again, such as text fields.
     blocks: Cache<Key, Arc<Block>>,
+    paragraphs: Cache<Key, Arc<ParagraphLayout>>,
+    /// The latest paragraphs, most recent first.
+    recent: Vec<Weak<ParagraphLayout>>,
+    rows: Cache<RowKey, Option<Arc<Pixels>>>,
     family: Option<String>,
+    /// Counts changes of the family.
+    generation: u64,
     spans: Cache<SpanKey, Arc<[(f32, f32)]>>,
 }
 impl Default for Text {
@@ -85,7 +99,11 @@ impl Default for Text {
             glyph_bytes: 0,
             images: Cache::new(8 * MIB, 24 * MIB),
             blocks: Cache::new(2 * MIB, 8 * MIB),
+            paragraphs: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
+            recent: Vec::new(),
+            rows: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
             family: None,
+            generation: 0,
             spans: Cache::new(MIB, 4 * MIB),
         }
     }
@@ -107,6 +125,8 @@ impl Text {
         self.spans.set_span(16 * MIB);
         self.images.advance();
         self.blocks.advance();
+        self.paragraphs.advance();
+        self.rows.advance();
         self.spans.advance();
     }
     /// Shape a single line, up to the first other kind of line break.
@@ -151,6 +171,9 @@ impl Text {
             .then(|| name.to_owned());
         self.images.clear();
         self.blocks.clear();
+        self.paragraphs.clear();
+        self.rows.clear();
+        self.generation += 1;
         self.spans.clear();
     }
     /// Horizontal extents of byte ranges, cached for repeated frames.
@@ -224,7 +247,8 @@ impl Text {
     }
     /// Pixel data currently owned by the bitmap cache.
     pub fn cached_bytes(&self) -> usize {
-        self.images.values().flatten().map(|p| p.bytes()).sum()
+        let images = self.images.values().chain(self.rows.values());
+        images.flatten().map(|p| p.bytes()).sum()
     }
     /// UTF-8 byte indices, physical coordinates. Uses the label shaping settings.
     pub fn line_geometry(

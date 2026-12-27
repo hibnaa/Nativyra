@@ -3,7 +3,10 @@ use cosmic_text::{
     AttrsList, BufferLine, Cursor, Ellipsize, FontSystem, Hinting, LayoutGlyph, LayoutRun,
     LineEnding, Shaping, Wrap,
 };
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 /// Only what differs between neighbors. The rest is shared in a style, which
 /// makes long texts three times smaller than with `LayoutGlyph`.
@@ -28,6 +31,8 @@ pub(super) struct Row {
     glyphs: Range<usize>,
 }
 pub(super) struct Block {
+    /// Never repeats, unlike an address.
+    pub id: u64,
     pub text: Box<str>,
     pub rows: Vec<Row>,
     glyphs: Vec<Glyph>,
@@ -62,7 +67,12 @@ impl Block {
         let mut glyphs = Vec::with_capacity(layout.iter().map(|l| l.glyphs.len()).sum());
         let mut styles: Vec<LayoutGlyph> = Vec::new();
         let mut rows: Vec<Row> = Vec::with_capacity(layout.len());
-        for l in layout {
+        for (i, l) in layout.iter().enumerate() {
+            // Space that does not fit a very narrow row leaves an empty one.
+            let only = rows.is_empty() && i + 1 == layout.len();
+            if l.glyphs.is_empty() && !only {
+                continue;
+            }
             let first = glyphs.len();
             let start = l.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
             // Text that produced no glyphs belongs to the row before it.
@@ -103,7 +113,9 @@ impl Block {
                 glyphs: first..glyphs.len(),
             });
         }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             text: text.into(),
             rows,
             glyphs,
@@ -142,6 +154,17 @@ impl Block {
             .collect();
         out.sort_by_key(|g| g.0);
         out
+    }
+    /// Left edge and width of the part of a row that contains glyphs.
+    pub fn extent(&self, row: usize) -> (f32, f32) {
+        let glyphs = &self.glyphs[self.rows[row].glyphs.clone()];
+        let left = glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+        let right = glyphs.iter().map(|g| g.x + g.w).fold(0., f32::max);
+        if glyphs.is_empty() {
+            (0., 0.)
+        } else {
+            (left, right - left)
+        }
     }
     fn run<'a>(&'a self, row: usize, glyphs: &'a [LayoutGlyph]) -> LayoutRun<'a> {
         LayoutRun {
