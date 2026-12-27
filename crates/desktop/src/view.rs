@@ -1,7 +1,7 @@
 //! State and event handling of one native window.
 use crate::{
-    Application, Cursor, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey, Response, Ui,
-    Viewport, WindowOptions,
+    Application, Cursor, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey, Response,
+    SystemPreferences, Ui, Viewport, WindowOptions,
     backend::Presenter,
     clipboard::clipboard_action,
     host::{Message, Result, Shared},
@@ -87,6 +87,7 @@ pub(crate) struct View<'a> {
     app: Box<dyn Application + 'a>,
     ui: Ui,
     options: WindowOptions,
+    preferences: Option<SystemPreferences>,
     local: Rc<Local>,
 }
 
@@ -107,6 +108,7 @@ impl<'a> View<'a> {
             app,
             ui,
             options,
+            preferences: None,
             local: Rc::default(),
         }
     }
@@ -184,9 +186,20 @@ impl<'a> View<'a> {
             let dark = theme == winit::window::Theme::Dark;
             self.app.system_theme(&mut self.ui, dark);
         }
+        self.refresh_preferences();
         window.set_visible(true);
         self.resize();
         Ok(())
+    }
+    fn refresh_preferences(&mut self) {
+        let Some(n) = &self.native else { return };
+        let dark = n.window.theme() == Some(winit::window::Theme::Dark);
+        let preferences = SystemPreferences::read(dark);
+        if self.preferences.replace(preferences) != Some(preferences) {
+            let event = Event::Preferences(preferences);
+            let changed = self.app.event(&mut self.ui, event);
+            self.changed(changed);
+        }
     }
     fn resize(&mut self) {
         let Some(native) = &self.native else { return };
@@ -507,6 +520,7 @@ impl<'a> View<'a> {
                 self.touch(shared, steps)
             }
             nativyra_platform::Notice::Resumed => self.resume_surface(),
+            nativyra_platform::Notice::Settings => self.refresh_preferences(),
         }
     }
     pub(crate) fn access(&mut self, event: AccessEvent) {
@@ -544,6 +558,8 @@ impl<'a> View<'a> {
                     n.window.request_redraw();
                 }
             }
+            // Not every setting is broadcast. The user returns from changing it.
+            WindowEvent::Focused(true) => self.refresh_preferences(),
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
                 self.pointer = None;
@@ -621,6 +637,7 @@ impl<'a> View<'a> {
                 let dark = theme == winit::window::Theme::Dark;
                 let changed = self.app.system_theme(&mut self.ui, dark);
                 self.changed(changed);
+                self.refresh_preferences();
             }
             WindowEvent::Ime(event)
                 if self.ime_target.is_some() && self.ui.editing() == self.ime_target =>

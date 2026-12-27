@@ -143,8 +143,10 @@ pub use event::Event;
 mod host;
 mod motion;
 pub use motion::{Easing, FrameTime, Transition};
+mod preferences;
 #[cfg(feature = "gpu")]
 mod recovery;
+pub use preferences::SystemPreferences;
 mod schedule;
 pub use schedule::Timer;
 mod touch;

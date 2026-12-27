@@ -115,6 +115,12 @@ impl Application for Editor {
     fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
         false
     }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Preferences(_) = event {
+            self.log.add("preferences")
+        }
+        false
+    }
     fn close_requested(&mut self, _: &mut Ui) -> bool {
         self.log.add("close requested");
         if self.log.count("close requested") == 2 {
@@ -149,11 +155,16 @@ fn close() {
         assert_eq!(seen.count("close requested"), 1);
         assert!(simulate::find("Nativyra close").is_some(), "kept open");
         simulate::send(window, System::Resume);
+        simulate::send(window, System::SettingChange);
         simulate::send(window, System::Close);
     });
     editor("Nativyra close", &log);
     driver();
-    assert_eq!(log.0.lock().unwrap()[0], "attached");
+    assert_eq!(
+        log.0.lock().unwrap()[..3],
+        ["attached", "preferences", "layout"]
+    );
+    assert_eq!(log.count("preferences"), 1, "nothing changed since");
     assert_eq!(log.count("close requested"), 2);
     assert_eq!(log.count("saved"), 0);
 }

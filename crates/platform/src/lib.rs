@@ -5,9 +5,13 @@
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod preferences;
+#[cfg(windows)]
 mod watch;
 #[cfg(windows)]
 pub use input::*;
+#[cfg(windows)]
+pub use preferences::*;
 #[cfg(windows)]
 pub use watch::*;
 #[cfg(all(windows, feature = "simulate"))]

@@ -16,7 +16,8 @@ use windows_sys::Win32::{
             FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
             SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION, WM_MOUSEHWHEEL,
-            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WindowFromPoint,
+            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+            WindowFromPoint,
         },
     },
 };
@@ -27,6 +28,7 @@ pub enum Event {
     /// Minimize or restore without taking the focus.
     Minimize(bool),
     Resume,
+    SettingChange,
     /// The result is false when the application refuses.
     QueryEndSession,
     EndSession(bool),
@@ -68,6 +70,7 @@ pub fn send(window: isize, event: Event) -> bool {
             return unsafe { ShowWindow(window as _, command) } != 0;
         }
         Event::Close => (WM_CLOSE, 0),
+        Event::SettingChange => (WM_SETTINGCHANGE, 0),
         Event::Resume => (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize),
         Event::QueryEndSession => (WM_QUERYENDSESSION, 0),
         Event::EndSession(ending) => (WM_ENDSESSION, ending as usize),
