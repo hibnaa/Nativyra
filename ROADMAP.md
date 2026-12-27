@@ -25,4 +25,4 @@ Layout tree, form controls, pop-ups, multi-line editing, several windows, dialog
 
 ## Checkpoint after the second optimization round
 
-Data grid, inspector, templates, a benchmark gate for allocations, visual baselines and release of the GPU while a window is hidden are done. Next are results from AMD and Intel hardware, the decision whether `Renderer::Adaptive` becomes the default, handles that remain after each release of the GPU, tables in the C interface, and coverage-guided fuzzing. See the [remaining problems](docs/audits/optimization-round-2/25-remaining-problems.md) and [next steps](docs/audits/optimization-round-2/26-future-roadmap.md).
+Data grid, inspector, templates, a benchmark gate for allocations, visual baselines and release of the GPU while a window is hidden are done. Next are results from AMD and Intel hardware, the decision whether `Renderer::Adaptive` becomes the default, tables in the C interface, and coverage-guided fuzzing. See the [remaining problems](docs/audits/optimization-round-2/25-remaining-problems.md) and [next steps](docs/audits/optimization-round-2/26-future-roadmap.md).

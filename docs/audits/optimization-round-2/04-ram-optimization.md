@@ -25,7 +25,7 @@ Saniyede 60 kez **yeni** bir metin gösteren pencerenin özel belleği 2 dakikad
 
 ## Bir pencerede altı bırakma turu
 
-Vulkan 138 → 151 MiB'da sabitlendi, tur başına yaklaşık 7 handle kaldı (DX12'de 2–3). Kaynağı ayrıştırılmadı, bkz. [25](25-remaining-problems.md).
+Vulkan 138 → 151 MiB'da sabitlendi, tur başına yaklaşık 7 handle kaldı (DX12'de 2–3). Çoğu NVIDIA'nın ekran kaydı kitaplığından, bkz. [25](25-remaining-problems.md).
 
 ## Doğrulanmayanlar
 

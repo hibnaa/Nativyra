@@ -2,7 +2,7 @@
 
 1. **Karar:** `Renderer::Adaptive` varsayılan olsun mu? Önce AMD ve Intel sonuçları önerilir.
 2. AMD ve Intel makinelerde `check.cmd` çalıştırıp `results.txt` toplamak.
-3. Bırakma başına kalan handle'ların türünü bulmak. Sürücüdeyse aygıtı daha seyrek bırakmak.
+3. Handle artışını NVIDIA kayıt bileşeni olmayan bir makinede yeniden ölçmek.
 4. TextEditor için 1 MiB belgede tuş başına maliyet grubu.
 5. İlk yoğun karede metni birden çok iş parçacığında şekillendirme denemesi. Kabul koşulu: 33 ms yerine 15 ms altı ve tahsis kapısında artış olmaması.
 6. Gölgeyi ebeveyn kırpmasından çıkarma.

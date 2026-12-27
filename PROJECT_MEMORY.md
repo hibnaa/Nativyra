@@ -136,6 +136,6 @@ Next:
 
 1. The owner decides whether `Renderer::Adaptive` becomes the default. `Auto` still wakes up about 228 times a second while visible on Vulkan.
 2. Run check.cmd from tools/bench/portable.py on AMD and Intel.
-3. About 7 handles (Vulkan) remain each time the GPU is released. Find their type.
+3. About 7 handles (Vulkan) remain each time the GPU is released. Most are named objects of nvspcap64.dll, the recorder of NVIDIA. Measure on a machine without it.
 4. Shadows are cut at the bounds of the parent.
 5. Miri and runs of several hours were not repeated in this round.

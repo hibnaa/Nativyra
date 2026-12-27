@@ -10,7 +10,7 @@
 | 6 | Seçim satır konumuna bağlıydı, sıralama başka satırı seçili yapıyordu | Düzeltildi, `a73ec2c` |
 | 7 | Boşluk tuşu ve yerleşim olayları uygulamaya geç veya hiç ulaşmıyordu | Düzeltildi, `262e720` |
 | 8 | Boşta ölçen betik bırakma süresinden kısa bekliyor, simge durumunu yanlış ölçüyordu | Düzeltildi |
-| 9 | Art arda bırakmada handle artışı | Açık, bkz. [25](25-remaining-problems.md) |
+| 9 | Art arda bırakmada handle artışı | Çoğu NVIDIA kayıt kitaplığından, bkz. [25](25-remaining-problems.md) |
 | 10 | Gölge satır içinde ebeveyn sınırında kesiliyor | Açık |
 
 ## Ölçerek elenenler
