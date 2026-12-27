@@ -6,10 +6,11 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::ClientToScreen,
     System::Threading::GetCurrentProcessId,
     UI::{
+        HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW},
         Input::Pointer::{
             InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
@@ -17,12 +18,12 @@ use windows_sys::Win32::{
             TOUCH_FEEDBACK_NONE,
         },
         WindowsAndMessaging::{
-            FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
-            PostMessageW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_COMMAND,
-            WM_CONTEXTMENU, WM_ENDSESSION, WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-            WindowFromPoint,
+            FindWindowW, GetClientRect, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST,
+            IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PT_TOUCH, PostMessageW, SW_SHOWMINNOACTIVE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos,
+            ShowWindow, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED, WM_ENDSESSION,
+            WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
+            WM_QUERYENDSESSION, WM_SETTINGCHANGE, WindowFromPoint,
         },
     },
 };
@@ -42,10 +43,25 @@ pub enum Event {
     /// The result is false when the application refuses.
     QueryEndSession,
     EndSession(bool),
+    /// The window moved to a display with this many dots per inch. The system
+    /// suggests a window of the same visible size.
+    Dpi(u16),
     /// Notches away from the user.
     Wheel(i16),
     /// Notches to the right.
     TiltWheel(i16),
+}
+
+pub fn visible(window: isize) -> bool {
+    // SAFETY: only takes a window handle, which may be stale.
+    unsafe { IsWindowVisible(window as _) != 0 }
+}
+/// Physical size of the client area.
+pub fn client_size(window: isize) -> (i32, i32) {
+    let mut area = RECT::default();
+    // SAFETY: `area` outlives the call.
+    unsafe { GetClientRect(window as _, &mut area) };
+    (area.right, area.bottom)
 }
 
 /// A top-level window of this process.
@@ -111,6 +127,19 @@ pub fn send(window: isize, event: Event) -> bool {
             return unsafe { ShowWindow(window as _, command) } != 0;
         }
         Event::Close => (WM_CLOSE, 0),
+        Event::Dpi(dpi) => {
+            let mut area = RECT::default();
+            // SAFETY: `area` outlives both calls. SendMessage returns after a
+            // window of this process has read it.
+            return unsafe {
+                GetWindowRect(window as _, &mut area);
+                let old = GetDpiForWindow(window as _).max(1) as i32;
+                area.right = area.left + (area.right - area.left) * i32::from(dpi) / old;
+                area.bottom = area.top + (area.bottom - area.top) * i32::from(dpi) / old;
+                let both = usize::from(dpi) << 16 | usize::from(dpi);
+                SendMessageW(window as _, WM_DPICHANGED, both, &raw const area as isize) != 0
+            };
+        }
         Event::MouseMove(x, y) => {
             long = isize::from(x as i16) | isize::from(y as i16) << 16;
             (WM_MOUSEMOVE, 0)

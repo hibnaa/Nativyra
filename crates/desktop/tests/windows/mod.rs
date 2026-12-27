@@ -16,6 +16,8 @@ const SCENARIOS: &[Scenario] = &[
     ("panic", panic),
     ("many", many),
     ("services", services),
+    ("display_cpu", || display(Renderer::Cpu)),
+    ("display_gpu", || display(Renderer::Gpu)),
     ("motion_cpu", || motion(true)),
     ("motion_gpu", || motion(false)),
 ];
@@ -657,5 +659,64 @@ fn services() {
         asked: Vec::new(),
     };
     run(options("Nativyra services"), Ui::default(), app).unwrap();
+    driver();
+}
+
+/// Logs its logical size and when the user closes it.
+struct Sized {
+    log: Log,
+    closing: Arc<Mutex<Option<Instant>>>,
+}
+impl Application for Sized {
+    fn layout(&mut self, _: &mut Ui, bounds: Rect) {
+        self.log.add(format!("{}x{}", bounds.w, bounds.h))
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn close_requested(&mut self, _: &mut Ui) -> bool {
+        *self.closing.lock().unwrap() = Some(Instant::now());
+        true
+    }
+}
+
+fn display(renderer: Renderer) {
+    let title = "Nativyra display";
+    let log = Log::default();
+    let closing = Arc::new(Mutex::new(None::<Instant>));
+    let (seen, asked) = (log.clone(), closing.clone());
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("320x200");
+        for (dpi, size) in [(144, (480, 300)), (240, (800, 500)), (96, (320, 200))] {
+            let before = seen.count("320x200");
+            simulate::send(window, System::Dpi(dpi));
+            assert_eq!(simulate::client_size(window), size);
+            wait("layout for the new scale", || {
+                (seen.count("320x200") > before).then_some(())
+            });
+        }
+        // No layout with the scale of one display and the size of another.
+        assert_eq!(seen.count("320x200"), seen.0.lock().unwrap().len());
+        simulate::send(window, System::Close);
+        wait("window to disappear", || {
+            (!simulate::visible(window)).then_some(())
+        });
+        let hidden = asked.lock().unwrap().unwrap().elapsed();
+        println!("hidden after {hidden:?}");
+    });
+    let options = WindowOptions {
+        renderer,
+        software: false,
+        ..options(title)
+    };
+    let app = Sized {
+        log,
+        closing: closing.clone(),
+    };
+    run(options, Ui::default(), app).unwrap();
+    let elapsed = closing.lock().unwrap().unwrap().elapsed();
+    println!("closed after {elapsed:?}");
     driver();
 }

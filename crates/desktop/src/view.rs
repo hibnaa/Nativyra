@@ -690,8 +690,18 @@ impl<'a> View<'a> {
             return Ok(());
         };
         match event {
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
-            WindowEvent::RedrawRequested => self.draw(shared)?,
+            WindowEvent::Resized(_) => self.resize(),
+            // The matching size only follows. A layout before it would squeeze
+            // the view and move scroll positions.
+            WindowEvent::ScaleFactorChanged { .. } => n.window.request_redraw(),
+            // Perhaps to a display with another refresh rate.
+            WindowEvent::Moved(_) if self.animated.is_some() => {
+                self.period = frame_period(&n.window, n.backend.synchronized());
+            }
+            WindowEvent::RedrawRequested => {
+                self.resize();
+                self.draw(shared)?
+            }
             WindowEvent::Occluded(hidden) => {
                 if self.occlusion.set(hidden) {
                     n.window.request_redraw();
