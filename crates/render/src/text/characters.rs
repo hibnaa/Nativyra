@@ -151,7 +151,7 @@ impl Text {
         size: f32,
         lengths: &[u8],
     ) -> Option<Arc<[CharacterRun]>> {
-        let block = self.shape_cached(line, size)?;
+        let block = self.shape_cached(line, size, &[])?;
         self.runs_of(&block, 0, lengths)
     }
     /// The same for a line of a paragraph, relative to its top left corner.
