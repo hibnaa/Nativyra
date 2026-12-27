@@ -128,16 +128,20 @@ pub struct Modifiers {
 /// What draws a window. Both give the same picture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Renderer {
-    /// The GPU, or the CPU while no GPU works.
+    /// The GPU, or the CPU while no GPU works. The choice does not depend on
+    /// what the window shows. All windows share one graphics device, so a
+    /// further one needs about 25 MiB.
     #[default]
     Auto,
     /// Like `Auto`, but opening the window fails if the GPU cannot be used at
     /// that time.
     Gpu,
-    /// Never touch the GPU. Suits tools and dialogs that rarely change: the
-    /// window opens sooner and needs far less memory, because graphics drivers
-    /// alone take more than 100 MiB. Large areas that change with every frame
-    /// cost more processor time than with a GPU.
+    /// Never touch the GPU. Suits tools and dialogs with small changes. On a
+    /// desktop with an NVIDIA card a simple window was on screen after 114
+    /// instead of 496 ms and needed 5 instead of 150 MiB, and updating one
+    /// label 60 times a second took 21 instead of 53 ms of processor time per
+    /// second. Large or translucent areas that change with every frame turn
+    /// this around.
     Cpu,
 }
 

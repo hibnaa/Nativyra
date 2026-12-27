@@ -3,10 +3,16 @@
 use crate::recovery::{Action, Fault, Recovery};
 use crate::{Rect, Renderer, Scene};
 #[cfg(feature = "gpu")]
-use nativyra_render::gpu::{Gpu, PresentError};
+use nativyra_render::gpu::{Gpu, Prepared, PresentError, prepare};
+#[cfg(feature = "gpu")]
+use std::{
+    cell::{Cell, RefCell},
+    rc::Weak,
+};
 use std::{
     collections::VecDeque,
     num::NonZeroU32,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -112,38 +118,100 @@ fn pixels(r: Rect, (w, h): (u32, u32)) -> Option<softbuffer::Rect> {
     })
 }
 
-enum Backend {
-    Offline,
+/// Graphics devices in use. Windows share one, because each device costs more
+/// than 100 MiB with its driver.
+#[derive(Default)]
+pub(crate) struct Devices {
+    /// Loaded in advance for the first window.
     #[cfg(feature = "gpu")]
-    Hardware(Box<Gpu>),
-    Software(Cpu),
+    prepared: Cell<Option<Prepared>>,
+    #[cfg(feature = "gpu")]
+    last: Cell<u64>,
+    #[cfg(feature = "gpu")]
+    open: RefCell<Vec<(u64, Weak<RefCell<Gpu>>)>>,
 }
-impl Backend {
-    fn open(window: &Arc<Window>, hardware: bool) -> Result<Self> {
+impl Devices {
+    /// Start loading the driver on another thread if the renderer needs it.
+    pub(crate) fn prepare(renderer: Renderer) -> Self {
+        let devices = Self::default();
         #[cfg(feature = "gpu")]
-        if hardware {
-            match Self::hardware(window) {
-                Ok(backend) => return Ok(backend),
-                Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
-            }
+        if renderer != Renderer::Cpu {
+            devices.prepared.set(Some(prepare()));
         }
         #[cfg(not(feature = "gpu"))]
-        let _ = hardware;
-        Ok(Self::Software(Cpu::new(window)?))
+        let _ = renderer;
+        devices
     }
-    #[cfg(feature = "gpu")]
-    fn hardware(window: &Arc<Window>) -> Result<Self> {
-        let gpu = Gpu::desktop(window.clone())?;
-        let window = Arc::downgrade(window);
+}
+#[cfg(feature = "gpu")]
+impl Devices {
+    /// Draw a window on a device that works, or on a new one.
+    fn open(&self, window: &Arc<Window>) -> Result<Hardware> {
+        let mut open = self.open.borrow_mut();
+        open.retain(|(_, gpu)| gpu.strong_count() > 0);
+        let shared = open.iter().find_map(|(device, gpu)| {
+            // Fails after a loss, until all windows have noticed it.
+            let gpu = gpu.upgrade()?;
+            let shared = gpu.borrow().share(window.clone()).ok()?;
+            Some((*device, shared))
+        });
+        let (device, gpu) = match shared {
+            Some(shared) => shared,
+            None => {
+                let gpu = match self.prepared.take() {
+                    Some(prepared) => Gpu::desktop_prepared(prepared, window.clone())?,
+                    None => Gpu::desktop(window.clone())?,
+                };
+                self.last.set(self.last.get() + 1);
+                (self.last.get(), gpu)
+            }
+        };
+        let target = Arc::downgrade(window);
         gpu.on_device_lost(move || {
-            if let Some(window) = window.upgrade() {
+            if let Some(window) = target.upgrade() {
                 window.request_redraw();
             }
         });
-        Ok(Self::Hardware(Box::new(gpu)))
+        let gpu = Rc::new(RefCell::new(gpu));
+        open.push((device, Rc::downgrade(&gpu)));
+        Ok(Hardware { device, gpu })
+    }
+    /// No further window may use this device.
+    fn retire(&self, device: u64) {
+        self.open.borrow_mut().retain(|(d, _)| *d != device);
+    }
+}
+#[cfg(feature = "gpu")]
+struct Hardware {
+    device: u64,
+    gpu: Rc<RefCell<Gpu>>,
+}
+
+enum Backend {
+    Offline,
+    #[cfg(feature = "gpu")]
+    Hardware(Hardware),
+    Software(Cpu),
+}
+impl Backend {
+    fn open(window: &Arc<Window>, hardware: bool, devices: &Devices) -> Result<Self> {
+        if hardware {
+            match Self::hardware(window, devices) {
+                Ok(backend) => return Ok(backend),
+                #[cfg(feature = "gpu")]
+                Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
+                #[cfg(not(feature = "gpu"))]
+                Err(_) => {}
+            }
+        }
+        Ok(Self::Software(Cpu::new(window)?))
+    }
+    #[cfg(feature = "gpu")]
+    fn hardware(window: &Arc<Window>, devices: &Devices) -> Result<Self> {
+        Ok(Self::Hardware(devices.open(window)?))
     }
     #[cfg(not(feature = "gpu"))]
-    fn hardware(_: &Arc<Window>) -> Result<Self> {
+    fn hardware(_: &Arc<Window>, _: &Devices) -> Result<Self> {
         Err("built without the gpu feature".into())
     }
 }
@@ -151,6 +219,7 @@ impl Backend {
 /// Owns the backend of one window and replaces it when it fails.
 pub(crate) struct Presenter {
     backend: Backend,
+    devices: Rc<Devices>,
     hardware: bool,
     #[cfg(feature = "gpu")]
     recovery: Recovery,
@@ -159,21 +228,26 @@ pub(crate) struct Presenter {
     fallback: Option<(u32, u32)>,
 }
 impl Presenter {
-    pub(crate) fn new(window: &Arc<Window>, renderer: Renderer) -> Result<Self> {
+    pub(crate) fn new(
+        window: &Arc<Window>,
+        renderer: Renderer,
+        devices: &Rc<Devices>,
+    ) -> Result<Self> {
         let software = renderer == Renderer::Cpu;
         let backend = match renderer {
-            Renderer::Gpu => Backend::hardware(window)
+            Renderer::Gpu => Backend::hardware(window, devices)
                 .map_err(|e| format!("the GPU cannot draw this window: {e}"))?,
-            _ => Backend::open(window, !software)?,
+            _ => Backend::open(window, !software, devices)?,
         };
         Ok(Self {
             backend,
-            ..Self::offline(software)
+            ..Self::offline(software, devices.clone())
         })
     }
-    fn offline(software: bool) -> Self {
+    fn offline(software: bool, devices: Rc<Devices>) -> Self {
         Self {
             backend: Backend::Offline,
+            devices,
             hardware: !software,
             #[cfg(feature = "gpu")]
             recovery: Recovery::default(),
@@ -181,10 +255,15 @@ impl Presenter {
             fallback: None,
         }
     }
-    /// Release the surface and start over with the next frame.
+    /// Release the surface and start over with the next frame. Windows that
+    /// shared a device share the next one as well.
     pub(crate) fn reset(&mut self) {
+        #[cfg(feature = "gpu")]
+        if let Backend::Hardware(h) = &self.backend {
+            self.devices.retire(h.device);
+        }
         // Drop the swapchain before attaching another to this window.
-        *self = Self::offline(!self.hardware);
+        *self = Self::offline(!self.hardware, self.devices.clone());
     }
     /// Presentation waits for the display. The CPU path returns at once.
     pub(crate) fn synchronized(&self) -> bool {
@@ -229,7 +308,7 @@ impl Presenter {
                     let hardware = self.hardware && self.fallback.is_none();
                     #[cfg(not(feature = "gpu"))]
                     let hardware = self.hardware;
-                    self.backend = Backend::open(window, hardware)?;
+                    self.backend = Backend::open(window, hardware, &self.devices)?;
                     damage = vec![scene.bounds()];
                     #[cfg(feature = "gpu")]
                     if hardware && matches!(self.backend, Backend::Software(_)) {
@@ -238,9 +317,10 @@ impl Presenter {
                     }
                 }
                 #[cfg(feature = "gpu")]
-                Backend::Hardware(gpu) => {
+                Backend::Hardware(h) => {
                     window.pre_present_notify();
-                    let Err(error) = gpu.present(scene) else {
+                    let result = h.gpu.borrow_mut().present(scene);
+                    let Err(error) = result else {
                         self.recovery.presented();
                         return Ok(None);
                     };
@@ -302,36 +382,90 @@ mod software_tests {
 mod tests {
     use super::*;
     use winit::{dpi::LogicalSize, event_loop::EventLoop};
+    /// A process has one event loop, so everything runs in one test.
     #[test]
     #[ignore = "requires a Windows desktop and hardware GPU"]
     fn hardware_recovery() {
         use winit::platform::windows::EventLoopBuilderExtWindows;
         let events = EventLoop::builder().with_any_thread(true).build().unwrap();
-        #[allow(deprecated)]
-        let window = Arc::new(
-            events
-                .create_window(
-                    Window::default_attributes()
-                        .with_visible(false)
-                        .with_inner_size(LogicalSize::new(128, 128)),
-                )
-                .unwrap(),
-        );
+        let open = |size: u32| {
+            let attributes = Window::default_attributes()
+                .with_visible(false)
+                .with_inner_size(LogicalSize::new(size, size));
+            #[allow(deprecated)]
+            Arc::new(events.create_window(attributes).unwrap())
+        };
+        one_window(&open(128));
+        several_windows([64, 200, 333].map(|size| (open(size), size)));
+    }
+    /// Id of the device that draws the window.
+    fn device(p: &Presenter) -> u64 {
+        match &p.backend {
+            Backend::Hardware(h) => h.device,
+            _ => panic!("unexpected CPU fallback"),
+        }
+    }
+    fn several_windows(windows: [(Arc<Window>, u32); 3]) {
+        let devices = Rc::new(Devices::prepare(Renderer::Gpu));
+        let now = Instant::now();
+        let mut open: Vec<_> = windows
+            .into_iter()
+            .map(|(window, size)| {
+                let p = Presenter::new(&window, Renderer::Gpu, &devices).unwrap();
+                (p, window, Scene::new(size, size, 0x123456))
+            })
+            .collect();
+        let draw = |open: &mut Vec<(Presenter, Arc<Window>, Scene)>| {
+            for _ in 0..3 {
+                for (p, window, scene) in open.iter_mut() {
+                    p.present(window, scene, Vec::new(), now).unwrap();
+                }
+            }
+            let used: Vec<_> = open.iter().map(|(p, ..)| device(p)).collect();
+            assert!(used.iter().all(|&d| d == used[0]), "{used:?}");
+            used[0]
+        };
+        assert_eq!(draw(&mut open), 1);
+        // The device outlives the window that created it.
+        drop(open.remove(0));
+        assert_eq!(draw(&mut open), 1);
+        for round in 2..4 {
+            let Backend::Hardware(h) = &open[1].0.backend else {
+                unreachable!()
+            };
+            h.gpu.borrow().destroy_device();
+            assert_eq!(draw(&mut open), round, "one new device for all");
+        }
+        // After sleep every window starts over, one by one.
+        for (p, window, scene) in &mut open {
+            p.reset();
+            p.present(window, scene, Vec::new(), now).unwrap();
+        }
+        assert_eq!(draw(&mut open), 4);
+        drop(open);
+        devices
+            .open
+            .borrow_mut()
+            .retain(|(_, g)| g.strong_count() > 0);
+        assert!(devices.open.borrow().is_empty(), "nothing keeps a device");
+    }
+    fn one_window(window: &Arc<Window>) {
         let scene = Scene::new(128, 128, 0x123456);
         let now = Instant::now();
-        let mut backend = Presenter::new(&window, Renderer::Gpu).unwrap();
-        backend.present(&window, &scene, Vec::new(), now).unwrap();
+        let devices = Rc::new(Devices::prepare(Renderer::Gpu));
+        let mut backend = Presenter::new(window, Renderer::Gpu, &devices).unwrap();
+        backend.present(window, &scene, Vec::new(), now).unwrap();
         for _ in 0..3 {
-            let Backend::Hardware(gpu) = &backend.backend else {
+            let Backend::Hardware(h) = &backend.backend else {
                 panic!("unexpected CPU fallback")
             };
-            gpu.destroy_device();
-            backend.present(&window, &scene, Vec::new(), now).unwrap();
+            h.gpu.borrow().destroy_device();
+            backend.present(window, &scene, Vec::new(), now).unwrap();
             assert!(matches!(backend.backend, Backend::Hardware(_)));
         }
         for software in [true, false] {
-            backend = Presenter::offline(software);
-            backend.present(&window, &scene, Vec::new(), now).unwrap();
+            backend = Presenter::offline(software, devices.clone());
+            backend.present(window, &scene, Vec::new(), now).unwrap();
             assert_eq!(matches!(backend.backend, Backend::Software(_)), software);
         }
         // A scene beyond device limits is drawn on the CPU, and hardware
@@ -345,7 +479,7 @@ mod tests {
             (&scene, later, false),
         ] {
             assert_eq!(
-                backend.present(&window, scene, Vec::new(), now).unwrap(),
+                backend.present(window, scene, Vec::new(), now).unwrap(),
                 None
             );
             assert_eq!(matches!(backend.backend, Backend::Software(_)), software);

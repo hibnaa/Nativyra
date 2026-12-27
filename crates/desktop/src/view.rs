@@ -300,7 +300,7 @@ impl<'a> View<'a> {
         };
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
-        let backend = Presenter::new(&window, o.renderer())?;
+        let backend = Presenter::new(&window, o.renderer(), &shared.devices)?;
         self.native = Some(Native {
             adapter,
             backend,
