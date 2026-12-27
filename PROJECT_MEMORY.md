@@ -94,3 +94,15 @@ Windows RTX 4060 Vulkan burst failed again after 41 s at a294755. Waiting on rep
 Vulkan follow-up at e72bda0 on Windows RTX 4060. Bounded atlas reuse alone failed the burst budget at 2627 s. Limiting outstanding Vulkan draws to three passed 3600.83 s with 718 samples, +7.78 MB private and flat post-warmup driver heaps. See docs/benchmarks/windows-gpu.md for timing, overlapping runs and limits. Next repeat the paced hour, attribute residual host allocations and test tail latency with a presented surface.
 
 Controls for data-heavy applications were added for the Diskara file search and disk analysis application. Drawn content is a list of pieces on an ordinary control, so clipping, damage, focus and activation needed no second widget system. Panels are found by hit testing but never become targets. Windows checks: 23 automatic Rust tests in the render and UI crates plus the unchanged FFI and layout suites, DX12 and Vulkan readbacks, calculator UIA in every mode, and Lines UIA. File drop, system theme changes and the window icon have no automated test. Known gaps: menus do not scroll, there is no horizontal scrolling, pieces are not individually accessible, text fields stay limited to 512 bytes, and the ellipsis is always at the end.
+
+## Audit fixes in progress (2026-12-27)
+
+Branch feature/audit-fixes implements docs/audits/full-technical-audit. Merged so far: arena tree and incremental accessibility, layout tree, widgets, pop-ups and form builder, persistent atlas with pages, 8-bit text masks, new primitives, paragraphs, shared GPU device, multiple windows, dialogs, tray, close requests, typed recovery, platform crate, FFI paste and field modes, ARM64 CI, dependency audit and static-runtime packages.
+
+Still open, on the branches in the sibling directory nv-wt (merge feature/audit-fixes into them first):
+
+1. fix/audit-desktop: wire the host to the new UI (layout, key, wheel, tick, events, caret blinking), share one GPU device between windows, prepare the driver early, forms example. Merge its commits after review.
+2. fix/audit-ui: images and effects in controls, multi-line editor.
+3. fix/audit-render: swapchain memory and DX12 pacing (first commit exists, not reviewed), rich text, character positions for accessibility, polygon cache.
+4. The ignored GPU tests crash now and then on hosted software adapters (Linux x64 once per few runs, ARM64 Windows once) without a panic. They pass repeatedly on local WARP. Suspected but unproven: many devices created in parallel.
+5. FFI for the new widgets and layout, docs/RUST.md, CHANGELOG.md, PLATFORM_SUPPORT.md, before and after benchmarks, then a pull request to main.
