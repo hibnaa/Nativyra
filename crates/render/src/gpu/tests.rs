@@ -1,4 +1,4 @@
-use super::{atlas::AtlasPolicy, *};
+use super::*;
 use crate::{Image, rgb};
 use nativyra_core::Rect;
 
@@ -367,4 +367,30 @@ fn very_wide_and_tall_images() {
     }
     // Tiles are uploaded once, and only when they become visible.
     assert!(uploaded < 4 * (4 * 4096 * 24 + 3 * 4096 * 10));
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn instance_buffer_grows_geometrically_and_shrinks() {
+    let mut screen = Offscreen::new(64, 64);
+    let mut sizes = Vec::new();
+    let mut draw = |n: usize| {
+        let mut scene = Scene::new(64, 64, 0);
+        for i in 0..n {
+            let at = Rect::new((i % 60) as f32, (i / 60 % 60) as f32, 3., 3.);
+            scene.fill(at, 1., [i as u8, 90, 200, 255]);
+        }
+        screen.renderer.draw(&scene, &screen.view).unwrap();
+        let size = screen.renderer.buffer.as_ref().unwrap().size();
+        if sizes.last() != Some(&size) {
+            sizes.push(size);
+        }
+        screen.matches_cpu(&scene, 2);
+    };
+    for n in (0..30_000).step_by(1000) {
+        draw(n);
+    }
+    draw(1);
+    assert!(sizes.len() <= 9, "{sizes:?}");
+    assert_eq!(sizes[sizes.len() - 2..], [1 << 21, 256]);
 }

@@ -1,6 +1,6 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
 use super::Scene;
-use atlas::{PAGES, SIDE, Sheet};
+use atlas::{AtlasPolicy, PAGES, SIDE, Sheet};
 use nativyra_core::Rect;
 use std::sync::{
     Arc,
@@ -11,7 +11,8 @@ use wgpu::*;
 mod atlas;
 
 type Result<T> = std::result::Result<T, String>;
-type InstanceData = [f32; 18];
+/// Rectangle, clip, atlas offset, color, radius and page + 1 as raw bits.
+type InstanceData = [u32; 13];
 
 /// Why a frame was not presented. Hosts react differently to each case.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,12 +238,16 @@ struct Renderer {
     lost: Arc<AtomicBool>,
     instances: Vec<InstanceData>,
     buffer: Option<Buffer>,
+    buffer_policy: AtlasPolicy,
     sheet: Sheet,
     /// Textures by page id.
     textures: Vec<(u64, Texture)>,
     group: Option<BindGroup>,
     /// Bound in place of missing pages.
     empty: Texture,
+    /// Scene size, the only data shared by all instances.
+    uniform: Buffer,
+    size: (u32, u32),
     uploaded: u64,
     #[cfg(test)]
     retirement: Option<std::time::Duration>,
@@ -301,7 +306,7 @@ impl Renderer {
             label:Some("Nativyra"),layout:None,
             vertex:VertexState{module:&shader,entry_point:Some("vertex"),compilation_options:Default::default(),
             buffers:&[VertexBufferLayout{array_stride:size_of::<InstanceData>() as u64,step_mode:VertexStepMode::Instance,
-            attributes:&vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x2]}]},
+            attributes:&vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x2,3=>Unorm8x4,4=>Float32,5=>Uint32]}]},
             primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
             fragment:Some(FragmentState{module:&shader,entry_point:Some("fragment"),compilation_options:Default::default(),
             targets:&[Some(ColorTargetState{format,blend:Some(BlendState::ALPHA_BLENDING),write_mask:ColorWrites::ALL})]}),
@@ -312,6 +317,12 @@ impl Renderer {
         }
         let side = device.limits().max_texture_dimension_2d.min(SIDE);
         let empty = page(&device, 1, 1);
+        let uniform = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Ok(Self {
             device,
             queue,
@@ -320,11 +331,14 @@ impl Renderer {
             wake,
             instances: Vec::new(),
             buffer: None,
+            buffer_policy: AtlasPolicy::default(),
             pending: Default::default(),
             sheet: Sheet::new(side),
             textures: Vec::new(),
             group: None,
             empty,
+            uniform,
+            size: (0, 0),
             uploaded: 0,
             #[cfg(test)]
             retirement: None,
@@ -355,7 +369,7 @@ impl Renderer {
             .map_err(|_| PresentError::Limit("visible images exceed the atlas budget".into()))?;
         self.collect(scene);
         let bytes = self.instances.len() as u64 * size_of::<InstanceData>() as u64;
-        if bytes > self.device.limits().max_buffer_size {
+        if bytes > self.device.limits().max_buffer_size.min(1 << 28) {
             self.sheet.clear();
             return Err(PresentError::Limit("too many shapes".into()));
         }
@@ -370,32 +384,16 @@ impl Renderer {
         self.instances.clear();
         for item in &scene.items {
             let r = item.rect;
-            let color = item.color.map(|v| v as f32 / 255.);
-            let mut push = |c: Rect, u: f32, v: f32, page: f32| {
-                let [red, g, b, a] = color;
-                self.instances.push([
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    c.x,
-                    c.y,
-                    c.w,
-                    c.h,
-                    red,
-                    g,
-                    b,
-                    a,
-                    item.radius,
-                    u,
-                    v,
-                    page,
-                    scene.width as f32,
-                    scene.height as f32,
-                ]);
+            let mut push = |c: Rect, u: f32, v: f32, page: u32| {
+                let [x, y, w, h] = [r.x, r.y, r.w, r.h].map(f32::to_bits);
+                let [cx, cy, cw, ch] = [c.x, c.y, c.w, c.h].map(f32::to_bits);
+                let color = u32::from_ne_bytes(item.color);
+                let [u, v, radius] = [u, v, item.radius].map(f32::to_bits);
+                self.instances
+                    .push([x, y, w, h, cx, cy, cw, ch, u, v, color, radius, page]);
             };
             let Some(im) = &item.image else {
-                push(item.clip, 0., 0., 0.);
+                push(item.clip, 0., 0., 0);
                 continue;
             };
             for (tile, [x, y, w, h]) in Sheet::tiles(self.sheet.side, im.size(), item.visible()) {
@@ -403,7 +401,7 @@ impl Renderer {
                 if let Some(clip) = item.clip.intersect(part) {
                     let (page, px, py, [sx, sy, ..]) = self.sheet.find(im, tile);
                     let (u, v) = (px as f32 - sx as f32, py as f32 - sy as f32);
-                    push(clip, u, v, page as f32 + 1.);
+                    push(clip, u, v, page as u32 + 1);
                 }
             }
         }
@@ -457,9 +455,12 @@ impl Renderer {
                     .unwrap_or(&self.empty)
                     .create_view(&Default::default())
             });
-            let entries: [_; PAGES] = std::array::from_fn(|i| BindGroupEntry {
+            let entries: [_; PAGES + 1] = std::array::from_fn(|i| BindGroupEntry {
                 binding: i as u32,
-                resource: BindingResource::TextureView(&views[i]),
+                resource: match i.checked_sub(1) {
+                    Some(i) => BindingResource::TextureView(&views[i]),
+                    None => self.uniform.as_entire_binding(),
+                },
             });
             self.group = Some(device.create_bind_group(&BindGroupDescriptor {
                 label: None,
@@ -523,17 +524,24 @@ impl Renderer {
     fn submit(&mut self, scene: &Scene, view: &TextureView) {
         let device = &self.device;
         let bytes: &[u8] = bytemuck::cast_slice(&self.instances);
-        if self
-            .buffer
-            .as_ref()
-            .is_none_or(|b| b.size() < bytes.len() as u64)
-        {
+        // Grow in powers of two and shrink by the rules of the atlas.
+        let needed = bytes.len().max(256) as u32;
+        let size = self.buffer.as_ref().map_or(0, |b| b.size() as u32);
+        if self.buffer_policy.resize((size, 1), needed, 1) {
+            let limit = device.limits().max_buffer_size;
             self.buffer = Some(device.create_buffer(&BufferDescriptor {
                 label: None,
-                size: bytes.len().max(256) as u64,
+                size: u64::from(needed).next_power_of_two().min(limit),
                 usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
+        }
+        if self.size != scene.size() {
+            self.size = scene.size();
+            let (w, h) = self.size;
+            let data = [w as f32, h as f32, 0., 0.];
+            self.queue
+                .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&data));
         }
         let buffer = self.buffer.as_ref().unwrap();
         if !bytes.is_empty() {
