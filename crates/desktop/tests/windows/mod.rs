@@ -1,0 +1,722 @@
+//! Each scenario runs in a child process: a driver thread sends messages to
+//! the window while the main thread runs the event loop.
+use nativyra::*;
+use nativyra_platform::simulate::{self, Event as System};
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+type Scenario = (&'static str, fn());
+const SCENARIOS: &[Scenario] = &[
+    ("close", close),
+    ("session", session),
+    ("pointer", pointer),
+    ("panic", panic),
+    ("many", many),
+    ("services", services),
+    ("display_cpu", || display(Renderer::Cpu)),
+    ("display_gpu", || display(Renderer::Gpu)),
+    ("motion_cpu", || motion(true)),
+    ("motion_gpu", || motion(false)),
+];
+const CHILD: &str = "NATIVYRA_SCENARIO";
+
+pub fn main() {
+    if let Ok(name) = std::env::var(CHILD) {
+        let (_, run) = SCENARIOS.iter().find(|(n, _)| *n == name).unwrap();
+        // A hung window must not outlive the test.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            eprintln!("scenario timed out");
+            std::process::exit(9);
+        });
+        return run();
+    }
+    let filter = std::env::args().skip(1).find(|arg| !arg.starts_with('-'));
+    let mut failed = Vec::new();
+    for (name, _) in SCENARIOS {
+        if filter.as_deref().is_some_and(|f| f != *name) {
+            continue;
+        }
+        let status = Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, name)
+            .arg("--ignored")
+            .status()
+            .unwrap();
+        println!("native {name} ... {status}");
+        if !status.success() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// What happened, in order, seen by the driver and the application.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+impl Log {
+    fn add(&self, entry: impl Into<String>) {
+        self.0.lock().unwrap().push(entry.into());
+    }
+    fn count(&self, entry: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == entry)
+            .count()
+    }
+    fn wait(&self, entry: &str) {
+        let mut last = 0;
+        wait(entry, || {
+            let log = self.0.lock().unwrap();
+            if std::env::var_os("NATIVYRA_TEST_LOG").is_some() && log.len() > last {
+                eprintln!("{:?}", &log[last..]);
+                last = log.len();
+            }
+            log.iter().any(|e| e == entry).then_some(())
+        })
+    }
+}
+fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        if Instant::now() >= deadline {
+            eprintln!("timed out waiting for {what}");
+            std::process::exit(7);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn window(title: &str) -> isize {
+    wait(title, || simulate::find(title))
+}
+/// Run the driver beside the event loop and pass its panics on.
+fn drive(driver: impl FnOnce() + Send + 'static) -> impl FnOnce() {
+    let driver = std::thread::spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(driver)).is_err() {
+            std::process::exit(8);
+        }
+    });
+    move || driver.join().unwrap()
+}
+fn options(title: &str) -> WindowOptions {
+    WindowOptions {
+        title: title.into(),
+        size: (320, 200),
+        software: true,
+        ..Default::default()
+    }
+}
+
+struct Editor {
+    log: Log,
+    dirty: bool,
+    window: Option<Window>,
+}
+impl Application for Editor {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.log.add("attached");
+        self.window = Some(window)
+    }
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Preferences(_) = event {
+            self.log.add("preferences")
+        }
+        false
+    }
+    fn close_requested(&mut self, _: &mut Ui) -> bool {
+        self.log.add("close requested");
+        if self.log.count("close requested") == 2 {
+            self.window.as_ref().unwrap().close();
+        }
+        false
+    }
+    fn session_ending(&mut self, _: &mut Ui) -> Option<String> {
+        self.log.add("session ending");
+        std::mem::take(&mut self.dirty).then(|| "Report is not saved".into())
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        assert!(self.log.count("panic") == 0, "expected panic");
+        false
+    }
+    fn save_state(&mut self) {
+        self.log.add("saved")
+    }
+}
+fn editor(title: &str, log: &Log) {
+    let app = Editor {
+        log: log.clone(),
+        dirty: true,
+        window: None,
+    };
+    run(options(title), Ui::default(), app).unwrap();
+}
+
+fn close() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra close");
+        seen.wait("layout");
+        simulate::send(window, System::Close);
+        assert_eq!(seen.count("close requested"), 1);
+        assert!(simulate::find("Nativyra close").is_some(), "kept open");
+        simulate::send(window, System::Resume);
+        simulate::send(window, System::SettingChange);
+        simulate::send(window, System::Close);
+    });
+    editor("Nativyra close", &log);
+    driver();
+    assert_eq!(
+        log.0.lock().unwrap()[..3],
+        ["attached", "preferences", "layout"]
+    );
+    assert_eq!(log.count("preferences"), 1, "nothing changed since");
+    assert_eq!(log.count("close requested"), 2);
+    assert_eq!(log.count("saved"), 0);
+}
+
+fn session() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra session");
+        seen.wait("layout");
+        assert!(!simulate::send(window, System::QueryEndSession));
+        simulate::send(window, System::EndSession(false));
+        assert_eq!(seen.count("saved"), 0);
+        assert!(simulate::send(window, System::QueryEndSession));
+        simulate::send(window, System::EndSession(true));
+        assert_eq!(seen.count("saved"), 1, "saved before the message returns");
+    });
+    editor("Nativyra session", &log);
+    driver();
+    assert_eq!(log.count("session ending"), 2);
+    assert_eq!(log.count("close requested"), 0);
+}
+
+/// Records scrolling and activation of a button that fills the window.
+struct Pad {
+    log: Log,
+    button: Id,
+    scrolled: Arc<Mutex<(f64, f64)>>,
+}
+impl Application for Pad {
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.button, bounds);
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {
+        self.log.add("activate")
+    }
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn scroll(&mut self, _: &mut Ui, pixels: f64) -> bool {
+        self.scrolled.lock().unwrap().1 += pixels;
+        true
+    }
+    fn scroll_horizontal(&mut self, _: &mut Ui, pixels: f64) -> bool {
+        self.scrolled.lock().unwrap().0 += pixels;
+        true
+    }
+}
+
+fn pointer() {
+    let log = Log::default();
+    let scrolled = Arc::new(Mutex::new((0., 0.)));
+    let (seen, distance) = (log.clone(), scrolled.clone());
+    let driver = drive(move || {
+        let window = window("Nativyra pointer");
+        seen.wait("layout");
+        let take = || std::mem::take(&mut *distance.lock().unwrap());
+        let wheel = nativyra_platform::wheel();
+        simulate::send(window, System::Wheel(-2));
+        let (x, y) = take();
+        assert!(x == 0. && (y > 0.) == (wheel.lines > 0), "{x} {y}");
+        simulate::send(window, System::TiltWheel(1));
+        let (x, y) = take();
+        assert!(y == 0. && (x > 0.) == (wheel.characters > 0), "{x} {y}");
+        if simulate::touch(window, &[(100, 100), (101, 101)]) {
+            seen.wait("activate");
+            assert_eq!(take(), (0., 0.), "a tap does not scroll");
+            assert!(simulate::touch(
+                window,
+                &[(100, 150), (100, 140), (100, 120), (100, 90)]
+            ));
+            wait("touch scrolling", || {
+                (distance.lock().unwrap().1 > 30.).then_some(())
+            });
+            assert_eq!(take().0, 0.);
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(seen.count("activate"), 1, "no emulated click");
+        } else {
+            println!("touch injection unavailable, skipped");
+        }
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let button = ui.button("Pad", Style::Normal);
+    let app = Pad {
+        log,
+        button,
+        scrolled,
+    };
+    run(options("Nativyra pointer"), ui, app).unwrap();
+    driver();
+}
+
+struct Clock {
+    log: Log,
+    label: Id,
+    window: Option<Window>,
+    tick: Option<Timer>,
+    frames: u32,
+}
+impl Application for Clock {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window)
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        if self.log.count("layout") == 0 {
+            let window = self.window.as_ref().unwrap();
+            window.after(Duration::from_millis(300));
+        }
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        let window = self.window.as_ref().unwrap();
+        let Event::Timer(timer) = event else {
+            return false;
+        };
+        if self.tick != Some(timer) {
+            self.log.add("once");
+            window.request_frame();
+            self.tick = Some(window.every(Duration::from_millis(20)));
+        } else {
+            self.log.add("tick");
+            if self.log.count("tick") == 5 {
+                assert!(window.cancel(timer));
+            }
+        }
+        false
+    }
+    fn frame(&mut self, ui: &mut Ui, time: FrameTime) -> bool {
+        self.frames += 1;
+        self.log.add("frame");
+        assert_eq!(time.delta.is_zero(), self.frames == 1);
+        ui.set_text(self.label, &format!("{:?}", time.delta));
+        self.log.count("stop") == 0
+    }
+}
+
+fn motion(software: bool) {
+    let title = "Nativyra motion";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        assert_eq!(seen.count("frame"), 0, "no frames without a request");
+        seen.wait("once");
+        let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+        pause(500);
+        let shown = seen.count("frame");
+        println!("{shown} frames in 500 ms");
+        // Between 20 and 500 Hz: neither stalled nor spinning.
+        assert!((10..=250).contains(&shown), "{shown}");
+        assert_eq!(seen.count("tick"), 5);
+        simulate::send(window, System::Minimize(true));
+        pause(100);
+        let hidden = seen.count("frame");
+        pause(300);
+        assert_eq!(seen.count("frame"), hidden, "minimized windows wait");
+        simulate::send(window, System::Minimize(false));
+        wait("frames after restoring", || {
+            (seen.count("frame") > hidden + 5).then_some(())
+        });
+        seen.add("stop");
+        pause(100);
+        let stopped = seen.count("frame");
+        pause(300);
+        assert_eq!(seen.count("frame"), stopped);
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let label = ui.label("", 20., Align::Start);
+    let app = Clock {
+        log,
+        label,
+        window: None,
+        tick: None,
+        frames: 0,
+    };
+    let options = WindowOptions {
+        software,
+        ..options(title)
+    };
+    run(options, ui, app).unwrap();
+    driver();
+}
+
+fn panic() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window("Nativyra panic");
+        seen.wait("layout");
+        seen.add("panic");
+        simulate::send(window, System::MouseMove(20, 20));
+    });
+    let result = std::panic::catch_unwind(|| editor("Nativyra panic", &log));
+    driver();
+    let message = result.expect_err("the panic must reach the caller");
+    assert_eq!(message.downcast_ref(), Some(&"expected panic"));
+    assert_eq!(log.count("saved"), 1);
+}
+
+/// One of several windows. Its log entries start with its name.
+struct Member {
+    name: &'static str,
+    log: Log,
+    label: Id,
+    window: Option<Window>,
+    fails: bool,
+    names: Vec<(WindowId, &'static str)>,
+}
+impl Member {
+    fn new(name: &'static str, log: &Log) -> (Ui, Self) {
+        let mut ui = Ui::default();
+        let label = ui.button(name, Style::Normal);
+        let member = Self {
+            name,
+            log: log.clone(),
+            label,
+            window: None,
+            fails: false,
+            names: Vec::new(),
+        };
+        (ui, member)
+    }
+    fn note(&self, what: &str) {
+        self.log.add(format!("{} {what}", self.name));
+    }
+    fn open(&mut self, name: &'static str, modal: bool, fails: bool) {
+        let (ui, mut member) = Self::new(name, &self.log);
+        member.fails = fails;
+        let window = self.window.as_ref().unwrap();
+        let options = options(name);
+        let opened = if modal {
+            window.open_modal(options, ui, member)
+        } else {
+            window.open(options, ui, member)
+        };
+        assert!(opened.is_open());
+        self.names.push((opened.id(), name));
+    }
+}
+impl Application for Member {
+    fn connected(&mut self, _: Dispatcher) -> std::io::Result<()> {
+        if self.fails {
+            return Err(std::io::Error::other("no worker"));
+        }
+        Ok(())
+    }
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        self.note("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+        match key {
+            Key::Character(k) if k == "t" => self.open("tools", false, false),
+            Key::Character(k) if k == "f" => self.open("broken", false, true),
+            Key::Character(k) if k == "m" => self.open("question", true, false),
+            key => self.note(&format!("{key:?}")),
+        }
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        self.note("hover");
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Closed { window, error } = event {
+            let (_, name) = self.names.iter().find(|(id, _)| *id == window).unwrap();
+            self.note(&format!("saw {name} close, error {error:?}"));
+        }
+        false
+    }
+}
+
+fn many() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let main = window("main");
+        seen.wait("main layout");
+        // A failing window reaches its opener and nobody else.
+        simulate::send(main, System::Key(b'F'));
+        seen.wait("main saw broken close, error Some(\"no worker\")");
+
+        simulate::send(main, System::Key(b'T'));
+        let tools = window("tools");
+        seen.wait("tools layout");
+        simulate::send(tools, System::MouseMove(20, 20));
+        assert_eq!(seen.count("tools hover"), 1);
+        assert_eq!(seen.count("main hover"), 0);
+
+        // A modal window blocks its owner but not the others.
+        simulate::send(main, System::Key(b'M'));
+        let question = window("question");
+        seen.wait("question layout");
+        simulate::send(main, System::MouseMove(20, 20));
+        simulate::send(main, System::Close);
+        assert_eq!(seen.count("main hover"), 0);
+        simulate::send(tools, System::MouseMove(30, 30));
+        assert_eq!(seen.count("tools hover"), 2);
+        simulate::send(question, System::Close);
+        seen.wait("main saw question close, error None");
+        simulate::send(main, System::MouseMove(25, 25));
+        assert_eq!(seen.count("main hover"), 1);
+
+        // The tools window outlives the first one, a modal window does not.
+        simulate::send(main, System::Key(b'M'));
+        wait("second question", || {
+            (seen.count("question layout") > 1).then_some(())
+        });
+        simulate::send(main, System::EndSession(true));
+        wait("owned window to close", || {
+            (simulate::find("question").is_none() && simulate::find("main").is_none()).then_some(())
+        });
+        simulate::send(tools, System::MouseMove(40, 40));
+        assert_eq!(seen.count("tools hover"), 3);
+        simulate::send(tools, System::Close);
+    });
+    let (ui, main) = Member::new("main", &log);
+    run(options("main"), ui, main).unwrap();
+    driver();
+}
+
+/// Asks for each service once and logs what comes back.
+struct Services {
+    log: Log,
+    window: Option<Window>,
+    tray: Option<Tray>,
+    asked: Vec<Dialog>,
+}
+impl Application for Services {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, _: &mut Ui, _: Rect) {
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+        let window = self.window.as_ref().unwrap();
+        let Key::Character(key) = key else {
+            return false;
+        };
+        let file = |pick, title: &str| FileDialog {
+            pick,
+            title: title.into(),
+            name: "Cargo.toml".into(),
+            folder: Some(env!("CARGO_MANIFEST_DIR").into()),
+            filters: vec![("Manifest".into(), vec!["toml".into()])],
+        };
+        let asked = match key.as_str() {
+            "m" => window.message(MessageBox {
+                title: "Nativyra question".into(),
+                text: "Save the report?".into(),
+                buttons: Buttons::YesNoCancel,
+                ..Default::default()
+            }),
+            "o" => window.pick(file(Pick::Open, "Nativyra open")),
+            "s" => window.pick(file(Pick::Save, "Nativyra save")),
+            "t" => {
+                let menu = vec![
+                    TrayItem::new(7, "First & last"),
+                    TrayItem::separator(),
+                    TrayItem::new(9, "Quit"),
+                ];
+                let tray = window.tray(TrayOptions {
+                    tooltip: "Nativyra test".into(),
+                    icon: Some(([0x71, 0xda, 0xcb, 0xff].repeat(256), 16, 16)),
+                    menu,
+                });
+                self.tray = Some(tray.unwrap());
+                return false;
+            }
+            "d" => {
+                self.tray = None;
+                self.log.add("tray gone");
+                return false;
+            }
+            _ => return false,
+        };
+        self.asked.push(asked.unwrap());
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        self.log.add("hover");
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        let last = self.asked.last().copied();
+        match event {
+            Event::Answered { dialog, answer } => {
+                assert_eq!(Some(dialog), last);
+                self.log.add(format!("answer {:?}", answer.unwrap()));
+            }
+            Event::Picked { dialog, paths } => {
+                assert_eq!(Some(dialog), last);
+                self.log.add(format!("picked {:?}", paths.unwrap()));
+            }
+            Event::Tray(event) => self.log.add(format!("tray {event:?}")),
+            _ => {}
+        }
+        false
+    }
+}
+
+fn services() {
+    simulate::use_original_dialogs();
+    let log = Log::default();
+    let seen = log.clone();
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let manifest = format!("picked {:?}", [manifest]);
+    let driver = drive(move || {
+        let (ok, cancel, yes) = (1, 2, 6);
+        let main = window("Nativyra services");
+        seen.wait("layout");
+        simulate::send(main, System::Key(b'M'));
+        let question = window("Nativyra question");
+        // The event loop is not inside the dialog.
+        let title = |text: &str| wait(text, || simulate::find(text));
+        assert_eq!(seen.count("hover"), 0);
+        simulate::send(main, System::MouseMove(20, 20));
+        assert_eq!(seen.count("hover"), 1);
+        simulate::command(question, yes);
+        seen.wait("answer Yes");
+
+        for (key, name) in [(b'O', "Nativyra open"), (b'S', "Nativyra save")] {
+            simulate::send(main, System::Key(key));
+            let dialog = title(name);
+            // The shell fills the dialog after showing it.
+            std::thread::sleep(Duration::from_millis(1500));
+            if key == b'O' {
+                simulate::command(dialog, ok);
+                seen.wait(&manifest);
+            } else {
+                simulate::command(dialog, cancel);
+                seen.wait("picked []");
+            }
+        }
+
+        simulate::send(main, System::Key(b'T'));
+        wait("tray icon", || {
+            simulate::tray(simulate::TRAY_SELECT, &[]).then_some(())
+        });
+        seen.wait("tray Activated");
+        let (down, enter) = (0x28, 0x0d);
+        assert!(simulate::tray(simulate::TRAY_MENU, &[down, down, enter]));
+        seen.wait("tray Menu(9)");
+        simulate::send(main, System::Key(b'D'));
+        seen.wait("tray gone");
+        assert!(!simulate::tray(simulate::TRAY_SELECT, &[]));
+
+        // Ending the session with an open dialog must not hang.
+        simulate::send(main, System::Key(b'M'));
+        title("Nativyra question");
+        simulate::send(main, System::EndSession(true));
+    });
+    let app = Services {
+        log,
+        window: None,
+        tray: None,
+        asked: Vec::new(),
+    };
+    run(options("Nativyra services"), Ui::default(), app).unwrap();
+    driver();
+}
+
+/// Logs its logical size and when the user closes it.
+struct Sized {
+    log: Log,
+    closing: Arc<Mutex<Option<Instant>>>,
+}
+impl Application for Sized {
+    fn layout(&mut self, _: &mut Ui, bounds: Rect) {
+        self.log.add(format!("{}x{}", bounds.w, bounds.h))
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn close_requested(&mut self, _: &mut Ui) -> bool {
+        *self.closing.lock().unwrap() = Some(Instant::now());
+        true
+    }
+}
+
+fn display(renderer: Renderer) {
+    let title = "Nativyra display";
+    let log = Log::default();
+    let closing = Arc::new(Mutex::new(None::<Instant>));
+    let (seen, asked) = (log.clone(), closing.clone());
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("320x200");
+        for (dpi, size) in [(144, (480, 300)), (240, (800, 500)), (96, (320, 200))] {
+            let before = seen.count("320x200");
+            simulate::send(window, System::Dpi(dpi));
+            assert_eq!(simulate::client_size(window), size);
+            wait("layout for the new scale", || {
+                (seen.count("320x200") > before).then_some(())
+            });
+        }
+        // No layout with the scale of one display and the size of another.
+        assert_eq!(seen.count("320x200"), seen.0.lock().unwrap().len());
+        simulate::send(window, System::Close);
+        wait("window to disappear", || {
+            (!simulate::visible(window)).then_some(())
+        });
+        let hidden = asked.lock().unwrap().unwrap().elapsed();
+        println!("hidden after {hidden:?}");
+    });
+    let options = WindowOptions {
+        renderer,
+        software: false,
+        ..options(title)
+    };
+    let app = Sized {
+        log,
+        closing: closing.clone(),
+    };
+    run(options, Ui::default(), app).unwrap();
+    let elapsed = closing.lock().unwrap().unwrap().elapsed();
+    println!("closed after {elapsed:?}");
+    driver();
+}

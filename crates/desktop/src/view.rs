@@ -1,0 +1,860 @@
+//! State and event handling of one native window.
+use crate::{
+    Application, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey,
+    Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
+    backend::Presenter,
+    clipboard::{Clipboard, clipboard_action},
+    host::{Result, Shared},
+    touch::{Contact, Step, Touch},
+    wheel::{Notch, sideways},
+    window::{Post, show},
+};
+use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
+use nativyra_core::Frames;
+use std::{
+    cell::LazyCell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use winit::{
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
+    event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
+    event_loop::ActiveEventLoop,
+    window::{CursorIcon, Window, WindowAttributes, WindowId},
+};
+
+struct Native {
+    adapter: Adapter,
+    backend: Presenter,
+    #[cfg(windows)]
+    watch: Option<nativyra_platform::Watch>,
+    window: Arc<Window>,
+}
+#[cfg(windows)]
+fn win32_handle(window: &Window) -> Option<isize> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+#[cfg(windows)]
+fn watch(
+    window: &Window,
+    proxy: winit::event_loop::EventLoopProxy<crate::host::Message>,
+) -> Option<nativyra_platform::Watch> {
+    use crate::host::Message;
+    let id = window.id();
+    nativyra_platform::watch(win32_handle(window)?, move |notice| {
+        let _ = proxy.send_event(Message::Notice(id, notice));
+    })
+}
+
+/// Time between frames of an animation. A synchronized presentation blocks
+/// until the display is ready. Half a period only guards against drivers that
+/// do not block.
+fn frame_period(window: &Window, synchronized: bool) -> Duration {
+    let rate = window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .filter(|&rate| rate >= 1000)
+        .unwrap_or(60_000);
+    let period = Duration::from_secs(1000) / rate;
+    if synchronized { period / 2 } else { period }
+}
+
+/// Center over the owner. Windows also keeps an owned window above it.
+fn owned_by(mut attributes: WindowAttributes, owner: &Window) -> WindowAttributes {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        if let Some(handle) = win32_handle(owner) {
+            attributes = attributes.with_owner_window(handle);
+        }
+    }
+    if let (Ok(position), Some(size)) = (owner.outer_position(), attributes.inner_size) {
+        let outer = owner.outer_size();
+        let size = size.to_physical::<u32>(owner.scale_factor());
+        let center = |start: i32, outer: u32, inner: u32| {
+            start.saturating_add((outer as i32).saturating_sub(inner as i32) / 2)
+        };
+        attributes = attributes.with_position(PhysicalPosition::new(
+            center(position.x, outer.width, size.width),
+            center(position.y, outer.height, size.height),
+        ));
+    }
+    attributes
+}
+/// Input that a window ignores while a modal one is open.
+fn is_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Ime(_)
+            | WindowEvent::DroppedFile(_)
+    )
+}
+
+/// Whether drawing would reach the screen. A minimized window has no viewport,
+/// so only windows covered by others need this.
+#[derive(Default)]
+struct Occlusion {
+    hidden: bool,
+}
+impl Occlusion {
+    /// Returns true when the window needs one frame to catch up.
+    fn set(&mut self, hidden: bool) -> bool {
+        std::mem::replace(&mut self.hidden, hidden) && !hidden
+    }
+}
+
+pub(crate) struct View<'a> {
+    native: Option<Native>,
+    frames: Frames,
+    occlusion: Occlusion,
+    modifiers: winit::keyboard::ModifiersState,
+    ime_target: Option<Id>,
+    dragging: bool,
+    pointer: Option<(f32, f32)>,
+    touch: Touch,
+    /// When to repeat a frame that could not be shown.
+    retry: Option<Instant>,
+    /// Start of the last animated frame while an animation continues.
+    animated: Option<Instant>,
+    /// Shortest time between animated frames.
+    period: Duration,
+    app: Box<dyn Application + 'a>,
+    ui: Ui,
+    options: WindowOptions,
+    preferences: Option<SystemPreferences>,
+    /// `save_state` was called.
+    saved: bool,
+    error: Option<Box<dyn std::error::Error>>,
+    handle: Handle,
+}
+
+impl<'a> View<'a> {
+    pub(crate) fn new(
+        handle: Handle,
+        options: WindowOptions,
+        ui: Ui,
+        app: Box<dyn Application + 'a>,
+    ) -> Self {
+        Self {
+            native: None,
+            frames: Frames::default(),
+            occlusion: Occlusion::default(),
+            modifiers: Default::default(),
+            ime_target: None,
+            dragging: false,
+            pointer: None,
+            touch: Touch::default(),
+            retry: None,
+            animated: None,
+            period: Duration::ZERO,
+            app,
+            ui,
+            options,
+            preferences: None,
+            saved: false,
+            error: None,
+            handle,
+        }
+    }
+    /// Prepare the application for the event loop, once.
+    pub(crate) fn connect(&mut self, dispatcher: Dispatcher) -> Result<()> {
+        self.app.connected(dispatcher)?;
+        self.app.attached(&mut self.ui, self.handle.clone());
+        Ok(())
+    }
+    pub(crate) fn id(&self) -> crate::WindowId {
+        self.handle.id()
+    }
+    pub(crate) fn window(&self) -> Option<&Arc<Window>> {
+        self.native.as_ref().map(|n| &n.window)
+    }
+    /// Apply requests to the native window.
+    pub(crate) fn apply(&mut self, post: &Post) {
+        let Some(n) = &self.native else { return };
+        let local = self.handle.local();
+        if let Some(title) = local.title.take() {
+            n.window.set_title(&title);
+            self.options.title = title;
+        }
+        if local.focus.take() {
+            n.window.set_minimized(false);
+            n.window.focus_window();
+        }
+        for request in local.dialogs.take() {
+            #[cfg(windows)]
+            let owner = win32_handle(&n.window);
+            #[cfg(not(windows))]
+            let owner = None;
+            show(post, self.handle.id(), owner, request);
+        }
+    }
+    pub(crate) fn event(&mut self, event: Event) {
+        let changed = self.app.event(&mut self.ui, event);
+        self.changed(changed);
+    }
+    /// Close at the next safe point. Window procedures of the accessibility
+    /// adapter and of winit are still running while an event is handled, so
+    /// the native window cannot be dropped there.
+    pub(crate) fn close(&self) {
+        self.handle.local().close.set(true)
+    }
+    /// Close because of an error. The others go on.
+    pub(crate) fn fail(&mut self, error: Box<dyn std::error::Error>) {
+        self.error.get_or_insert(error);
+        self.close();
+    }
+    /// The window is about to be dropped. Returns why, if it failed.
+    pub(crate) fn closed(&mut self) -> Option<Box<dyn std::error::Error>> {
+        self.handle.local().closed.set(true);
+        self.error.take()
+    }
+    pub(crate) fn closing(&self) -> bool {
+        self.handle.local().close.get()
+    }
+    /// Answer a close request made on behalf of the session, if this is one.
+    fn session(&mut self) -> bool {
+        #[cfg(windows)]
+        if let Some(watch) = self.native.as_ref().and_then(|n| n.watch.as_ref())
+            && let Some(session) = watch.session()
+        {
+            match session {
+                nativyra_platform::Session::Asked => {
+                    let reason = self.app.session_ending(&mut self.ui);
+                    watch.answer(reason.as_deref());
+                    self.changed(true);
+                    return true;
+                }
+                nativyra_platform::Session::Ending => {
+                    self.save_state();
+                    self.close();
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn close_requested(&mut self) {
+        if self.app.close_requested(&mut self.ui) {
+            return self.close();
+        }
+        // The application usually answers with a question in the window.
+        self.changed(true);
+    }
+    pub(crate) fn native_id(&self) -> Option<WindowId> {
+        self.native.as_ref().map(|n| n.window.id())
+    }
+    pub(crate) fn owns(&self, id: Id) -> bool {
+        self.ui.resolve(id.raw()).is_some()
+    }
+    /// Write text placed with `Ui::copy`.
+    pub(crate) fn copy(&mut self, shared: &mut Shared) {
+        if let Some(text) = self.ui.take_copy() {
+            shared.clipboard.write(&text);
+            self.report_clipboard(shared);
+        }
+    }
+    fn report_clipboard(&mut self, shared: &mut Shared) {
+        if let Some(error) = shared.clipboard.take_error() {
+            self.event(Event::ClipboardFailed(error));
+        }
+    }
+    pub(crate) fn save_state(&mut self) {
+        if !std::mem::replace(&mut self.saved, true) {
+            self.app.save_state()
+        }
+    }
+    fn open(
+        &mut self,
+        events: &ActiveEventLoop,
+        shared: &Shared,
+        owner: Option<&Window>,
+    ) -> Result<()> {
+        let o = &self.options;
+        let attributes = Window::default_attributes()
+            .with_visible(false)
+            .with_title(&o.title)
+            .with_inner_size(LogicalSize::new(o.size.0, o.size.1))
+            .with_min_inner_size(LogicalSize::new(o.minimum.0, o.minimum.1))
+            .with_window_icon(o.icon.as_ref().and_then(|(pixels, w, h)| {
+                winit::window::Icon::from_rgba(pixels.clone(), *w, *h).ok()
+            }));
+        let attributes = match owner {
+            Some(owner) => owned_by(attributes, owner),
+            None => attributes,
+        };
+        let window = Arc::new(events.create_window(attributes)?);
+        let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
+        let backend = Presenter::new(&window, o.renderer())?;
+        self.native = Some(Native {
+            adapter,
+            backend,
+            #[cfg(windows)]
+            watch: watch(&window, shared.proxy.clone()),
+            window: window.clone(),
+        });
+        if let Some(theme) = window.theme() {
+            let dark = theme == winit::window::Theme::Dark;
+            self.app.system_theme(&mut self.ui, dark);
+        }
+        self.refresh_preferences();
+        window.set_visible(true);
+        self.resize();
+        Ok(())
+    }
+    fn refresh_preferences(&mut self) {
+        let Some(n) = &self.native else { return };
+        let dark = n.window.theme() == Some(winit::window::Theme::Dark);
+        let preferences = SystemPreferences::read(dark);
+        if self.preferences.replace(preferences) != Some(preferences) {
+            self.event(Event::Preferences(preferences));
+        }
+    }
+    fn resize(&mut self) {
+        let Some(native) = &self.native else { return };
+        let w = &native.window;
+        let size = w.inner_size();
+        let v = Viewport::new(size.width, size.height, w.scale_factor() as f32);
+        if v == self.frames.viewport() {
+            return;
+        }
+        self.pointer = None;
+        self.ui.input(Input::Cancel);
+        if let Some(v) = v {
+            self.app.layout(&mut self.ui, v.bounds())
+        }
+        if self.frames.resize(v) {
+            w.request_redraw()
+        }
+    }
+    /// Redraw after an application callback reported a change.
+    fn changed(&mut self, changed: bool) {
+        if changed {
+            self.dispatch(Response {
+                changed,
+                ..Default::default()
+            });
+        }
+    }
+    fn end_drag(&mut self) {
+        if std::mem::take(&mut self.dragging) {
+            self.app.drag_end(&mut self.ui);
+        }
+    }
+    fn drag(&mut self) -> bool {
+        let (Some(id), Some((x, y))) = (self.ui.pressed(), self.pointer) else {
+            return false;
+        };
+        self.dragging = true;
+        !self.ui.dragging_text() && self.app.drag(&mut self.ui, id, x, y)
+    }
+    fn dispatch(&mut self, mut response: Response) {
+        if response.outside {
+            response.changed |= self.app.dismiss(&mut self.ui);
+        }
+        if let Some(id) = response.secondary {
+            response.changed |= self.app.context(&mut self.ui, id);
+        }
+        if let Some(id) = response.activated {
+            self.ui
+                .route_activation(id, |ui, event| self.app.route(ui, event));
+        }
+        if let Some((x, y)) = self.pointer
+            && (response.changed || response.activated.is_some())
+        {
+            self.ui.input(Input::Move(x, y));
+        }
+        if (response.changed || response.activated.is_some())
+            && self.frames.invalidate()
+            && let Some(n) = &self.native
+        {
+            n.window.request_redraw();
+        }
+    }
+    fn input(&mut self, input: Input) {
+        let response = self.ui.input(input);
+        self.dispatch(response)
+    }
+    fn pointer_moved(&mut self, shared: &mut Shared, x: f32, y: f32) {
+        let (Some(v), Some(n)) = (self.frames.viewport(), &self.native) else {
+            return;
+        };
+        self.pointer = Some((x, y));
+        let mut response = self.ui.input(Input::Move(x, y));
+        if self.ui.dragging_text() {
+            self.ui
+                .caret_at(LazyCell::force_mut(&mut shared.text), v, x, true);
+            response.changed = true;
+        }
+        if response.changed {
+            n.window.set_cursor(match self.ui.cursor() {
+                Cursor::Text => CursorIcon::Text,
+                Cursor::Hand => CursorIcon::Pointer,
+                Cursor::Default => CursorIcon::Default,
+            })
+        }
+        response.changed |= if self.ui.pressed().is_some() {
+            self.drag()
+        } else {
+            self.app.hover(&mut self.ui, x, y)
+        };
+        self.dispatch(response)
+    }
+    /// Returns whether the pressed control follows the pointer.
+    fn press(&mut self, shared: &mut Shared) -> bool {
+        let mut response = self.ui.input(Input::Down);
+        if self.ui.editing().is_some()
+            && let (Some(v), Some((x, _))) = (self.frames.viewport(), self.pointer)
+        {
+            let text = LazyCell::force_mut(&mut shared.text);
+            self.ui.caret_at(text, v, x, self.modifiers.shift_key());
+            response.changed = true;
+        }
+        let dragged = self.drag();
+        response.changed |= dragged;
+        self.dispatch(response);
+        dragged || self.ui.dragging_text()
+    }
+    fn release(&mut self) {
+        self.end_drag();
+        self.input(Input::Up)
+    }
+    fn pointer_left(&mut self) {
+        self.pointer = None;
+        self.input(Input::Leave)
+    }
+    fn scroll(&mut self, x: f64, y: f64) {
+        let mut changed = false;
+        if y.is_finite() && y != 0. {
+            changed |= self.app.scroll(&mut self.ui, y);
+        }
+        if x.is_finite() && x != 0. {
+            changed |= self.app.scroll_horizontal(&mut self.ui, x);
+        }
+        self.changed(changed);
+    }
+    fn touch(&mut self, shared: &mut Shared, steps: [Option<Step>; 3]) {
+        for step in steps.into_iter().flatten() {
+            match step {
+                Step::Move(x, y) => self.pointer_moved(shared, x, y),
+                Step::Down => {
+                    if self.press(shared) {
+                        self.touch.capture();
+                    }
+                }
+                Step::Up => self.release(),
+                Step::Cancel => {
+                    self.end_drag();
+                    // Rows moving below the finger are not hovered.
+                    self.pointer = None;
+                    self.input(Input::Cancel)
+                }
+                Step::Leave => self.pointer_left(),
+                Step::Scroll(x, y) => self.scroll(x.into(), y.into()),
+            }
+        }
+    }
+    fn edit(&mut self, edit: Edit<'_>) {
+        let field = self.ui.editing();
+        let previous = field.and_then(|id| self.ui.text(id)).map(str::to_owned);
+        if self.ui.edit(edit, self.modifiers.shift_key()) {
+            if let Some(id) = field
+                && self.ui.text(id) != previous.as_deref()
+            {
+                self.app.edited(&mut self.ui, id);
+            }
+            self.changed(true);
+        }
+    }
+    fn editing_key(&mut self, shared: &mut Shared, event: &KeyEvent) -> bool {
+        if self.ui.editing().is_none() {
+            return false;
+        }
+        let command = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key() && !self.modifiers.alt_key()
+        };
+        if command {
+            let Key::Character(key) = &event.logical_key else {
+                return false;
+            };
+            match key.to_lowercase().as_str() {
+                // Without a selection the application may copy something else.
+                "c" if self.ui.selected_text().is_none_or(str::is_empty) => return false,
+                "a" => self.edit(Edit::SelectAll),
+                action @ ("x" | "c" | "v") => {
+                    let edited = clipboard_action(&mut self.ui, &mut shared.clipboard, action);
+                    self.report_clipboard(shared);
+                    if edited {
+                        if let Some(id) = self.ui.editing() {
+                            self.app.edited(&mut self.ui, id);
+                        }
+                        self.changed(true);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowLeft) => self.edit(Edit::Left),
+            Key::Named(NamedKey::ArrowRight) => self.edit(Edit::Right),
+            Key::Named(NamedKey::Home) => self.edit(Edit::Home),
+            Key::Named(NamedKey::End) => self.edit(Edit::End),
+            Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
+            Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
+            Key::Named(NamedKey::Escape) => {
+                if !self.ui.edit(Edit::Cancel, false) {
+                    return false;
+                }
+                self.changed(true);
+            }
+            Key::Character(_) | Key::Named(NamedKey::Space) => {
+                if let Some(text) = &event.text
+                    && !text.is_empty()
+                {
+                    self.edit(Edit::Insert(text))
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+    pub(crate) fn resume_surface(&mut self) {
+        if let Some(n) = &mut self.native {
+            n.backend.reset();
+            self.pointer = None;
+            self.modifiers = Default::default();
+            self.ui.input(Input::Cancel);
+            n.window.request_redraw();
+            self.resize();
+        }
+    }
+    fn draw(&mut self, shared: &mut Shared) -> Result<()> {
+        let (Some(v), Some(n)) = (self.frames.begin(), self.native.as_mut()) else {
+            return Ok(());
+        };
+        if self.occlusion.hidden {
+            // Damage stays in the Ui until the window is visible again.
+            // Assistive technology can still read a covered window.
+            n.adapter
+                .update_if_active(|| self.ui.semantics(v, &self.options.title));
+            return Ok(());
+        }
+        let target = self.ui.editing();
+        if self.ime_target != target {
+            n.window.set_ime_allowed(target.is_some());
+            self.ime_target = target;
+        }
+        if let Some(r) = self.ui.input_bounds() {
+            n.window
+                .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
+        }
+        let now = Instant::now();
+        if self.handle.local().frame.replace(false) {
+            if self.animated.is_none() {
+                self.period = frame_period(&n.window, n.backend.synchronized());
+            }
+            let delta = self.animated.map_or(Duration::ZERO, |last| now - last);
+            if self.app.frame(&mut self.ui, FrameTime { now, delta }) {
+                self.handle.local().frame.set(true);
+            }
+        }
+        self.animated = self.handle.local().frame.get().then_some(now);
+        let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
+        let delay = n
+            .backend
+            .present(&n.window, &scene, self.ui.take_damage(v), now)?;
+        self.retry = delay.map(|delay| now + delay);
+        n.adapter
+            .update_if_active(|| self.ui.semantics(v, &self.options.title));
+        Ok(())
+    }
+    /// Create the native window, or renew its surface. A modal window belongs
+    /// to its owner.
+    pub(crate) fn resumed(
+        &mut self,
+        events: &ActiveEventLoop,
+        shared: &Shared,
+        owner: Option<&Window>,
+    ) -> Result<()> {
+        if self.native.is_none() {
+            return self.open(events, shared, owner);
+        }
+        self.resume_surface();
+        Ok(())
+    }
+    pub(crate) fn suspend(&mut self) {
+        self.frames.resize(None);
+        self.retry = None;
+        self.native = None;
+        self.ui.input(Input::Cancel);
+        self.ime_target = None;
+        self.modifiers = Default::default();
+    }
+    /// Deliver timers that elapsed.
+    pub(crate) fn timers(&mut self, now: Instant) {
+        loop {
+            // The callback may start or cancel timers.
+            let due = self.handle.local().schedule.borrow_mut().due(now);
+            let Some(timer) = due else { break };
+            self.event(Event::Timer(timer));
+        }
+    }
+    /// Request a frame that is due and return when to look again.
+    pub(crate) fn deadline(&mut self, now: Instant) -> Option<Instant> {
+        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let frame = if !visible {
+            None
+        } else if self.retry.is_some() {
+            self.retry
+        } else {
+            let animating = self.handle.local().frame.get();
+            animating.then(|| self.animated.map_or(now, |last| last + self.period))
+        };
+        let next = self.handle.local().schedule.borrow().next();
+        let Some(at) = frame else { return next };
+        if at > now {
+            return next.into_iter().chain([at]).min();
+        }
+        self.retry = None;
+        self.frames.invalidate();
+        if let Some(n) = &self.native {
+            n.window.request_redraw();
+        }
+        next
+    }
+    pub(crate) fn wake(&mut self, target: Id) {
+        let changed = self.app.wake(&mut self.ui, target);
+        self.changed(changed);
+    }
+    #[cfg(windows)]
+    pub(crate) fn notice(&mut self, shared: &mut Shared, notice: nativyra_platform::Notice) {
+        match notice {
+            nativyra_platform::Notice::PointerLost(id) => {
+                let steps = self.touch.cancel(id.into());
+                self.touch(shared, steps)
+            }
+            nativyra_platform::Notice::Resumed => self.resume_surface(),
+            nativyra_platform::Notice::Settings => self.refresh_preferences(),
+        }
+    }
+    pub(crate) fn access(&mut self, event: AccessEvent, blocked: bool) {
+        let Some(n) = &mut self.native else { return };
+        match event {
+            AccessEvent::InitialTreeRequested => {
+                if let Some(v) = self.frames.viewport() {
+                    n.adapter
+                        .update_if_active(|| self.ui.semantics(v, &self.options.title))
+                }
+            }
+            AccessEvent::ActionRequested(_) if blocked => {}
+            AccessEvent::ActionRequested(a) => {
+                if let Some(id) = self.ui.access_value(a.target_node, a.data) {
+                    self.app.edited(&mut self.ui, id);
+                    self.changed(true);
+                } else {
+                    let response = self.ui.access(a.target_node, a.action);
+                    self.dispatch(response);
+                }
+            }
+            AccessEvent::AccessibilityDeactivated => {}
+        }
+    }
+    /// A blocked window waits for a modal one. It ignores input.
+    pub(crate) fn window_event(
+        &mut self,
+        shared: &mut Shared,
+        event: WindowEvent,
+        blocked: bool,
+    ) -> Result<()> {
+        let Some(n) = self.native.as_mut() else {
+            return Ok(());
+        };
+        n.adapter.process_event(&n.window, &event);
+        if matches!(event, WindowEvent::CloseRequested) {
+            if !self.session() && !blocked {
+                self.close_requested();
+            }
+            return Ok(());
+        }
+        if blocked && is_input(&event) {
+            return Ok(());
+        }
+        let Some(n) = &self.native else {
+            return Ok(());
+        };
+        match event {
+            WindowEvent::Resized(_) => self.resize(),
+            // The matching size only follows. A layout before it would squeeze
+            // the view and move scroll positions.
+            WindowEvent::ScaleFactorChanged { .. } => n.window.request_redraw(),
+            // Perhaps to a display with another refresh rate.
+            WindowEvent::Moved(_) if self.animated.is_some() => {
+                self.period = frame_period(&n.window, n.backend.synchronized());
+            }
+            WindowEvent::RedrawRequested => {
+                self.resize();
+                self.draw(shared)?
+            }
+            WindowEvent::Occluded(hidden) => {
+                if self.occlusion.set(hidden) {
+                    n.window.request_redraw();
+                }
+            }
+            // Not every setting is broadcast. The user returns from changing it.
+            WindowEvent::Focused(true) => self.refresh_preferences(),
+            WindowEvent::Focused(false) => {
+                self.modifiers = Default::default();
+                self.pointer = None;
+                self.touch.reset();
+                self.end_drag();
+                self.input(Input::Cancel)
+            }
+            // Some systems repeat a contact as mouse input.
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+                if self.touch.active() => {}
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(v) = self.frames.viewport() {
+                    let (x, y) = v.logical(position.x as f32, position.y as f32);
+                    self.pointer_moved(shared, x, y);
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                let contact = match touch.phase {
+                    TouchPhase::Started => Contact::Started,
+                    TouchPhase::Moved => Contact::Moved,
+                    TouchPhase::Ended => Contact::Ended,
+                    TouchPhase::Cancelled => Contact::Cancelled,
+                };
+                #[cfg(windows)]
+                let pen = nativyra_platform::is_pen(touch.id as u32);
+                #[cfg(not(windows))]
+                let pen = false;
+                if let Some(v) = self.frames.viewport() {
+                    let (x, y) = v.logical(touch.location.x as f32, touch.location.y as f32);
+                    let steps = self.touch.event(contact, touch.id, x, y, pen);
+                    self.touch(shared, steps);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scroll = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        let page = self.frames.viewport().map_or((0., 0.), |v| {
+                            let r = v.bounds();
+                            (r.w, r.h)
+                        });
+                        Notch::system(page).scroll(x, y)
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let scale = n.window.scale_factor();
+                        (-p.x / scale, -p.y / scale)
+                    }
+                };
+                let (x, y) = sideways(scroll, self.modifiers.shift_key());
+                self.scroll(x, y);
+            }
+            WindowEvent::CursorLeft { .. } => self.pointer_left(),
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if state.is_pressed() {
+                    self.press(shared);
+                } else {
+                    self.release()
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.input(Input::Secondary),
+            WindowEvent::DroppedFile(path) => {
+                let changed = self.app.dropped(&mut self.ui, &path);
+                self.changed(changed);
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                let dark = theme == winit::window::Theme::Dark;
+                let changed = self.app.system_theme(&mut self.ui, dark);
+                self.changed(changed);
+                self.refresh_preferences();
+            }
+            WindowEvent::Ime(event)
+                if self.ime_target.is_some() && self.ui.editing() == self.ime_target =>
+            {
+                match event {
+                    Ime::Preedit(text, cursor) => {
+                        self.edit(Edit::Preedit(&text, cursor.map(|p| p.0)))
+                    }
+                    Ime::Commit(text) => self.edit(Edit::Insert(&text)),
+                    Ime::Disabled => self.edit(Edit::Cancel),
+                    Ime::Enabled => {}
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed => {
+                if self.editing_key(shared, &event) {
+                    return Ok(());
+                }
+                match event.logical_key {
+                    Key::Named(NamedKey::Tab) => self.input(Input::Tab {
+                        reverse: self.modifiers.shift_key(),
+                    }),
+                    Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
+                    key => {
+                        if self.app.key(
+                            &mut self.ui,
+                            &key,
+                            Modifiers {
+                                shift: self.modifiers.shift_key(),
+                                command: if cfg!(target_os = "macos") {
+                                    self.modifiers.super_key()
+                                } else {
+                                    self.modifiers.control_key()
+                                },
+                                alt: self.modifiers.alt_key(),
+                            },
+                        ) {
+                            self.changed(true);
+                        } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
+                            self.input(Input::Activate)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn uncovering_draws_once() {
+        let mut o = Occlusion::default();
+        assert!(!o.set(false), "never covered");
+        assert!(!o.set(true) && o.hidden);
+        assert!(!o.set(true));
+        assert!(o.set(false) && !o.hidden);
+        assert!(!o.set(false));
+    }
+}

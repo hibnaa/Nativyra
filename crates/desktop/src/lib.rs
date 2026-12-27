@@ -1,6 +1,10 @@
 //! Desktop host and imports for applications.
 pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
+pub use nativyra_platform::{
+    Answer, Buttons, FileDialog, Level, MessageBox, Pick, ServiceError, Tray, TrayEvent, TrayItem,
+    TrayOptions,
+};
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
     Activation, Align, Column, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem, Paint, Phase,
@@ -9,12 +13,38 @@ pub use nativyra_ui::{
 };
 pub use winit::keyboard::{Key, NamedKey};
 
-/// Methods run on the window thread. Keep application state in the implementor.
+/// One window of an application. Methods run on the window thread. Keep
+/// application state in the implementor.
+///
+/// Only `layout`, `activate` and `shortcut` are required. The others come in
+/// groups: start and end (`connected` to `save_state`), content (`wake` to
+/// `route`), input (`scroll` to `dropped`), and the desktop (`frame` to
+/// `system_theme`). Requests go the other way through the `Window` handle, and
+/// their answers and all other news arrive in `event`.
 pub trait Application {
     /// Install optional workers once, before entering the native loop.
     fn connected(&mut self, _dispatcher: Dispatcher) -> std::io::Result<()> {
         Ok(())
     }
+    /// Called once with the handle of the window, before the first layout.
+    /// The handle also opens further windows.
+    fn attached(&mut self, _ui: &mut Ui, _window: Window) {}
+    /// The user asked to close the window. Return false to keep it open, for
+    /// example to ask about unsaved changes, then call `Window::close`.
+    fn close_requested(&mut self, _ui: &mut Ui) -> bool {
+        true
+    }
+    /// The user signs out, restarts or shuts down. Return a short reason to
+    /// ask the system to wait, such as "Report is not saved". The user can
+    /// still end the session, and `save_state` runs then. The system waits for
+    /// this call, so return at once. Windows only.
+    fn session_ending(&mut self, _ui: &mut Ui) -> Option<String> {
+        None
+    }
+    /// Last chance to store work before the process ends without closing the
+    /// window. Called at most once, after the session end was decided or after
+    /// a panic in a callback, see `run`.
+    fn save_state(&mut self) {}
     /// Called on the UI thread for a live target. Return true to redraw.
     fn wake(&mut self, _ui: &mut Ui, _target: Id) -> bool {
         false
@@ -34,6 +64,11 @@ pub trait Application {
     }
     /// Vertical scroll in logical pixels, positive towards later rows.
     fn scroll(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
+        false
+    }
+    /// Horizontal scroll in logical pixels, positive towards later columns.
+    /// Comes from tilting wheels, touch and a wheel turned with Shift.
+    fn scroll_horizontal(&mut self, _ui: &mut Ui, _pixels: f64) -> bool {
         false
     }
     /// Return true when a shortcut changed the view.
@@ -65,8 +100,19 @@ pub trait Application {
     fn dropped(&mut self, _ui: &mut Ui, _path: &std::path::Path) -> bool {
         false
     }
+    /// Advance an animation. Only called after `Window::request_frame`, just
+    /// before the window is drawn. Return true to be called for the next frame
+    /// too. The rate follows the display and pauses while nothing is visible.
+    fn frame(&mut self, _ui: &mut Ui, _time: FrameTime) -> bool {
+        false
+    }
+    /// Timers and other notifications. Return true to redraw.
+    fn event(&mut self, _ui: &mut Ui, _event: Event) -> bool {
+        false
+    }
     /// The desktop prefers dark or light. Called before the first frame, when
-    /// known, and after changes.
+    /// known, and after changes. `Event::Preferences` includes this value with
+    /// the other preferences, so most applications handle one of the two.
     fn system_theme(&mut self, _ui: &mut Ui, _dark: bool) -> bool {
         false
     }
@@ -79,12 +125,30 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+/// What draws a window. Both give the same picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Renderer {
+    /// The GPU, or the CPU while no GPU works.
+    #[default]
+    Auto,
+    /// Like `Auto`, but opening the window fails if the GPU cannot be used at
+    /// that time.
+    Gpu,
+    /// Never touch the GPU. Suits tools and dialogs that rarely change: the
+    /// window opens sooner and needs far less memory, because graphics drivers
+    /// alone take more than 100 MiB. Large areas that change with every frame
+    /// cost more processor time than with a GPU.
+    Cpu,
+}
+
 pub struct WindowOptions {
     pub title: String,
     pub size: (u32, u32),
     pub minimum: (u32, u32),
+    pub renderer: Renderer,
+    /// Same as `Renderer::Cpu`, whatever `renderer` says.
     pub software: bool,
-    /// Preferred installed font family.
+    /// Preferred installed font family, taken from the first window.
     pub font: Option<String>,
     /// Straight RGBA pixels with width and height.
     pub icon: Option<(Vec<u8>, u32, u32)>,
@@ -95,14 +159,43 @@ impl Default for WindowOptions {
             title: "Nativyra".into(),
             size: (800, 600),
             minimum: (1, 1),
+            renderer: Renderer::Auto,
             software: false,
             font: None,
             icon: None,
         }
     }
 }
+impl WindowOptions {
+    fn renderer(&self) -> Renderer {
+        if self.software {
+            Renderer::Cpu
+        } else {
+            self.renderer
+        }
+    }
+}
 
 mod worker;
 pub use worker::{Cancellation, Dispatcher, Worker};
+mod backend;
+mod clipboard;
+mod event;
+pub use event::{ClipboardError, Event};
 mod host;
+mod motion;
+pub use motion::{Easing, FrameTime, Transition};
+mod preferences;
+#[cfg(feature = "gpu")]
+mod recovery;
+pub use preferences::SystemPreferences;
+mod schedule;
+pub use schedule::Timer;
+mod touch;
+mod tree;
+pub use tree::WindowId;
+mod view;
+mod wheel;
+mod window;
 pub use host::run;
+pub use window::{Dialog, Window};

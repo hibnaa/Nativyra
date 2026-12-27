@@ -13,6 +13,7 @@ arboard = { version = "3.7", default-features = false }
 nativyra-core.workspace = true
 nativyra-render.workspace = true
 nativyra-layout = { path = "../layout" }
+nativyra-platform = { path = "../platform" }
 nativyra-ui = { path = "../ui" }
 accesskit_winit = "0.34.3"
 winit = "0.30"
@@ -23,7 +24,13 @@ default = ["gpu"]
 gpu = ["nativyra-render/gpu"]
 
 [dev-dependencies]
+nativyra-platform = { path = "../platform", features = ["simulate"] }
 rust_decimal = { version = "1.43", default-features = false }
 
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# Opens real windows in child processes, because a process has one event loop.
+[[test]]
+name = "native"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dependencies]
 rightkit-power = "0.2"

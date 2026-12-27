@@ -1436,6 +1436,7 @@ dependencies = [
  "arboard",
  "nativyra-core",
  "nativyra-layout",
+ "nativyra-platform",
  "nativyra-render",
  "nativyra-ui",
  "rightkit-power",
@@ -1463,6 +1464,13 @@ name = "nativyra-layout"
 version = "0.1.0-dev.1"
 dependencies = [
  "nativyra-core",
+]
+
+[[package]]
+name = "nativyra-platform"
+version = "0.1.0-dev.1"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
