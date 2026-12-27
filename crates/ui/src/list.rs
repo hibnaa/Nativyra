@@ -30,6 +30,10 @@ impl VirtualList {
             style: Style::Normal,
         })
     }
+    /// Takes effect with the next [`show`](Self::show).
+    pub(super) fn set_height(&mut self, height: f64) {
+        self.height = height;
+    }
     /// Style of rows created from now on. Flat rows are announced as list
     /// items and skipped by Tab.
     pub fn with_style(mut self, style: Style) -> Self {

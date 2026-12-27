@@ -963,6 +963,9 @@ impl Ui {
         if !self.interactive(id) {
             return false;
         }
+        if let Some(changed) = self.submenu_action(id, action) {
+            return changed;
+        }
         match (action, self.state(id)) {
             (Action::Increment, _) => self.change_by(id, 1.),
             (Action::Decrement, _) => self.change_by(id, -1.),

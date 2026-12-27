@@ -364,10 +364,10 @@ impl Ui {
     /// Natural size of a control, or the one it takes within a width.
     fn measure(&self, slot: Slot, limit: Option<f32>, text: &mut Text, scale: f32) -> (f32, f32) {
         let c = self.controls.content(slot);
-        let line = (c.size * scale * 1.4).ceil() / scale;
+        let line = (self.font(c) * scale * 1.4).ceil() / scale;
         // Whole physical pixels, or rounding could cut off the last letter.
         let mut width = |s: &str| {
-            let (w, _) = text.measure(s, c.size * scale).unwrap_or_default();
+            let (w, _) = text.measure(s, self.font(c) * scale).unwrap_or_default();
             if w > 0. { (w.ceil() + 1.) / scale } else { 0. }
         };
         if let Some(size) = c

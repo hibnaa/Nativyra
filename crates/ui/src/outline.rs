@@ -51,7 +51,9 @@ pub(super) struct Outline {
     /// Items that are not inside a closed one.
     rows: Vec<usize>,
     offset: f64,
+    /// Of a row, now and with a text scale of one.
     height: f64,
+    base: f64,
 }
 const INDENT: f32 = 16.;
 const BAR: f32 = 12.;
@@ -140,7 +142,8 @@ impl Ui {
             return None;
         }
         let id = self.panel(Rect::default(), Paint(Ink::Surface, 255), 4.);
-        let list = VirtualList::new(self, height, 1)?.with_style(Style::Flat);
+        let scaled = height * self.text_scale;
+        let list = VirtualList::new(self, scaled.max(1.), 1)?.with_style(Style::Flat);
         self.set_parent(list.group(), Some(id));
         // The tree itself speaks for its rows.
         self.set_kind(list.group(), Kind::Plain);
@@ -159,10 +162,32 @@ impl Ui {
             selected: None,
             rows: Vec::new(),
             offset: 0.,
-            height: height.into(),
+            height: scaled.max(1.).into(),
+            base: height.into(),
         }))));
         self.controls.node_mut(slot).target = true;
         Some(id)
+    }
+    /// Rows grow with their text.
+    pub(super) fn rescale_trees(&mut self) {
+        let mut trees = Vec::new();
+        self.controls.walk(tree::ROOT, (), |slot, node, ()| {
+            let c = self.controls.content(slot);
+            if matches!(c.widget.as_deref(), Some(Widget::Tree(_))) {
+                trees.push(node.id);
+            }
+            Some(())
+        });
+        let scale = f64::from(self.text_scale);
+        for id in trees {
+            if let Some(tree) = self.outline_mut(id) {
+                let height = (tree.base * scale).max(1.);
+                tree.offset *= height / tree.height;
+                tree.height = height;
+                tree.list.set_height(height);
+            }
+            self.refresh_tree(id);
+        }
     }
     fn outline(&self, id: Id) -> Option<&Outline> {
         match self.state(id)? {
@@ -316,6 +341,7 @@ impl Ui {
         if shown.is_none() {
             return;
         }
+        let size = widget::TEXT * self.text_scale;
         for (row, control) in tree.list.rows().collect::<Vec<_>>() {
             let i = tree.rows[row];
             let (item, facts) = (&tree.items[i], tree.places[i]);
@@ -326,17 +352,17 @@ impl Ui {
             let left = 4. + item.depth as f32 * INDENT;
             let mut pieces = Vec::new();
             if let Some(open) = open {
-                let sign = match (open, self.mirrored()) {
-                    (true, _) => "▾",
-                    (false, false) => "▸",
-                    (false, true) => "◂",
+                let (x, y) = (left + INDENT * 0.5, height * 0.5);
+                let points = if open {
+                    [(x - 5., y - 2.5), (x + 5., y - 2.5), (x, y + 3.)]
+                } else {
+                    [(x - 2.5, y - 5.), (x + 3., y), (x - 2.5, y + 5.)]
                 };
-                let r = Rect::new(left, 0., INDENT, height);
-                pieces.push(Piece::text(r, sign, 13., Paint::MUTED).aligned(Align::Center));
+                pieces.push(Piece::polygon(points, Paint(Ink::Foreground, 190)));
             }
             let at = left + INDENT + 4.;
             let r = Rect::new(at, 0., (place.w - at - 4.).max(0.), height);
-            pieces.push(Piece::text(r, item.label.as_str(), 14., Paint::TEXT));
+            pieces.push(Piece::text(r, item.label.as_str(), size, Paint::TEXT));
             self.set_pieces(control, pieces);
             self.set_kind(control, Kind::Row { selected });
             self.set_branch(

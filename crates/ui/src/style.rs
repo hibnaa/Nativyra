@@ -27,6 +27,23 @@ impl Tokens {
         }
     }
 }
+/// From 1 for equal colors to 21 for black on white, as in WCAG.
+pub(super) fn contrast(a: u32, b: u32) -> f32 {
+    let light = |color: u32| {
+        let part = |shift: u32| {
+            let v = (color >> shift & 255) as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    };
+    let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
 impl Ui {
     pub fn set_tokens(&mut self, id: Id, tokens: Tokens) -> bool {
         if tokens.radius.is_some_and(|v| !v.is_finite() || v < 0.) || self.slot(id).is_none() {

@@ -207,6 +207,7 @@ pub struct Ui {
     /// Text fields.
     fields: Vec<Id>,
     strings: Strings,
+    text_scale: f32,
     pub theme: Theme,
 }
 impl Default for Ui {
@@ -228,6 +229,7 @@ impl Default for Ui {
             splitters: Vec::new(),
             fields: Vec::new(),
             strings: Strings::default(),
+            text_scale: 1.,
             pointer: None,
             copied: None,
             semantics: semantics::Pending::default(),
@@ -863,7 +865,18 @@ impl Ui {
         let mut scene = Scene::new(width, height, t.background);
         let s = v.scale();
         let (painted, themes) = self.painted(s, scene.bounds());
+        // Outline of a tree, which goes above its rows.
+        let mut outline: Option<(Slot, Rect, Rect, [u8; 4])> = None;
+        let ring = |scene: &mut Scene, r: Rect, clip: Rect, color| {
+            scene.border(r, 4. * s, 2. * s, color, clip);
+        };
         for item in painted {
+            if let Some((tree, r, clip, color)) = outline
+                && !self.controls.path(item.slot).any(|s| s == tree)
+            {
+                outline = None;
+                ring(&mut scene, r, clip, color);
+            }
             let c = self.controls.content(item.slot);
             let node = self.controls.node(item.slot);
             let t = &themes[item.theme as usize];
@@ -874,10 +887,7 @@ impl Ui {
                 continue;
             }
             if node.group && node.target && self.focus == id && self.keyboard {
-                // Outline of a tree, whose rows show the selection.
-                scene.fill_clipped(r, 4. * s, rgb(t.focus), clip);
-                scene.fill_clipped(r.inset(2. * s), 2. * s, rgb(t.surface), clip);
-                continue;
+                outline = Some((item.slot, r, clip, rgb(t.focus)));
             }
             if self.draw_widget(&item, t, text, &mut scene, s) {
                 continue;
@@ -897,7 +907,10 @@ impl Ui {
             }
             let mut fg = t.foreground;
             if let Some(style) = c.button {
+                let raised = style == Style::Normal && self.is_on_surface(item.slot, t);
                 let bg = match style {
+                    // It would not stand out from a dialog or card.
+                    Style::Normal if raised => t.secondary,
                     Style::Normal => t.surface,
                     Style::Secondary => t.secondary,
                     Style::Accent => {
@@ -906,10 +919,15 @@ impl Ui {
                     }
                     Style::Flat => t.accent,
                 };
+                let gap = style::contrast(t.focus, bg) < 3.;
                 let mut bg = rgb(bg);
                 if style == Style::Flat {
                     bg[3] = match c.kind {
-                        Some(Kind::Tab { selected: true } | Kind::Row { selected: true }) => 60,
+                        Some(
+                            Kind::Tab { selected: true }
+                            | Kind::Row { selected: true }
+                            | Kind::Submenu(true),
+                        ) => 60,
                         _ => 0,
                     };
                 }
@@ -932,9 +950,20 @@ impl Ui {
                     scene.fill_clipped(r, rad, ring, clip);
                     face = r.inset(2. * s);
                     rad -= 2. * s;
+                    if gap && style != Style::Flat {
+                        // Keep similar colors apart.
+                        scene.fill_clipped(face, rad, rgb(t.background), clip);
+                        face = face.inset(2. * s);
+                        rad -= 2. * s;
+                    }
                 }
                 if !self.draw_gradient(&item, t, &mut scene, face, rad) && bg[3] > 0 {
                     scene.fill_clipped(face, rad, bg, clip);
+                }
+                if raised {
+                    let mut edge = rgb(t.foreground);
+                    edge[3] = 110;
+                    scene.border(face, rad, s, item.dim(edge), clip);
                 }
                 if self.hover == id {
                     scene.fill_clipped(
@@ -962,7 +991,7 @@ impl Ui {
             if !item.enabled {
                 color[3] = 100
             }
-            let size = (c.size * s).min(r.h / 1.4);
+            let size = (self.font(c) * s).min(r.h / 1.4);
             // Text beside a button's edge needs some distance from it.
             let pad = if c.button.is_some() && c.align != Align::Center {
                 (10. * s).min(r.w * 0.25)
@@ -978,7 +1007,7 @@ impl Ui {
                 Overflow::Elide => text.elided_label(&c.text, size, color, r.w),
                 Overflow::Fit { minimum } => {
                     // A bounded height may already be below the minimum.
-                    let minimum = (minimum * s).min(size);
+                    let minimum = (minimum * self.text_scale * s).min(size);
                     let height = (minimum * 1.4).ceil() as u32;
                     // Width is proportional to size. Asking first spares the
                     // attempts at sizes that are too small anyway.
@@ -1006,7 +1035,48 @@ impl Ui {
                 );
             }
         }
+        if let Some((_, r, clip, color)) = outline {
+            ring(&mut scene, r, clip, color);
+        }
         scene
+    }
+    /// Whether a control stands on a panel in the color of controls.
+    fn is_on_surface(&self, slot: Slot, t: &Theme) -> bool {
+        let mut above = self.controls.path(slot).skip(1);
+        let panel = above.find_map(|s| self.controls.content(s).panel);
+        let behind = panel.map_or(rgb(t.background), |p| p.0.resolve(t));
+        behind == rgb(t.surface)
+    }
+    /// Size of the text of a control in logical pixels.
+    fn font(&self, c: &Control) -> f32 {
+        c.size * self.text_scale
+    }
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+    /// Enlarge the text of all controls, for example as far as the user chose
+    /// in the system settings. Controls that a layout measures grow with it.
+    /// Sizes and [`Piece`]s that the application gives stay as they are. The
+    /// factor is limited to 0.5 to 4. Closes menus.
+    ///
+    /// ```
+    /// # use nativyra_ui::*;
+    /// # let mut ui = Ui::default();
+    /// assert!(ui.set_text_scale(1.5) && !ui.set_text_scale(1.5));
+    /// assert!(!ui.set_text_scale(f32::NAN));
+    /// ```
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        let scale = scale.clamp(0.5, 4.);
+        if scale.is_nan() || scale == self.text_scale {
+            return false;
+        }
+        self.close_popups();
+        self.hide_tip();
+        self.text_scale = scale;
+        self.remeasure();
+        self.rescale_trees();
+        self.painted = None;
+        true
     }
 }
 

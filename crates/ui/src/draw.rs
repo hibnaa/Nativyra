@@ -233,7 +233,7 @@ impl Ui {
                     shown = hint;
                     ink = pen.color(t.foreground, 130);
                 }
-                caption = (9., w - 9. - ARROW);
+                caption = (8., w - 8. - ARROW);
             }
             Widget::Link => {
                 ink = pen.color(t.accent, 255);
@@ -293,7 +293,7 @@ impl Ui {
             return true;
         }
         let area = pen.place(caption.0, 0., caption.1.max(0.), h);
-        let size = (c.size * s).min(area.h / 1.4);
+        let size = (self.font(c) * s).min(area.h / 1.4);
         if let Some(image) = text.elided_label(shown, size, ink, area.w) {
             let (width, height) = image.size();
             let (width, height) = (width as f32, height as f32);
