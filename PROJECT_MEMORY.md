@@ -99,10 +99,13 @@ Controls for data-heavy applications were added for the Diskara file search and 
 
 Branch feature/audit-fixes implements docs/audits/full-technical-audit. Merged so far: arena tree and incremental accessibility, layout tree, widgets, pop-ups and form builder, persistent atlas with pages, 8-bit text masks, new primitives, paragraphs, shared GPU device, multiple windows, dialogs, tray, close requests, typed recovery, platform crate, FFI paste and field modes, ARM64 CI, dependency audit and static-runtime packages.
 
-Still open, on the branches in the sibling directory nv-wt (merge feature/audit-fixes into them first):
+Also merged: one GPU device for all windows, early driver start, damage-only presentation, incremental accessibility in the host, undo and word keys, polygon cache and character extents. 189 automatic tests and 13 GPU tests on DX12 and Vulkan passed on the merged tree.
 
-1. fix/audit-desktop: wire the host to the new UI (layout, key, wheel, tick, events, caret blinking), share one GPU device between windows, prepare the driver early, forms example. Merge its commits after review.
-2. fix/audit-ui: images and effects in controls, multi-line editor.
-3. fix/audit-render: swapchain memory and DX12 pacing (first commit exists, not reviewed), rich text, character positions for accessibility, polygon cache.
-4. The ignored GPU tests crash now and then on hosted software adapters (Linux x64 once per few runs, ARM64 Windows once) without a panic. They pass repeatedly on local WARP. Suspected but unproven: many devices created in parallel.
-5. FFI for the new widgets and layout, docs/RUST.md, CHANGELOG.md, PLATFORM_SUPPORT.md, before and after benchmarks, then a pull request to main.
+Still open, in the worktrees of the sibling directory nv-wt (merge feature/audit-fixes into them first):
+
+1. desktop, not started: caret blinking and the host calls for layout, key, wheel, tick, resizing and widget events, a forms example with UI Automation. New widgets do not work in real windows before that. The calculator, lines and gallery scripts have not run on the merged tree.
+2. ui, uncommitted and not compiling: images, borders, gradients and shadows (look.rs). `extent` exists twice and the match in paint.rs needs an arm for draw_shape. Not started: multi-line editor.
+3. render, uncommitted: rich text. Its 51 unit tests pass, the workspace gate has not run. The 60 s soaks have not run since the shared device.
+4. Hosted CI: GPU tests crash now and then with STATUS_ACCESS_VIOLATION on ARM64 Windows (WARP), before any test finishes, and at times on Linux x64 (cause not shown there). Local WARP passed 12 of 12. Unproven suspicion: devices created in parallel. Compare with --test-threads=1 before deciding.
+5. Look at the form in software rendering: page groups have no padding by default, a focus ring touches the text of a switch, and the hovered option of the light theme is tinted with the orange focus color.
+6. FFI for widgets and layout, docs/RUST.md, CHANGELOG.md, PLATFORM_SUPPORT.md, before and after benchmarks, then a pull request to main. Delete the helper files and target directories in nv-wt at the end.
