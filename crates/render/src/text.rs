@@ -249,12 +249,15 @@ impl Text {
         buf.draw(
             &mut self.fonts,
             &mut self.glyphs,
-            Color::rgba(r, g, b, a),
+            Color::rgb(r, g, b),
             |x, y, w, h, c| {
                 for py in y.max(0)..(y + h as i32).min(height as i32) {
                     for px in x.max(0)..(x + w as i32).min(width as i32) {
                         let dst = &mut pixels[(py as u32 * width + px as u32) as usize];
+                        // Glyph masks carry coverage only, so the opacity of
+                        // the requested color is applied here.
                         let [red, green, blue, alpha] = c.as_rgba();
+                        let alpha = (alpha as u32 * a as u32 / 255) as u8;
                         let old = dst[3] as u32 * (255 - alpha as u32) / 255;
                         let total = alpha as u32 + old;
                         if total > 0 {
@@ -275,7 +278,7 @@ impl Text {
         let image = Arc::new(Image::new(width, height, pixels)?);
         let bytes = image.pixels.len() * 4;
         const BUDGET: usize = 8 * 1024 * 1024;
-        if self.bytes + bytes > BUDGET || self.cache.len() >= 512 {
+        if self.bytes + bytes > BUDGET || self.cache.len() >= 2048 {
             self.cache.clear();
             self.glyphs = SwashCache::new();
             self.bytes = 0;
@@ -302,6 +305,19 @@ mod tests {
         assert_eq!(t.cached_bytes(), image.pixels.len() * 4);
         let again = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
         assert!(Arc::ptr_eq(&image, &again));
+    }
+    #[test]
+    fn translucent_colors_dim_glyphs() {
+        let mut t = Text::default();
+        let mut peak = |alpha| {
+            let mut color = rgb(0x336699);
+            color[3] = alpha;
+            let image = t.label("MWH", 40., color).unwrap();
+            image.pixels.iter().map(|p| p[3]).max().unwrap()
+        };
+        assert_eq!(peak(255), 255);
+        assert_eq!(peak(100), 100);
+        assert_eq!(peak(0), 0);
     }
     #[test]
     fn elision_keeps_size_and_fits() {
