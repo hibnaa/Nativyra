@@ -327,7 +327,7 @@ fn scrolling_uploads_only_new_images() {
 #[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
 fn full_pages_continue_on_others_in_paint_order() {
     let mut screen = Offscreen::new(300, 300);
-    screen.renderer.sheet = Sheet::new(256);
+    screen.renderer.sheets = [Sheet::new(256), Sheet::new(256)];
     // Overlapping images from all four pages, mixed with shapes.
     let images: Vec<_> = (0..16).map(|i| pattern(128, 128, i)).collect();
     let mut scene = Scene::new(300, 300, 0x204060);
@@ -337,7 +337,7 @@ fn full_pages_continue_on_others_in_paint_order() {
         scene.fill(Rect::new(at, 40., 9., 200.), 3., [255, 0, i as u8, 128]);
     }
     screen.renderer.draw(&scene, &screen.view).unwrap();
-    assert_eq!(screen.renderer.sheet.pages.len(), 4);
+    assert_eq!(screen.renderer.sheets[1].pages.len(), 4);
     screen.matches_cpu(&scene, 1);
     // Beyond the budget the scene fails alone and the renderer stays usable.
     let mut over = Scene::new(300, 300, 0);
@@ -393,4 +393,29 @@ fn instance_buffer_grows_geometrically_and_shrinks() {
     draw(1);
     assert!(sizes.len() <= 9, "{sizes:?}");
     assert_eq!(sizes[sizes.len() - 2..], [1 << 21, 256]);
+}
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn tinted_masks_share_one_upload() {
+    let mut screen = Offscreen::new(120, 80);
+    let coverage = (0..40 * 30).map(|i| (i * 7) as u8).collect();
+    let mask = Image::mask(40, 30, coverage, rgb(0xff8000)).unwrap();
+    let mut scene = Scene::new(120, 80, 0x203040);
+    let tints = [
+        rgb(0xff8000),
+        rgb(0x00ff00),
+        [9, 90, 200, 100],
+        [1, 2, 3, 0],
+    ];
+    for (i, tint) in tints.into_iter().enumerate() {
+        let at = i as f32 * 25.;
+        scene.blit(at, at * 0.5, pattern(20, 20, i as u32), scene.bounds());
+        scene.blit(at, at * 0.5, Arc::new(mask.tinted(tint)), scene.bounds());
+    }
+    let faded = pattern(20, 20, 7).tinted([0, 0, 0, 77]);
+    scene.blit(90., 3., Arc::new(faded), scene.bounds());
+    screen.renderer.draw(&scene, &screen.view).unwrap();
+    assert_eq!(screen.renderer.uploaded, 40 * 30 + 5 * 20 * 20 * 4);
+    screen.matches_cpu(&scene, 1);
 }

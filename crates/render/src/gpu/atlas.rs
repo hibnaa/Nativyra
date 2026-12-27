@@ -2,7 +2,7 @@
 //!
 //! Images keep their place across frames, so a frame uploads only what is new.
 //! Images that left the scene stay until their space is needed.
-use crate::Image;
+use crate::Pixels;
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
@@ -169,7 +169,7 @@ impl Page {
 /// from being reused without retaining the pixels.
 type Tile = (usize, u32);
 struct Entry {
-    image: Weak<Image>,
+    image: Weak<Pixels>,
     /// Part of the image: x, y, width and height.
     part: [u32; 4],
     page: usize,
@@ -179,7 +179,7 @@ struct Entry {
     frame: u64,
 }
 pub(super) struct Upload {
-    pub image: Arc<Image>,
+    pub image: Arc<Pixels>,
     pub part: [u32; 4],
     pub page: usize,
     pub x: u32,
@@ -247,14 +247,14 @@ impl Sheet {
         })
     }
     /// The part stored for a tile, including the filtering border.
-    fn stored(image: &Image, [x, y, w, h]: [u32; 4]) -> [u32; 4] {
+    fn stored(image: &Pixels, [x, y, w, h]: [u32; 4]) -> [u32; 4] {
         let (x0, y0) = (x.saturating_sub(1), y.saturating_sub(1));
         let x1 = (x + w + 1).min(image.width);
         let y1 = (y + h + 1).min(image.height);
         [x0, y0, x1 - x0, y1 - y0]
     }
     /// Announce a tile of this frame's scene.
-    pub fn want(&mut self, image: &Arc<Image>, tile: u32, inner: [u32; 4]) {
+    pub fn want(&mut self, image: &Arc<Pixels>, tile: u32, inner: [u32; 4]) {
         let key = (Arc::as_ptr(image) as usize, tile);
         let e = self.entries.entry(key).or_insert_with(|| {
             self.fresh.push(key);
@@ -273,7 +273,7 @@ impl Sheet {
         }
     }
     /// Page, position and stored part of a tile after [`Self::commit`].
-    pub fn find(&self, image: &Arc<Image>, tile: u32) -> (usize, u32, u32, [u32; 4]) {
+    pub fn find(&self, image: &Arc<Pixels>, tile: u32) -> (usize, u32, u32, [u32; 4]) {
         let e = &self.entries[&(Arc::as_ptr(image) as usize, tile)];
         (e.page, e.x, e.y, e.part)
     }
@@ -446,16 +446,18 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Data;
 
-    fn image(w: u32, h: u32) -> Arc<Image> {
-        Arc::new(Image::new(w, h, vec![[0; 4]; (w * h) as usize]).unwrap())
+    fn image(w: u32, h: u32) -> Arc<Pixels> {
+        let data = Data::Mask(vec![0; (w * h) as usize]);
+        Arc::new(Pixels::new(w, h, data).unwrap())
     }
     /// Draw one frame and return the uploaded texels.
-    fn frame<'a>(s: &mut Sheet, images: impl IntoIterator<Item = &'a Arc<Image>>) -> u32 {
+    fn frame<'a>(s: &mut Sheet, images: impl IntoIterator<Item = &'a Arc<Pixels>>) -> u32 {
         s.begin();
         let mut shown = Vec::new();
         for im in images {
-            let (w, h) = im.size();
+            let (w, h) = (im.width, im.height);
             for (tile, part) in Sheet::tiles(s.side, (w, h), [0., 0., w as f32, h as f32]) {
                 s.want(im, tile, part);
                 shown.push((im, tile));
@@ -551,12 +553,12 @@ mod tests {
     fn images_larger_than_a_page_are_split_with_a_border() {
         let mut s = Sheet::new(256);
         let im = image(1000, 300);
-        let all: Vec<_> = Sheet::tiles(256, im.size(), [0., 0., 1000., 300.]).collect();
+        let all: Vec<_> = Sheet::tiles(256, (1000, 300), [0., 0., 1000., 300.]).collect();
         assert_eq!(all.len(), 8);
         assert_eq!(all[5], (5, [254, 254, 254, 46]));
         assert_eq!(all.iter().map(|t| t.1[2] * t.1[3]).sum::<u32>(), 300_000);
         // Only visible parts take space.
-        let part: Vec<_> = Sheet::tiles(256, im.size(), [300., 10., 400., 20.]).collect();
+        let part: Vec<_> = Sheet::tiles(256, (1000, 300), [300., 10., 400., 20.]).collect();
         assert_eq!(part, [(1, [254, 0, 254, 254])]);
         s.begin();
         s.want(&im, 1, part[0].1);
@@ -574,7 +576,7 @@ mod tests {
             seed ^= seed << 5;
             seed % n
         };
-        let mut live: Vec<Arc<Image>> = Vec::new();
+        let mut live: Vec<Arc<Pixels>> = Vec::new();
         for _ in 0..400 {
             live.retain(|_| random(4) > 0);
             while live.len() < 60 {

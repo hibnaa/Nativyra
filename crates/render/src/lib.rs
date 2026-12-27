@@ -15,23 +15,80 @@ pub const fn rgb(hex: u32) -> Rgba {
 }
 
 #[derive(Debug)]
-pub struct Image {
+struct Pixels {
     width: u32,
     height: u32,
-    pixels: Vec<Rgba>,
+    data: Data,
+}
+#[derive(Debug)]
+enum Data {
+    Color(Vec<Rgba>),
+    /// Opacity only. The color comes from the image that shows it.
+    Mask(Vec<u8>),
+}
+impl Pixels {
+    fn new(width: u32, height: u32, data: Data) -> Option<Self> {
+        let len = match &data {
+            Data::Color(v) => v.len(),
+            Data::Mask(v) => v.len(),
+        };
+        (width > 0 && height > 0 && width as u64 * height as u64 == len as u64).then_some(Self {
+            width,
+            height,
+            data,
+        })
+    }
+    #[cfg(feature = "text")]
+    fn bytes(&self) -> usize {
+        match &self.data {
+            Data::Color(v) => v.len() * 4,
+            Data::Mask(v) => v.len(),
+        }
+    }
+}
+
+/// Straight-alpha colors, or 8-bit coverage that is drawn in a single color.
+/// Clones and differently tinted copies share their pixels in main memory and
+/// on the GPU.
+#[derive(Clone, Debug)]
+pub struct Image {
+    pixels: Arc<Pixels>,
+    tint: Rgba,
 }
 impl Image {
     pub fn new(width: u32, height: u32, pixels: Vec<Rgba>) -> Option<Self> {
-        (width > 0 && height > 0 && width as u64 * height as u64 == pixels.len() as u64).then_some(
-            Self {
-                width,
-                height,
-                pixels,
-            },
-        )
+        Some(Self {
+            pixels: Arc::new(Pixels::new(width, height, Data::Color(pixels))?),
+            tint: [255; 4],
+        })
+    }
+    /// One byte of coverage per pixel, for glyphs and single-color icons.
+    pub fn mask(width: u32, height: u32, coverage: Vec<u8>, color: Rgba) -> Option<Self> {
+        Some(Self {
+            pixels: Arc::new(Pixels::new(width, height, Data::Mask(coverage))?),
+            tint: color,
+        })
+    }
+    /// The same pixels in another color. Images with their own colors only
+    /// follow its alpha.
+    pub fn tinted(&self, color: Rgba) -> Self {
+        Self {
+            pixels: self.pixels.clone(),
+            tint: color,
+        }
     }
     pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.pixels.width, self.pixels.height)
+    }
+    /// Colors as drawn.
+    #[cfg(all(test, feature = "text"))]
+    fn rgba(&self) -> Vec<Rgba> {
+        let [r, g, b, a] = self.tint;
+        let dim = |v: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
+        match &self.pixels.data {
+            Data::Color(v) => v.iter().map(|&[r, g, b, a]| [r, g, b, dim(a)]).collect(),
+            Data::Mask(v) => v.iter().map(|&c| [r, g, b, dim(c)]).collect(),
+        }
     }
 }
 
@@ -40,7 +97,7 @@ struct Item {
     clip: Rect,
     radius: f32,
     color: Rgba,
-    image: Option<Arc<Image>>,
+    image: Option<Arc<Pixels>>,
 }
 impl Item {
     /// The part of the image inside the clip: x0, y0, x1 and y1 in its pixels.
@@ -91,12 +148,8 @@ impl Scene {
         }
     }
     pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
-        let rect = Rect::new(
-            x.round(),
-            y.round(),
-            image.width as f32,
-            image.height as f32,
-        );
+        let (w, h) = image.size();
+        let rect = Rect::new(x.round(), y.round(), w as f32, h as f32);
         if let Some(clip) = self
             .bounds()
             .intersect(clip)
@@ -106,8 +159,8 @@ impl Scene {
                 rect,
                 clip,
                 radius: 0.,
-                color: [255; 4],
-                image: Some(image),
+                color: image.tint,
+                image: Some(image.pixels.clone()),
             });
         }
     }
@@ -167,7 +220,13 @@ impl Scene {
                         if ix >= image.width as usize || iy >= image.height as usize {
                             continue;
                         }
-                        (image.pixels[iy * image.width as usize + ix], 1.)
+                        let i = iy * image.width as usize + ix;
+                        let ([r, g, b, a], tint) = match &image.data {
+                            Data::Color(v) => (v[i], item.color[3]),
+                            Data::Mask(v) => (item.color, v[i]),
+                        };
+                        let alpha = (a as u32 * tint as u32 + 127) / 255;
+                        ([r, g, b, alpha as u8], 1.)
                     } else {
                         let rad = item.radius;
                         let dx = ((px - r.x - 0.5 * r.w).abs() - 0.5 * r.w + rad).max(0.);

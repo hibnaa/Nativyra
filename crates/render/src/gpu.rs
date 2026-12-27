@@ -1,5 +1,5 @@
 //! Hardware backend. The same ordered scene remains available for CPU fallback.
-use super::Scene;
+use super::{Data, Pixels, Scene};
 use atlas::{AtlasPolicy, PAGES, SIDE, Sheet};
 use nativyra_core::Rect;
 use std::sync::{
@@ -11,7 +11,7 @@ use wgpu::*;
 mod atlas;
 
 type Result<T> = std::result::Result<T, String>;
-/// Rectangle, clip, atlas offset, color, radius and page + 1 as raw bits.
+/// Rectangle, clip, atlas offset, color, radius and texture + 1 as raw bits.
 type InstanceData = [u32; 13];
 
 /// Why a frame was not presented. Hosts react differently to each case.
@@ -26,8 +26,8 @@ pub enum PresentError {
     /// The scene is larger than the renderer supports, and a new device would
     /// fail in the same way. Reasons are a surface wider or taller than a
     /// texture may be, more visible image pixels than fit on four atlas pages
-    /// of 4096 x 4096 (256 MiB, less if the device limits textures to a
-    /// smaller size), an atlas the graphics memory has no room for, or
+    /// of 4096 x 4096 (256 MiB for colors and another 64 MiB for masks such as
+    /// text, less if the device limits textures to a smaller size), an atlas the graphics memory has no room for, or
     /// millions of shapes. Later, smaller scenes work again.
     Limit(String),
 }
@@ -226,8 +226,21 @@ type WakeHook = std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>;
 /// that at most one generation of them is alive besides the current one.
 const LARGE: u64 = 4 * 1024 * 1024;
 
+/// Masks and colors live on separate sheets. A scene can bind the pages of
+/// both, so the kind of image never splits a draw.
+const FORMATS: [TextureFormat; 2] = [TextureFormat::R8Unorm, TextureFormat::Rgba8Unorm];
+const TEXTURES: usize = FORMATS.len() * PAGES;
+fn kind(image: &Pixels) -> usize {
+    match image.data {
+        Data::Mask(_) => 0,
+        Data::Color(_) => 1,
+    }
+}
+fn texel(format: TextureFormat) -> u32 {
+    format.block_copy_size(None).unwrap_or(4)
+}
 fn bytes(t: &Texture) -> u64 {
-    u64::from(t.width()) * u64::from(t.height()) * 4
+    u64::from(t.width()) * u64::from(t.height()) * u64::from(texel(t.format()))
 }
 
 struct Renderer {
@@ -239,9 +252,10 @@ struct Renderer {
     instances: Vec<InstanceData>,
     buffer: Option<Buffer>,
     buffer_policy: AtlasPolicy,
-    sheet: Sheet,
+    /// In the order of [`FORMATS`].
+    sheets: [Sheet; 2],
     /// Textures by page id.
-    textures: Vec<(u64, Texture)>,
+    textures: [Vec<(u64, Texture)>; 2],
     group: Option<BindGroup>,
     /// Bound in place of missing pages.
     empty: Texture,
@@ -257,7 +271,7 @@ struct Renderer {
     pending: std::collections::VecDeque<SubmissionIndex>,
 }
 
-fn page(device: &Device, width: u32, height: u32) -> Texture {
+fn page(device: &Device, format: TextureFormat, width: u32, height: u32) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some("image atlas"),
         size: Extent3d {
@@ -268,7 +282,7 @@ fn page(device: &Device, width: u32, height: u32) -> Texture {
         mip_level_count: 1,
         sample_count: 1,
         dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
+        format,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     })
@@ -316,7 +330,7 @@ impl Renderer {
             return Err(e.to_string());
         }
         let side = device.limits().max_texture_dimension_2d.min(SIDE);
-        let empty = page(&device, 1, 1);
+        let empty = page(&device, FORMATS[1], 1, 1);
         let uniform = device.create_buffer(&BufferDescriptor {
             label: None,
             size: 16,
@@ -333,8 +347,8 @@ impl Renderer {
             buffer: None,
             buffer_policy: AtlasPolicy::default(),
             pending: Default::default(),
-            sheet: Sheet::new(side),
-            textures: Vec::new(),
+            sheets: [Sheet::new(side), Sheet::new(side)],
+            textures: Default::default(),
             group: None,
             empty,
             uniform,
@@ -351,26 +365,32 @@ impl Renderer {
         self.lost.load(Ordering::Acquire)
     }
     fn atlas_bytes(&self) -> u64 {
-        self.textures.iter().map(|(_, t)| bytes(t)).sum()
+        self.textures.iter().flatten().map(|(_, t)| bytes(t)).sum()
     }
     fn draw(&mut self, scene: &Scene, view: &TextureView) -> std::result::Result<(), PresentError> {
         // Every image of the scene is known before anything is placed, so
         // making room never hits an image that is still needed.
-        self.sheet.begin();
+        self.sheets.iter_mut().for_each(Sheet::begin);
         for item in &scene.items {
             if let Some(im) = &item.image {
-                for (tile, part) in Sheet::tiles(self.sheet.side, im.size(), item.visible()) {
-                    self.sheet.want(im, tile, part);
+                let sheet = &mut self.sheets[kind(im)];
+                for (tile, part) in Sheet::tiles(sheet.side, (im.width, im.height), item.visible())
+                {
+                    sheet.want(im, tile, part);
                 }
             }
         }
-        self.sheet
-            .commit()
-            .map_err(|_| PresentError::Limit("visible images exceed the atlas budget".into()))?;
+        for sheet in &mut self.sheets {
+            if sheet.commit().is_err() {
+                self.reset_atlas();
+                let reason = "visible images exceed the atlas budget";
+                return Err(PresentError::Limit(reason.into()));
+            }
+        }
         self.collect(scene);
         let bytes = self.instances.len() as u64 * size_of::<InstanceData>() as u64;
         if bytes > self.device.limits().max_buffer_size.min(1 << 28) {
-            self.sheet.clear();
+            self.reset_atlas();
             return Err(PresentError::Limit("too many shapes".into()));
         }
         self.update_atlas()?;
@@ -379,6 +399,11 @@ impl Renderer {
             return Err(PresentError::DeviceLost("lost while drawing".into()));
         }
         Ok(())
+    }
+    fn reset_atlas(&mut self) {
+        self.sheets.iter_mut().for_each(Sheet::clear);
+        self.textures = Default::default();
+        self.group = None;
     }
     fn collect(&mut self, scene: &Scene) {
         self.instances.clear();
@@ -396,12 +421,16 @@ impl Renderer {
                 push(item.clip, 0., 0., 0);
                 continue;
             };
-            for (tile, [x, y, w, h]) in Sheet::tiles(self.sheet.side, im.size(), item.visible()) {
+            let kind = kind(im);
+            let sheet = &self.sheets[kind];
+            for (tile, [x, y, w, h]) in
+                Sheet::tiles(sheet.side, (im.width, im.height), item.visible())
+            {
                 let part = Rect::new(r.x + x as f32, r.y + y as f32, w as f32, h as f32);
                 if let Some(clip) = item.clip.intersect(part) {
-                    let (page, px, py, [sx, sy, ..]) = self.sheet.find(im, tile);
+                    let (page, px, py, [sx, sy, ..]) = sheet.find(im, tile);
                     let (u, v) = (px as f32 - sx as f32, py as f32 - sy as f32);
-                    push(clip, u, v, page as u32 + 1);
+                    push(clip, u, v, (kind * PAGES + page) as u32 + 1);
                 }
             }
         }
@@ -409,20 +438,22 @@ impl Renderer {
     /// Bring textures in line with the pages and write new images.
     fn update_atlas(&mut self) -> std::result::Result<(), PresentError> {
         let mut retired = 0;
-        let pages = &self.sheet.pages;
-        self.textures.retain(|(id, t)| {
-            let keep = pages.iter().any(|p| p.id == *id);
-            if !keep {
-                retired += bytes(t);
-                self.group = None;
-            }
-            keep
-        });
-        self.uploaded = self
-            .sheet
-            .uploads()
-            .map(|u| u64::from(u.part[2]) * u64::from(u.part[3]) * 4)
-            .sum();
+        self.uploaded = 0;
+        for (kind, sheet) in self.sheets.iter().enumerate() {
+            self.textures[kind].retain(|(id, t)| {
+                let keep = sheet.pages.iter().any(|p| p.id == *id);
+                if !keep {
+                    retired += bytes(t);
+                    self.group = None;
+                }
+                keep
+            });
+            let texels = sheet
+                .uploads()
+                .map(|u| u64::from(u.part[2]) * u64::from(u.part[3]))
+                .sum::<u64>();
+            self.uploaded += texels * u64::from(texel(FORMATS[kind]));
+        }
         // Released textures and staging buffers live until the GPU is done
         // with them. Vulkan drivers also keep them reserved, so large ones are
         // drained before new ones are created.
@@ -430,32 +461,32 @@ impl Renderer {
         self.throttle(self.vulkan && drain && !self.pending.is_empty())
             .map_err(|e| PresentError::DeviceLost(e.to_string()))?;
         let device = &self.device;
-        for p in &self.sheet.pages {
-            if self.textures.iter().any(|(id, _)| *id == p.id) {
-                continue;
-            }
-            device.push_error_scope(ErrorFilter::OutOfMemory);
-            let texture = page(device, p.width, p.height);
-            if let Some(e) = pollster::block_on(device.pop_error_scope()) {
-                self.sheet.clear();
-                self.textures.clear();
+        for (kind, sheet) in self.sheets.iter().enumerate() {
+            for p in &sheet.pages {
+                if self.textures[kind].iter().any(|(id, _)| *id == p.id) {
+                    continue;
+                }
+                device.push_error_scope(ErrorFilter::OutOfMemory);
+                let texture = page(device, FORMATS[kind], p.width, p.height);
+                if let Some(e) = pollster::block_on(device.pop_error_scope()) {
+                    self.reset_atlas();
+                    return Err(PresentError::Limit(e.to_string()));
+                }
+                self.textures[kind].push((p.id, texture));
                 self.group = None;
-                return Err(PresentError::Limit(e.to_string()));
             }
-            self.textures.push((p.id, texture));
-            self.group = None;
         }
-        let texture = |page: usize| {
-            let id = self.sheet.pages.get(page)?.id;
-            Some(&self.textures.iter().find(|(t, _)| *t == id)?.1)
+        let texture = |kind: usize, page: usize| {
+            let id = self.sheets[kind].pages.get(page)?.id;
+            Some(&self.textures[kind].iter().find(|(t, _)| *t == id)?.1)
         };
         if self.group.is_none() {
-            let views: [_; PAGES] = std::array::from_fn(|i| {
-                texture(i)
+            let views: [_; TEXTURES] = std::array::from_fn(|i| {
+                texture(i / PAGES, i % PAGES)
                     .unwrap_or(&self.empty)
                     .create_view(&Default::default())
             });
-            let entries: [_; PAGES + 1] = std::array::from_fn(|i| BindGroupEntry {
+            let entries: [_; TEXTURES + 1] = std::array::from_fn(|i| BindGroupEntry {
                 binding: i as u32,
                 resource: match i.checked_sub(1) {
                     Some(i) => BindingResource::TextureView(&views[i]),
@@ -468,11 +499,19 @@ impl Renderer {
                 entries: &entries,
             }));
         }
-        for u in self.sheet.uploads() {
+        for (kind, u) in (0..)
+            .zip(&self.sheets)
+            .flat_map(|(k, s)| s.uploads().map(move |u| (k, u)))
+        {
             let [sx, sy, width, height] = u.part;
+            let (data, texel): (&[u8], u32) = match &u.image.data {
+                Data::Color(v) => (bytemuck::cast_slice(v), 4),
+                Data::Mask(v) => (v, 1),
+            };
+            let row = u.image.width * texel;
             self.queue.write_texture(
                 TexelCopyTextureInfo {
-                    texture: texture(u.page).expect("every page has a texture"),
+                    texture: texture(kind, u.page).expect("every page has a texture"),
                     mip_level: 0,
                     origin: Origin3d {
                         x: u.x,
@@ -481,10 +520,10 @@ impl Renderer {
                     },
                     aspect: TextureAspect::All,
                 },
-                bytemuck::cast_slice(&u.image.pixels),
+                data,
                 TexelCopyBufferLayout {
-                    offset: (u64::from(sy) * u64::from(u.image.width) + u64::from(sx)) * 4,
-                    bytes_per_row: Some(u.image.width * 4),
+                    offset: u64::from(sy) * u64::from(row) + u64::from(sx * texel),
+                    bytes_per_row: Some(row),
                     rows_per_image: None,
                 },
                 Extent3d {

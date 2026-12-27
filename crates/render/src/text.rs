@@ -1,14 +1,17 @@
 //! Cache shaped and rasterized single-line labels independently of position.
 use super::*;
 use crate::cache::{Cache, ENTRY};
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Wrap};
+use cosmic_text::{
+    Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage, Wrap,
+};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
 };
 
-/// Text, size bits, how a width limit was applied and color.
-type Params = (u32, Fit, Rgba);
+/// Text, size bits, how a width limit was applied and, only for text with
+/// color glyphs, the color of its other glyphs.
+type Params = (u32, Fit, Option<[u8; 3]>);
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 enum Fit {
     Natural,
@@ -66,7 +69,8 @@ pub struct Text {
     fonts: FontSystem,
     glyphs: SwashCache,
     glyph_bytes: usize,
-    images: Cache<Key, Arc<Image>>,
+    /// `None` marks text whose pixels depend on the color.
+    images: Cache<Key, Option<Arc<Pixels>>>,
     family: Option<String>,
     spans: Cache<SpanKey, Arc<[(f32, f32)]>>,
 }
@@ -159,7 +163,7 @@ impl Text {
         // Neither lookup shapes text, so narrow columns cost no more than
         // wide ones once a frame has been drawn.
         if let Some(image) = self.cached(label, size, Fit::Natural, color)
-            && image.width <= limit
+            && image.size().0 <= limit
         {
             return Some(image);
         }
@@ -189,7 +193,7 @@ impl Text {
         let mut short = label[..end].trim_end().to_owned();
         short.push('…');
         let image = self.raster(&short, size, color)?;
-        self.store(label, size, Fit::Elided(limit), color, &image);
+        self.store(label, size, Fit::Elided(limit), &image);
         Some(image)
     }
     /// Physical line advance and line box height, without rasterizing.
@@ -200,7 +204,7 @@ impl Text {
     }
     /// Pixel data currently owned by the bitmap cache.
     pub fn cached_bytes(&self) -> usize {
-        self.images.values().map(|i| size_of_val(&*i.pixels)).sum()
+        self.images.values().flatten().map(|p| p.bytes()).sum()
     }
     /// UTF-8 byte indices, physical coordinates. Uses the label shaping settings.
     pub fn line_geometry(
@@ -244,7 +248,7 @@ impl Text {
         }
         let (wanted, limit) = (size, width as u32);
         if let Some(image) = self.cached(label, wanted, Fit::Natural, color)
-            && image.width <= limit
+            && image.size().0 <= limit
         {
             return Some(image);
         }
@@ -265,7 +269,7 @@ impl Text {
             return self.label(label, size, color);
         }
         let image = self.raster(label, size, color)?;
-        self.store(label, wanted, Fit::Shrunk(limit), color, &image);
+        self.store(label, wanted, Fit::Shrunk(limit), &image);
         Some(image)
     }
     pub fn label(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
@@ -273,19 +277,31 @@ impl Text {
             return Some(image);
         }
         let image = self.raster(label, size, color)?;
-        self.store(label, size, Fit::Natural, color, &image);
+        self.store(label, size, Fit::Natural, &image);
         Some(image)
     }
     fn cached(&mut self, text: &str, size: f32, fit: Fit, color: Rgba) -> Option<Arc<Image>> {
-        let key = (text, (size.to_bits(), fit, color));
-        self.images.get(&key as &dyn Parts).cloned()
+        let mut key = (text, (size.to_bits(), fit, None));
+        let mut found = self.images.get(&key as &dyn Parts)?.clone();
+        if found.is_none() {
+            let [r, g, b, _] = color;
+            key.1.2 = Some([r, g, b]);
+            found = self.images.get(&key as &dyn Parts)?.clone();
+        }
+        Some(Arc::new(Image {
+            pixels: found?,
+            tint: color,
+        }))
     }
-    fn store(&mut self, text: &str, size: f32, fit: Fit, color: Rgba, image: &Arc<Image>) {
-        self.images.insert(
-            Key(text.into(), (size.to_bits(), fit, color)),
-            image.clone(),
-            text.len() + size_of_val(&*image.pixels),
-        );
+    fn store(&mut self, text: &str, size: f32, fit: Fit, image: &Image) {
+        let mut key = Key(text.into(), (size.to_bits(), fit, None));
+        if let Data::Color(_) = image.pixels.data {
+            self.images.insert(key, None, text.len());
+            let [r, g, b, _] = image.tint;
+            key = Key(text.into(), (size.to_bits(), fit, Some([r, g, b])));
+        }
+        let bytes = text.len() + image.pixels.bytes();
+        self.images.insert(key, Some(image.pixels.clone()), bytes);
     }
 
     fn raster(&mut self, label: &str, size: f32, color: Rgba) -> Option<Arc<Image>> {
@@ -293,43 +309,26 @@ impl Text {
             return None;
         }
         let height = (size * 1.4).ceil() as u32;
-        let mut buf = self.shape(label, size)?;
+        let buf = self.shape(label, size)?;
         let width = buf.layout_runs().next()?.line_w.ceil() as u32;
         if width == 0 || width > 16384 {
             return None;
         }
         let known = self.glyphs.image_cache.len();
-        let mut pixels = vec![[0; 4]; (width * height) as usize];
-        let [r, g, b, a] = color;
-        buf.draw(
-            &mut self.fonts,
-            &mut self.glyphs,
-            Color::rgb(r, g, b),
-            |x, y, w, h, c| {
-                for py in y.max(0)..(y + h as i32).min(height as i32) {
-                    for px in x.max(0)..(x + w as i32).min(width as i32) {
-                        let dst = &mut pixels[(py as u32 * width + px as u32) as usize];
-                        // Glyph masks carry coverage only, so the opacity of
-                        // the requested color is applied here.
-                        let [red, green, blue, alpha] = c.as_rgba();
-                        let alpha = (alpha as u32 * a as u32 / 255) as u8;
-                        let old = dst[3] as u32 * (255 - alpha as u32) / 255;
-                        let total = alpha as u32 + old;
-                        if total > 0 {
-                            let mix = |v: u8, prev: u8| {
-                                ((v as u32 * alpha as u32 + prev as u32 * old) / total) as u8
-                            };
-                            *dst = [
-                                mix(red, dst[0]),
-                                mix(green, dst[1]),
-                                mix(blue, dst[2]),
-                                total as u8,
-                            ];
-                        }
-                    }
+        let mut canvas = Canvas {
+            width: width as i32,
+            height: height as i32,
+            color,
+            data: Data::Mask(vec![0; (width * height) as usize]),
+        };
+        for run in buf.layout_runs() {
+            for glyph in run.glyphs {
+                let at = glyph.physical((0., run.line_y), 1.);
+                if let Some(glyph) = self.glyphs.get_image(&mut self.fonts, at.cache_key) {
+                    canvas.draw(at.x, at.y, glyph);
                 }
-            },
-        );
+            }
+        }
         // Glyph bitmaps only speed up new labels, so losing them all at once
         // costs no more than drawing their glyphs again. New ones cannot
         // exceed the em box by much, which is precise enough for a budget.
@@ -339,12 +338,81 @@ impl Text {
             self.glyphs = SwashCache::new();
             self.glyph_bytes = 0;
         }
-        Some(Arc::new(Image::new(width, height, pixels)?))
+        Some(Arc::new(Image {
+            pixels: Arc::new(Pixels::new(width, height, canvas.data)?),
+            tint: color,
+        }))
+    }
+}
+
+/// Collects glyphs as coverage and changes to colors at the first glyph that
+/// brings its own.
+struct Canvas {
+    width: i32,
+    height: i32,
+    color: Rgba,
+    data: Data,
+}
+impl Canvas {
+    fn draw(&mut self, x: i32, y: i32, glyph: &SwashImage) {
+        let colored = glyph.content == SwashContent::Color;
+        let [r, g, b, _] = self.color;
+        if let (true, Data::Mask(mask)) = (colored, &self.data) {
+            self.data = Data::Color(mask.iter().map(|&a| [r, g, b, a]).collect());
+        }
+        let (x, y) = (x + glyph.placement.left, y - glyph.placement.top);
+        let (w, h) = (glyph.placement.width as i32, glyph.placement.height as i32);
+        let (left, right) = ((-x).max(0), w.min(self.width - x));
+        if left >= right {
+            return;
+        }
+        let texel = if colored { 4 } else { 1 };
+        for row in (-y).max(0)..h.min(self.height - y) {
+            let source = ((row * w + left) * texel) as usize..((row * w + right) * texel) as usize;
+            let Some(source) = glyph.data.get(source) else {
+                return;
+            };
+            let start = ((y + row) * self.width + x + left) as usize;
+            let target = start..start + (right - left) as usize;
+            match &mut self.data {
+                Data::Mask(mask) => {
+                    for (dst, &a) in mask[target].iter_mut().zip(source) {
+                        *dst = a + under(*dst, a) as u8;
+                    }
+                }
+                Data::Color(pixels) if colored => {
+                    for (dst, &src) in pixels[target].iter_mut().zip(source.as_chunks().0) {
+                        over(dst, src);
+                    }
+                }
+                Data::Color(pixels) => {
+                    for (dst, &a) in pixels[target].iter_mut().zip(source) {
+                        over(dst, [r, g, b, a]);
+                    }
+                }
+            }
+        }
+    }
+}
+/// What remains of an alpha below another one.
+fn under(below: u8, alpha: u8) -> u32 {
+    below as u32 * (255 - alpha as u32) / 255
+}
+fn over(dst: &mut Rgba, [r, g, b, a]: Rgba) {
+    let old = under(dst[3], a);
+    let total = a as u32 + old;
+    if total > 0 {
+        let mix = |v: u8, prev: u8| ((v as u32 * a as u32 + prev as u32 * old) / total) as u8;
+        *dst = [mix(r, dst[0]), mix(g, dst[1]), mix(b, dst[2]), total as u8];
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Nothing was rasterized again.
+    fn same(a: &Image, b: &Image) -> bool {
+        Arc::ptr_eq(&a.pixels, &b.pixels)
+    }
     #[test]
     fn fit_before_bitmap_allocation() {
         let mut t = Text::default();
@@ -353,10 +421,10 @@ mod tests {
         assert!(width > 16384. && height >= 120.);
         assert_eq!(t.cached_bytes(), 0);
         let image = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
-        assert!(image.width <= 1000);
-        assert_eq!(t.cached_bytes(), image.pixels.len() * 4);
+        assert!(image.size().0 <= 1000);
+        assert_eq!(t.cached_bytes(), image.pixels.bytes());
         let again = t.fitted_label(&line, 120., rgb(0), 1000.).unwrap();
-        assert!(Arc::ptr_eq(&image, &again));
+        assert!(same(&image, &again));
     }
     #[test]
     fn translucent_colors_dim_glyphs() {
@@ -365,7 +433,7 @@ mod tests {
             let mut color = rgb(0x336699);
             color[3] = alpha;
             let image = t.label("MWH", 40., color).unwrap();
-            image.pixels.iter().map(|p| p[3]).max().unwrap()
+            image.rgba().iter().map(|p| p[3]).max().unwrap()
         };
         assert_eq!(peak(255), 255);
         assert_eq!(peak(100), 100);
@@ -378,10 +446,10 @@ mod tests {
         let full = t.label(long, 20., rgb(0)).unwrap();
         for width in [40., 90., 200., 5000.] {
             let image = t.elided_label(long, 20., rgb(0), width).unwrap();
-            assert_eq!(image.height, full.height);
-            assert!(image.width as f32 <= width, "{} {width}", image.width);
+            assert_eq!(image.size().1, full.size().1);
+            assert!(image.size().0 as f32 <= width, "{} {width}", image.size().0);
             let again = t.elided_label(long, 20., rgb(0), width).unwrap();
-            assert!(Arc::ptr_eq(&image, &again));
+            assert!(same(&image, &again));
         }
         let marks = t.spans(long, 20., &[(0, 2), (3, 8)]);
         assert_eq!(marks.len(), 2);
@@ -412,8 +480,8 @@ mod tests {
                 if frame == 0 {
                     first = draw;
                 } else {
-                    let same = |(a, b): (&_, &_)| Arc::ptr_eq(a, b);
-                    assert!(first.iter().zip(&draw).all(same), "{announced} {frame}");
+                    let all = first.iter().zip(&draw).all(|(a, b)| same(a, b));
+                    assert!(all, "{announced} {frame}");
                 }
             }
         }
@@ -430,16 +498,48 @@ mod tests {
         assert!(t.cached_bytes() <= 12 * MIB, "{}", t.cached_bytes());
     }
     #[test]
+    fn colors_share_one_mask() {
+        let mut t = Text::default();
+        let dark = t.label("Tint", 20., rgb(0x102030)).unwrap();
+        let bytes = t.cached_bytes();
+        let light = t.label("Tint", 20., [250, 240, 230, 128]).unwrap();
+        assert!(same(&dark, &light) && t.cached_bytes() == bytes);
+        assert_eq!(bytes, (dark.size().0 * dark.size().1) as usize);
+        for (d, l) in dark.rgba().iter().zip(light.rgba()) {
+            assert_eq!(
+                (d[..3].to_vec(), l[..3].to_vec()),
+                (vec![16, 32, 48], vec![250, 240, 230])
+            );
+            assert_eq!(l[3], ((d[3] as u32 * 128 + 127) / 255) as u8);
+        }
+    }
+    #[test]
+    fn color_glyphs_keep_their_colors() {
+        let mut t = Text::default();
+        let mut get = |color| t.label("a\u{1F600}", 32., color).unwrap();
+        let red = get(rgb(0xff0000));
+        if let Data::Mask(_) = red.pixels.data {
+            return; // No color font is installed.
+        }
+        let blue = get(rgb(0x0000ff));
+        assert!(!same(&red, &blue) && same(&red, &get([255, 0, 0, 50])));
+        // The letter follows the color, the emoji does not.
+        let (red, blue) = (red.rgba(), blue.rgba());
+        let shared = red.iter().zip(&blue).filter(|(a, b)| a == b && a[3] > 0);
+        assert!(shared.count() > 100);
+        assert!(red.contains(&[255, 0, 0, 255]) && blue.contains(&[0, 0, 255, 255]));
+    }
+    #[test]
     fn system_font_and_cache() {
         let mut t = Text::default();
         let mut get = || t.label("İşlem 42", 20., rgb(0x123456)).unwrap();
         let a = get();
-        assert!(a.pixels.iter().any(|p| p[3] > 0));
-        assert!(Arc::ptr_eq(&a, &get()));
+        assert!(a.rgba().iter().any(|p| p[3] > 0));
+        assert!(same(&a, &get()));
         let long = t
             .fitted_label("0,3333333333333333333333333333", 50., rgb(0), 230.)
             .unwrap();
-        assert!(long.width <= 230 && long.height < 70);
+        assert!(long.size().0 <= 230 && long.size().1 < 70);
         assert!(t.label("x", f32::NAN, [0; 4]).is_none());
     }
 }
