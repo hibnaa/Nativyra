@@ -256,6 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             size: (380, 560),
             minimum: (264, 360),
             software: std::env::args().any(|arg| arg == "--cpu"),
+            ..Default::default()
         },
         ui,
         app,

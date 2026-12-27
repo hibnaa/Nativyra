@@ -3,8 +3,8 @@ pub use nativyra_core::{Rect, Viewport};
 pub use nativyra_layout::{Axis, Flow, Grid, Stack, Track};
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
-    Activation, Align, Edit, Id, Input, Phase, Propagation, Response, Style, TextSignal, Theme,
-    Tokens, Ui, VirtualList,
+    Activation, Align, Cursor, Edit, Id, Ink, Input, Kind, Menu, MenuItem, Paint, Phase, Piece,
+    Propagation, Response, Scrollbar, Style, TextSignal, Theme, Tokens, Ui, VirtualList,
 };
 pub use winit::keyboard::{Key, NamedKey};
 
@@ -37,6 +37,41 @@ pub trait Application {
     }
     /// Return true when a shortcut changed the view.
     fn shortcut(&mut self, ui: &mut Ui, key: &Key) -> bool;
+    /// Keys not used by a focused text field, with modifiers. The default
+    /// forwards to `shortcut`.
+    fn key(&mut self, ui: &mut Ui, key: &Key, _modifiers: Modifiers) -> bool {
+        self.shortcut(ui, key)
+    }
+    /// Secondary button press on a control. Return true to redraw.
+    fn context(&mut self, _ui: &mut Ui, _id: Id) -> bool {
+        false
+    }
+    /// Called on press and on every move while the primary button is held.
+    fn drag(&mut self, _ui: &mut Ui, _id: Id, _x: f32, _y: f32) -> bool {
+        false
+    }
+    /// The primary button was released or its capture was cancelled.
+    fn drag_end(&mut self, _ui: &mut Ui) {}
+    /// A press outside the modal group set with `Ui::set_modal`.
+    fn dismiss(&mut self, _ui: &mut Ui) -> bool {
+        false
+    }
+    /// A file or folder was dropped on the window. Called once per item.
+    fn dropped(&mut self, _ui: &mut Ui, _path: &std::path::Path) -> bool {
+        false
+    }
+    /// The desktop prefers dark or light. Called before the first frame, when
+    /// known, and after changes.
+    fn system_theme(&mut self, _ui: &mut Ui, _dark: bool) -> bool {
+        false
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    /// Command on macOS, Control elsewhere.
+    pub command: bool,
+    pub alt: bool,
 }
 
 pub struct WindowOptions {
@@ -44,6 +79,10 @@ pub struct WindowOptions {
     pub size: (u32, u32),
     pub minimum: (u32, u32),
     pub software: bool,
+    /// Preferred installed font family.
+    pub font: Option<String>,
+    /// Straight RGBA pixels with width and height.
+    pub icon: Option<(Vec<u8>, u32, u32)>,
 }
 impl Default for WindowOptions {
     fn default() -> Self {
@@ -52,6 +91,8 @@ impl Default for WindowOptions {
             size: (800, 600),
             minimum: (1, 1),
             software: false,
+            font: None,
+            icon: None,
         }
     }
 }

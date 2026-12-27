@@ -117,6 +117,7 @@ struct Host<A> {
     modifiers: winit::keyboard::ModifiersState,
     clipboard: Option<arboard::Clipboard>,
     ime_target: Option<Id>,
+    dragging: bool,
     pointer: Option<(f32, f32)>,
     app: A,
     ui: Ui,
@@ -132,7 +133,10 @@ impl<A: Application> Host<A> {
             .with_visible(false)
             .with_title(&o.title)
             .with_inner_size(LogicalSize::new(o.size.0, o.size.1))
-            .with_min_inner_size(LogicalSize::new(o.minimum.0, o.minimum.1));
+            .with_min_inner_size(LogicalSize::new(o.minimum.0, o.minimum.1))
+            .with_window_icon(o.icon.as_ref().and_then(|(pixels, w, h)| {
+                winit::window::Icon::from_rgba(pixels.clone(), *w, *h).ok()
+            }));
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, self.proxy.clone());
         let backend = Backend::new(&window, o.software)?;
@@ -141,6 +145,10 @@ impl<A: Application> Host<A> {
             backend,
             window: window.clone(),
         });
+        if let Some(theme) = window.theme() {
+            let dark = theme == winit::window::Theme::Dark;
+            self.app.system_theme(&mut self.ui, dark);
+        }
         window.set_visible(true);
         self.resize();
         Ok(())
@@ -162,7 +170,34 @@ impl<A: Application> Host<A> {
             w.request_redraw()
         }
     }
-    fn dispatch(&mut self, response: Response) {
+    /// Redraw after an application callback reported a change.
+    fn changed(&mut self, changed: bool) {
+        if changed {
+            self.dispatch(Response {
+                changed,
+                ..Default::default()
+            });
+        }
+    }
+    fn end_drag(&mut self) {
+        if std::mem::take(&mut self.dragging) {
+            self.app.drag_end(&mut self.ui);
+        }
+    }
+    fn drag(&mut self) -> bool {
+        let (Some(id), Some((x, y))) = (self.ui.pressed(), self.pointer) else {
+            return false;
+        };
+        self.dragging = true;
+        !self.ui.dragging_text() && self.app.drag(&mut self.ui, id, x, y)
+    }
+    fn dispatch(&mut self, mut response: Response) {
+        if response.outside {
+            response.changed |= self.app.dismiss(&mut self.ui);
+        }
+        if let Some(id) = response.secondary {
+            response.changed |= self.app.context(&mut self.ui, id);
+        }
         if let Some(id) = response.activated {
             self.ui
                 .route_activation(id, |ui, event| self.app.route(ui, event));
@@ -192,10 +227,7 @@ impl<A: Application> Host<A> {
             {
                 self.app.edited(&mut self.ui, id);
             }
-            self.dispatch(Response {
-                changed: true,
-                activated: None,
-            });
+            self.changed(true);
         }
     }
     fn editing_key(&mut self, event: &KeyEvent) -> bool {
@@ -211,7 +243,9 @@ impl<A: Application> Host<A> {
             let Key::Character(key) = &event.logical_key else {
                 return false;
             };
-            match key.to_ascii_lowercase().as_str() {
+            match key.to_lowercase().as_str() {
+                // Without a selection the application may copy something else.
+                "c" if self.ui.selected_text().is_none_or(str::is_empty) => return false,
                 "a" => self.edit(Edit::SelectAll),
                 action @ ("x" | "c" | "v") => {
                     if self.clipboard.is_none() {
@@ -224,10 +258,7 @@ impl<A: Application> Host<A> {
                         if let Some(id) = self.ui.editing() {
                             self.app.edited(&mut self.ui, id);
                         }
-                        self.dispatch(Response {
-                            changed: true,
-                            activated: None,
-                        });
+                        self.changed(true);
                     }
                 }
                 _ => return false,
@@ -241,7 +272,12 @@ impl<A: Application> Host<A> {
             Key::Named(NamedKey::End) => self.edit(Edit::End),
             Key::Named(NamedKey::Backspace) => self.edit(Edit::Backspace),
             Key::Named(NamedKey::Delete) => self.edit(Edit::Delete),
-            Key::Named(NamedKey::Escape) => self.edit(Edit::Cancel),
+            Key::Named(NamedKey::Escape) => {
+                if !self.ui.edit(Edit::Cancel, false) {
+                    return false;
+                }
+                self.changed(true);
+            }
             Key::Character(_) | Key::Named(NamedKey::Space) => {
                 if let Some(text) = &event.text
                     && !text.is_empty()
@@ -322,10 +358,7 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
             Event::Access(event) => event,
             Event::Wake(id) => {
                 if self.ui.resolve(id.raw()).is_some() && self.app.wake(&mut self.ui, id) {
-                    self.dispatch(Response {
-                        changed: true,
-                        activated: None,
-                    });
+                    self.changed(true);
                 }
                 return;
             }
@@ -350,6 +383,16 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
             AccessEvent::AccessibilityDeactivated => {}
         }
     }
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(text) = self.ui.take_copy() {
+            if self.clipboard.is_none() {
+                self.clipboard = arboard::Clipboard::new().ok();
+            }
+            if let Some(clipboard) = &mut self.clipboard {
+                clipboard.write(&text);
+            }
+        }
+    }
     fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(n) = self.native.as_mut() else {
             return;
@@ -370,6 +413,7 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
             WindowEvent::Focused(false) => {
                 self.modifiers = Default::default();
                 self.pointer = None;
+                self.end_drag();
                 self.input(Input::Cancel)
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -387,14 +431,13 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                         response.changed = true;
                     }
                     if response.changed {
-                        n.window.set_cursor(if self.ui.hovering_text() {
-                            CursorIcon::Text
-                        } else if self.ui.hovered().is_some() {
-                            CursorIcon::Pointer
-                        } else {
-                            CursorIcon::Default
+                        n.window.set_cursor(match self.ui.cursor() {
+                            Cursor::Text => CursorIcon::Text,
+                            Cursor::Hand => CursorIcon::Pointer,
+                            Cursor::Default => CursorIcon::Default,
                         })
                     }
+                    response.changed |= self.drag();
                     self.dispatch(response)
                 }
             }
@@ -404,10 +447,7 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                     MouseScrollDelta::PixelDelta(p) => -p.y / n.window.scale_factor(),
                 };
                 if dy.is_finite() && dy != 0. && self.app.scroll(&mut self.ui, dy) {
-                    self.dispatch(Response {
-                        changed: true,
-                        activated: None,
-                    });
+                    self.changed(true);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -432,10 +472,26 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                         );
                         response.changed = true;
                     }
+                    response.changed |= self.drag();
                     self.dispatch(response)
                 } else {
+                    self.end_drag();
                     self.input(Input::Up)
                 }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => self.input(Input::Secondary),
+            WindowEvent::DroppedFile(path) => {
+                let changed = self.app.dropped(&mut self.ui, &path);
+                self.changed(changed);
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                let dark = theme == winit::window::Theme::Dark;
+                let changed = self.app.system_theme(&mut self.ui, dark);
+                self.changed(changed);
             }
             WindowEvent::Ime(event)
                 if self.ime_target.is_some() && self.ui.editing() == self.ime_target =>
@@ -464,11 +520,20 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
                     }),
                     Key::Named(NamedKey::Space) if !event.repeat => self.input(Input::Activate),
                     key => {
-                        if self.app.shortcut(&mut self.ui, &key) {
-                            self.dispatch(Response {
-                                changed: true,
-                                activated: None,
-                            })
+                        if self.app.key(
+                            &mut self.ui,
+                            &key,
+                            Modifiers {
+                                shift: self.modifiers.shift_key(),
+                                command: if cfg!(target_os = "macos") {
+                                    self.modifiers.super_key()
+                                } else {
+                                    self.modifiers.control_key()
+                                },
+                                alt: self.modifiers.alt_key(),
+                            },
+                        ) {
+                            self.changed(true);
                         } else if key == Key::Named(NamedKey::Enter) && !event.repeat {
                             self.input(Input::Activate)
                         }
@@ -480,12 +545,23 @@ impl<A: Application> ApplicationHandler<Event> for Host<A> {
     }
 }
 
+fn load_text(font: Option<String>) -> Text {
+    let mut text = Text::default();
+    if let Some(name) = font {
+        text.set_family(&name);
+    }
+    text
+}
 /// Run a single desktop window on the process main thread.
 pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> {
     // Overlap system font enumeration with window and device creation.
     let fonts = std::thread::Builder::new()
         .name("nativyra-fonts".into())
-        .spawn(Text::default);
+        .spawn({
+            let font = options.font.clone();
+            move || load_text(font)
+        });
+    let font = options.font.clone();
     let events = EventLoop::<Event>::with_user_event().build()?;
     events.set_control_flow(ControlFlow::Wait);
     let mut host = Host {
@@ -502,6 +578,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
         modifiers: Default::default(),
         clipboard: None,
         ime_target: None,
+        dragging: false,
         pointer: None,
         app,
         ui,
@@ -509,7 +586,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
             Ok(worker) => worker
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(_) => Text::default(),
+            Err(_) => load_text(font),
         })),
         options,
         error: None,

@@ -40,6 +40,11 @@ pub struct Worker<I, O> {
     current: Cancellation,
 }
 impl Dispatcher {
+    /// Request `Application::wake` for a target from any thread. Returns false
+    /// after the event loop has ended.
+    pub fn wake(&self, target: Id) -> bool {
+        (self.0)(target)
+    }
     pub fn worker<I: Send + std::panic::UnwindSafe + 'static, O: Send + 'static>(
         &self,
         target: Id,
