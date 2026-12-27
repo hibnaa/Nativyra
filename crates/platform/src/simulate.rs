@@ -7,6 +7,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::ClientToScreen,
     System::Threading::GetCurrentProcessId,
     UI::{
+        Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW},
         Input::Pointer::{
             InitializeTouchInjection, InjectTouchInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT,
             POINTER_FLAG_INRANGE, POINTER_FLAG_UP, POINTER_FLAG_UPDATE, POINTER_TOUCH_INFO,
@@ -14,10 +15,10 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
-            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION, WM_MOUSEHWHEEL,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
-            WindowFromPoint,
+            PostMessageW, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION,
+            WM_KEYDOWN, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
+            WM_QUERYENDSESSION, WM_SETTINGCHANGE, WindowFromPoint,
         },
     },
 };
@@ -29,6 +30,9 @@ pub enum Event {
     Minimize(bool),
     Resume,
     SettingChange,
+    /// Queue a press and release of a letter or digit key. Text input is
+    /// translated from the queue, so this returns before it is handled.
+    Key(u8),
     /// Physical client coordinates below 32768.
     MouseMove(u16, u16),
     /// The result is false when the application refuses.
@@ -76,6 +80,17 @@ pub fn send(window: isize, event: Event) -> bool {
         Event::MouseMove(x, y) => {
             long = isize::from(x as i16) | isize::from(y as i16) << 16;
             (WM_MOUSEMOVE, 0)
+        }
+        Event::Key(key) => {
+            // SAFETY: neither message carries a pointer.
+            return unsafe {
+                let scan = MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) as isize;
+                let released = scan << 16 | 0xc000_0001;
+                PostMessageW(window as _, WM_KEYDOWN, key.into(), scan << 16 | 1) != 0
+                    // Leave time to queue the translated character.
+                    && { std::thread::sleep(std::time::Duration::from_millis(50)); true }
+                    && PostMessageW(window as _, WM_KEYUP, key.into(), released) != 0
+            };
         }
         Event::SettingChange => (WM_SETTINGCHANGE, 0),
         Event::Resume => (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize),

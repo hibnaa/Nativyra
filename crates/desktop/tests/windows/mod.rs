@@ -14,6 +14,7 @@ const SCENARIOS: &[Scenario] = &[
     ("session", session),
     ("pointer", pointer),
     ("panic", panic),
+    ("many", many),
     ("motion_cpu", || motion(true)),
     ("motion_gpu", || motion(false)),
 ];
@@ -65,7 +66,15 @@ impl Log {
             .count()
     }
     fn wait(&self, entry: &str) {
-        wait(entry, || (self.count(entry) > 0).then_some(()))
+        let mut last = 0;
+        wait(entry, || {
+            let log = self.0.lock().unwrap();
+            if std::env::var_os("NATIVYRA_TEST_LOG").is_some() && log.len() > last {
+                eprintln!("{:?}", &log[last..]);
+                last = log.len();
+            }
+            log.iter().any(|e| e == entry).then_some(())
+        })
     }
 }
 fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
@@ -74,7 +83,10 @@ fn wait<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
         if let Some(value) = ready() {
             return value;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        if Instant::now() >= deadline {
+            eprintln!("timed out waiting for {what}");
+            std::process::exit(7);
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -376,4 +388,130 @@ fn panic() {
     let message = result.expect_err("the panic must reach the caller");
     assert_eq!(message.downcast_ref(), Some(&"expected panic"));
     assert_eq!(log.count("saved"), 1);
+}
+
+/// One of several windows. Its log entries start with its name.
+struct Member {
+    name: &'static str,
+    log: Log,
+    label: Id,
+    window: Option<Window>,
+    fails: bool,
+    names: Vec<(WindowId, &'static str)>,
+}
+impl Member {
+    fn new(name: &'static str, log: &Log) -> (Ui, Self) {
+        let mut ui = Ui::default();
+        let label = ui.button(name, Style::Normal);
+        let member = Self {
+            name,
+            log: log.clone(),
+            label,
+            window: None,
+            fails: false,
+            names: Vec::new(),
+        };
+        (ui, member)
+    }
+    fn note(&self, what: &str) {
+        self.log.add(format!("{} {what}", self.name));
+    }
+    fn open(&mut self, name: &'static str, modal: bool, fails: bool) {
+        let (ui, mut member) = Self::new(name, &self.log);
+        member.fails = fails;
+        let window = self.window.as_ref().unwrap();
+        let options = options(name);
+        let opened = if modal {
+            window.open_modal(options, ui, member)
+        } else {
+            window.open(options, ui, member)
+        };
+        assert!(opened.is_open());
+        self.names.push((opened.id(), name));
+    }
+}
+impl Application for Member {
+    fn connected(&mut self, _: Dispatcher) -> std::io::Result<()> {
+        if self.fails {
+            return Err(std::io::Error::other("no worker"));
+        }
+        Ok(())
+    }
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window);
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        self.note("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, key: &Key) -> bool {
+        match key {
+            Key::Character(k) if k == "t" => self.open("tools", false, false),
+            Key::Character(k) if k == "f" => self.open("broken", false, true),
+            Key::Character(k) if k == "m" => self.open("question", true, false),
+            key => self.note(&format!("{key:?}")),
+        }
+        false
+    }
+    fn hover(&mut self, _: &mut Ui, _: f32, _: f32) -> bool {
+        self.note("hover");
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        if let Event::Closed { window, error } = event {
+            let (_, name) = self.names.iter().find(|(id, _)| *id == window).unwrap();
+            self.note(&format!("saw {name} close, error {error:?}"));
+        }
+        false
+    }
+}
+
+fn many() {
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let main = window("main");
+        seen.wait("main layout");
+        // A failing window reaches its opener and nobody else.
+        simulate::send(main, System::Key(b'F'));
+        seen.wait("main saw broken close, error Some(\"no worker\")");
+
+        simulate::send(main, System::Key(b'T'));
+        let tools = window("tools");
+        seen.wait("tools layout");
+        simulate::send(tools, System::MouseMove(20, 20));
+        assert_eq!(seen.count("tools hover"), 1);
+        assert_eq!(seen.count("main hover"), 0);
+
+        // A modal window blocks its owner but not the others.
+        simulate::send(main, System::Key(b'M'));
+        let question = window("question");
+        seen.wait("question layout");
+        simulate::send(main, System::MouseMove(20, 20));
+        simulate::send(main, System::Close);
+        assert_eq!(seen.count("main hover"), 0);
+        simulate::send(tools, System::MouseMove(30, 30));
+        assert_eq!(seen.count("tools hover"), 2);
+        simulate::send(question, System::Close);
+        seen.wait("main saw question close, error None");
+        simulate::send(main, System::MouseMove(25, 25));
+        assert_eq!(seen.count("main hover"), 1);
+
+        // The tools window outlives the first one, a modal window does not.
+        simulate::send(main, System::Key(b'M'));
+        wait("second question", || {
+            (seen.count("question layout") > 1).then_some(())
+        });
+        simulate::send(main, System::EndSession(true));
+        wait("owned window to close", || {
+            (simulate::find("question").is_none() && simulate::find("main").is_none()).then_some(())
+        });
+        simulate::send(tools, System::MouseMove(40, 40));
+        assert_eq!(seen.count("tools hover"), 3);
+        simulate::send(tools, System::Close);
+    });
+    let (ui, main) = Member::new("main", &log);
+    run(options("main"), ui, main).unwrap();
+    driver();
 }

@@ -1,27 +1,25 @@
 //! State and event handling of one native window.
 use crate::{
-    Application, Cursor, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey, Response,
-    SystemPreferences, Ui, Viewport, WindowOptions,
+    Application, Cursor, Dispatcher, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey,
+    Response, SystemPreferences, Ui, Viewport, Window as Handle, WindowOptions,
     backend::Presenter,
     clipboard::{Clipboard, clipboard_action},
     host::{Message, Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
-    window::Local,
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
 use std::{
     cell::LazyCell,
-    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 use winit::{
-    dpi::{LogicalPosition, LogicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoopProxy},
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Window, WindowAttributes, WindowId},
 };
 
 struct Native {
@@ -32,13 +30,17 @@ struct Native {
     window: Arc<Window>,
 }
 #[cfg(windows)]
-fn watch(window: &Window, proxy: EventLoopProxy<Message>) -> Option<nativyra_platform::Watch> {
+fn win32_handle(window: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
-        return None;
-    };
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
+}
+#[cfg(windows)]
+fn watch(window: &Window, proxy: EventLoopProxy<Message>) -> Option<nativyra_platform::Watch> {
     let id = window.id();
-    nativyra_platform::watch(handle.hwnd.get(), move |notice| {
+    nativyra_platform::watch(win32_handle(window)?, move |notice| {
         let _ = proxy.send_event(Message::Notice(id, notice));
     })
 }
@@ -54,6 +56,42 @@ fn frame_period(window: &Window, synchronized: bool) -> Duration {
         .unwrap_or(60_000);
     let period = Duration::from_secs(1000) / rate;
     if synchronized { period / 2 } else { period }
+}
+
+/// Center over the owner. Windows also keeps an owned window above it.
+fn owned_by(mut attributes: WindowAttributes, owner: &Window) -> WindowAttributes {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        if let Some(handle) = win32_handle(owner) {
+            attributes = attributes.with_owner_window(handle);
+        }
+    }
+    if let (Ok(position), Some(size)) = (owner.outer_position(), attributes.inner_size) {
+        let outer = owner.outer_size();
+        let size = size.to_physical::<u32>(owner.scale_factor());
+        let center = |start: i32, outer: u32, inner: u32| {
+            start.saturating_add((outer as i32).saturating_sub(inner as i32) / 2)
+        };
+        attributes = attributes.with_position(PhysicalPosition::new(
+            center(position.x, outer.width, size.width),
+            center(position.y, outer.height, size.height),
+        ));
+    }
+    attributes
+}
+/// Input that a window ignores while a modal one is open.
+fn is_input(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CursorMoved { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::Touch(_)
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Ime(_)
+            | WindowEvent::DroppedFile(_)
+    )
 }
 
 /// Whether drawing would reach the screen. A minimized window has no viewport,
@@ -90,11 +128,17 @@ pub(crate) struct View<'a> {
     preferences: Option<SystemPreferences>,
     /// `save_state` was called.
     saved: bool,
-    local: Rc<Local>,
+    error: Option<Box<dyn std::error::Error>>,
+    handle: Handle,
 }
 
 impl<'a> View<'a> {
-    pub(crate) fn new(options: WindowOptions, ui: Ui, app: Box<dyn Application + 'a>) -> Self {
+    pub(crate) fn new(
+        handle: Handle,
+        options: WindowOptions,
+        ui: Ui,
+        app: Box<dyn Application + 'a>,
+    ) -> Self {
         Self {
             native: None,
             frames: Frames::default(),
@@ -112,24 +156,60 @@ impl<'a> View<'a> {
             options,
             preferences: None,
             saved: false,
-            local: Rc::default(),
+            error: None,
+            handle,
         }
     }
-    /// Hand the window to the application once.
-    pub(crate) fn attach(&mut self) {
-        let window = crate::Window::new(self.local.clone());
-        self.app.attached(&mut self.ui, window);
+    /// Prepare the application for the event loop, once.
+    pub(crate) fn connect(&mut self, dispatcher: Dispatcher) -> Result<()> {
+        self.app.connected(dispatcher)?;
+        self.app.attached(&mut self.ui, self.handle.clone());
+        Ok(())
+    }
+    pub(crate) fn id(&self) -> crate::WindowId {
+        self.handle.id()
+    }
+    pub(crate) fn window(&self) -> Option<&Arc<Window>> {
+        self.native.as_ref().map(|n| &n.window)
+    }
+    /// Apply requests to the native window.
+    pub(crate) fn apply(&mut self) {
+        let Some(n) = &self.native else { return };
+        let local = self.handle.local();
+        if let Some(title) = local.title.take() {
+            n.window.set_title(&title);
+            self.options.title = title;
+        }
+        if local.focus.take() {
+            n.window.set_minimized(false);
+            n.window.focus_window();
+        }
+    }
+    pub(crate) fn event(&mut self, event: Event) {
+        let changed = self.app.event(&mut self.ui, event);
+        self.changed(changed);
     }
     /// Close at the next safe point. Window procedures of the accessibility
     /// adapter and of winit are still running while an event is handled, so
     /// the native window cannot be dropped there.
     pub(crate) fn close(&self) {
-        self.local.close.set(true)
+        self.handle.local().close.set(true)
+    }
+    /// Close because of an error. The others go on.
+    pub(crate) fn fail(&mut self, error: Box<dyn std::error::Error>) {
+        self.error.get_or_insert(error);
+        self.close();
+    }
+    /// The window is about to be dropped. Returns why, if it failed.
+    pub(crate) fn closed(&mut self) -> Option<Box<dyn std::error::Error>> {
+        self.handle.local().closed.set(true);
+        self.error.take()
     }
     pub(crate) fn closing(&self) -> bool {
-        self.local.close.get()
+        self.handle.local().close.get()
     }
-    fn close_requested(&mut self) {
+    /// Answer a close request made on behalf of the session, if this is one.
+    fn session(&mut self) -> bool {
         #[cfg(windows)]
         if let Some(watch) = self.native.as_ref().and_then(|n| n.watch.as_ref())
             && let Some(session) = watch.session()
@@ -139,22 +219,23 @@ impl<'a> View<'a> {
                     let reason = self.app.session_ending(&mut self.ui);
                     watch.answer(reason.as_deref());
                     self.changed(true);
-                    return;
+                    return true;
                 }
                 nativyra_platform::Session::Ending => {
                     self.save_state();
-                    return self.close();
+                    self.close();
+                    return true;
                 }
             }
         }
+        false
+    }
+    fn close_requested(&mut self) {
         if self.app.close_requested(&mut self.ui) {
             return self.close();
         }
         // The application usually answers with a question in the window.
         self.changed(true);
-    }
-    pub(crate) fn app(&mut self) -> &mut (dyn Application + 'a) {
-        &mut *self.app
     }
     pub(crate) fn native_id(&self) -> Option<WindowId> {
         self.native.as_ref().map(|n| n.window.id())
@@ -171,8 +252,7 @@ impl<'a> View<'a> {
     }
     fn report_clipboard(&mut self, shared: &mut Shared) {
         if let Some(error) = shared.clipboard.take_error() {
-            let changed = self.app.event(&mut self.ui, Event::ClipboardFailed(error));
-            self.changed(changed);
+            self.event(Event::ClipboardFailed(error));
         }
     }
     pub(crate) fn save_state(&mut self) {
@@ -180,7 +260,12 @@ impl<'a> View<'a> {
             self.app.save_state()
         }
     }
-    fn open(&mut self, events: &ActiveEventLoop, shared: &Shared) -> Result<()> {
+    fn open(
+        &mut self,
+        events: &ActiveEventLoop,
+        shared: &Shared,
+        owner: Option<&Window>,
+    ) -> Result<()> {
         let o = &self.options;
         let attributes = Window::default_attributes()
             .with_visible(false)
@@ -190,6 +275,10 @@ impl<'a> View<'a> {
             .with_window_icon(o.icon.as_ref().and_then(|(pixels, w, h)| {
                 winit::window::Icon::from_rgba(pixels.clone(), *w, *h).ok()
             }));
+        let attributes = match owner {
+            Some(owner) => owned_by(attributes, owner),
+            None => attributes,
+        };
         let window = Arc::new(events.create_window(attributes)?);
         let adapter = Adapter::with_event_loop_proxy(events, &window, shared.proxy.clone());
         let backend = Presenter::new(&window, o.software)?;
@@ -214,9 +303,7 @@ impl<'a> View<'a> {
         let dark = n.window.theme() == Some(winit::window::Theme::Dark);
         let preferences = SystemPreferences::read(dark);
         if self.preferences.replace(preferences) != Some(preferences) {
-            let event = Event::Preferences(preferences);
-            let changed = self.app.event(&mut self.ui, event);
-            self.changed(changed);
+            self.event(Event::Preferences(preferences));
         }
     }
     fn resize(&mut self) {
@@ -461,16 +548,16 @@ impl<'a> View<'a> {
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
         let now = Instant::now();
-        if self.local.frame.replace(false) {
+        if self.handle.local().frame.replace(false) {
             if self.animated.is_none() {
                 self.period = frame_period(&n.window, n.backend.synchronized());
             }
             let delta = self.animated.map_or(Duration::ZERO, |last| now - last);
             if self.app.frame(&mut self.ui, FrameTime { now, delta }) {
-                self.local.frame.set(true);
+                self.handle.local().frame.set(true);
             }
         }
-        self.animated = self.local.frame.get().then_some(now);
+        self.animated = self.handle.local().frame.get().then_some(now);
         let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
         let delay = n
             .backend
@@ -480,9 +567,16 @@ impl<'a> View<'a> {
             .update_if_active(|| self.ui.semantics(v, &self.options.title));
         Ok(())
     }
-    pub(crate) fn resumed(&mut self, events: &ActiveEventLoop, shared: &Shared) -> Result<()> {
+    /// Create the native window, or renew its surface. A modal window belongs
+    /// to its owner.
+    pub(crate) fn resumed(
+        &mut self,
+        events: &ActiveEventLoop,
+        shared: &Shared,
+        owner: Option<&Window>,
+    ) -> Result<()> {
         if self.native.is_none() {
-            return self.open(events, shared);
+            return self.open(events, shared, owner);
         }
         self.resume_surface();
         Ok(())
@@ -495,25 +589,27 @@ impl<'a> View<'a> {
         self.ime_target = None;
         self.modifiers = Default::default();
     }
-    /// Start work that became due and return the time of the next.
-    pub(crate) fn tick(&mut self, now: Instant) -> Option<Instant> {
+    /// Deliver timers that elapsed.
+    pub(crate) fn timers(&mut self, now: Instant) {
         loop {
             // The callback may start or cancel timers.
-            let due = self.local.schedule.borrow_mut().due(now);
+            let due = self.handle.local().schedule.borrow_mut().due(now);
             let Some(timer) = due else { break };
-            let changed = self.app.event(&mut self.ui, Event::Timer(timer));
-            self.changed(changed);
+            self.event(Event::Timer(timer));
         }
+    }
+    /// Request a frame that is due and return when to look again.
+    pub(crate) fn deadline(&mut self, now: Instant) -> Option<Instant> {
         let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
         let frame = if !visible {
             None
         } else if self.retry.is_some() {
             self.retry
         } else {
-            let animating = self.local.frame.get();
+            let animating = self.handle.local().frame.get();
             animating.then(|| self.animated.map_or(now, |last| last + self.period))
         };
-        let next = self.local.schedule.borrow().next();
+        let next = self.handle.local().schedule.borrow().next();
         let Some(at) = frame else { return next };
         if at > now {
             return next.into_iter().chain([at]).min();
@@ -540,7 +636,7 @@ impl<'a> View<'a> {
             nativyra_platform::Notice::Settings => self.refresh_preferences(),
         }
     }
-    pub(crate) fn access(&mut self, event: AccessEvent) {
+    pub(crate) fn access(&mut self, event: AccessEvent, blocked: bool) {
         let Some(n) = &mut self.native else { return };
         match event {
             AccessEvent::InitialTreeRequested => {
@@ -549,6 +645,7 @@ impl<'a> View<'a> {
                         .update_if_active(|| self.ui.semantics(v, &self.options.title))
                 }
             }
+            AccessEvent::ActionRequested(_) if blocked => {}
             AccessEvent::ActionRequested(a) => {
                 if let Some(id) = self.ui.access_value(a.target_node, a.data) {
                     self.app.edited(&mut self.ui, id);
@@ -561,13 +658,30 @@ impl<'a> View<'a> {
             AccessEvent::AccessibilityDeactivated => {}
         }
     }
-    pub(crate) fn window_event(&mut self, shared: &mut Shared, event: WindowEvent) -> Result<()> {
+    /// A blocked window waits for a modal one. It ignores input.
+    pub(crate) fn window_event(
+        &mut self,
+        shared: &mut Shared,
+        event: WindowEvent,
+        blocked: bool,
+    ) -> Result<()> {
         let Some(n) = self.native.as_mut() else {
             return Ok(());
         };
         n.adapter.process_event(&n.window, &event);
+        if matches!(event, WindowEvent::CloseRequested) {
+            if !self.session() && !blocked {
+                self.close_requested();
+            }
+            return Ok(());
+        }
+        if blocked && is_input(&event) {
+            return Ok(());
+        }
+        let Some(n) = &self.native else {
+            return Ok(());
+        };
         match event {
-            WindowEvent::CloseRequested => self.close_requested(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::RedrawRequested => self.draw(shared)?,
             WindowEvent::Occluded(hidden) => {

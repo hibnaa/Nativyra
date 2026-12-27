@@ -16,6 +16,7 @@ pub trait Application {
         Ok(())
     }
     /// Called once with the handle of the window, before the first layout.
+    /// The handle also opens further windows.
     fn attached(&mut self, _ui: &mut Ui, _window: Window) {}
     /// The user asked to close the window. Return false to keep it open, for
     /// example to ask about unsaved changes, then call `Window::close`.
@@ -117,7 +118,7 @@ pub struct WindowOptions {
     pub size: (u32, u32),
     pub minimum: (u32, u32),
     pub software: bool,
-    /// Preferred installed font family.
+    /// Preferred installed font family, taken from the first window.
     pub font: Option<String>,
     /// Straight RGBA pixels with width and height.
     pub icon: Option<(Vec<u8>, u32, u32)>,
@@ -151,6 +152,8 @@ pub use preferences::SystemPreferences;
 mod schedule;
 pub use schedule::Timer;
 mod touch;
+mod tree;
+pub use tree::WindowId;
 mod view;
 mod wheel;
 mod window;

@@ -1,5 +1,5 @@
 //! Notifications from the desktop that are not part of using a control.
-use crate::{SystemPreferences, Timer};
+use crate::{SystemPreferences, Timer, WindowId};
 
 /// Passed to `Application::event`. More kinds can be added, so match the ones
 /// you need and return false for the rest.
@@ -12,6 +12,12 @@ pub enum Event {
     Preferences(SystemPreferences),
     /// Copying, cutting or pasting failed. The selection is unchanged.
     ClipboardFailed(ClipboardError),
+    /// A window opened by this one closed, by failure if there is an error.
+    /// Other windows are not affected.
+    Closed {
+        window: WindowId,
+        error: Option<String>,
+    },
 }
 
 /// The system clipboard could not be used, often because another program
