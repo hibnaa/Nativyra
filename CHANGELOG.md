@@ -2,6 +2,11 @@
 
 ## Unreleased · 0.1.0-dev.1
 
+- Added theme-aware drawn content inside controls, ellipsis for long text, highlight ranges and flat buttons for tables and charts.
+- Added panels, modal groups, a pop-up menu, a draggable scroll bar and accessible roles for tabs, rows, toggles and progress.
+- Added key modifiers, secondary clicks, pointer drags, file drops, clipboard requests, system theme notifications, window icons and preferred fonts to the desktop host.
+- **Breaking:** `WindowOptions` gained `font` and `icon`, `Style` gained `Flat`, `Input` gained `Secondary` and `Response` gained `secondary` and `outside`. Use `..Default::default()` when constructing `WindowOptions` or `Response`.
+- Focus rings now appear only after keyboard navigation. Ctrl+C without a selection and Escape without a composition reach the application while a text field has focus.
 - Reuse alternating Vulkan atlas pairs, cap outstanding draws at three and report draw and wait percentiles in GPU soak traces.
 - Limit overlapping large Vulkan atlas allocations during rapid resizing. Replacement can now wait for GPU completion.
 - Retry GPU presentation once on a fresh device, rebuild surfaces on resume and add opt-in hardware recovery and memory tests.

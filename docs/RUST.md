@@ -37,7 +37,7 @@ Keep each Id with the Ui that issued it. IDs have process-wide generations. Use 
 
 The host owns one native window. Call run on the process main thread. Activation runs synchronously, so keep callbacks short. Shortcut returns true when the view changes. Tab and Shift+Tab navigate, Space activates focus and Enter goes to focus unless consumed by a shortcut. Set accessible names on icon buttons. Enable polite announcements on changing labels with set_live.
 
-Set ui.theme to a Theme value. Override public RGB fields or the logical corner radius. Runtime theme changes in activation callbacks are drawn on the next requested frame. Use set_tokens on a group or control to override individual colors or corner radius. Each property uses the nearest ancestor declaration, then the window theme. Pass Tokens::default() to clear overrides. OS theme tracking is pending.
+Set ui.theme to a Theme value. Override public RGB fields or the logical corner radius. Runtime theme changes in activation callbacks are drawn on the next requested frame. Use set_tokens on a group or control to override individual colors or corner radius. Each property uses the nearest ancestor declaration, then the window theme. Pass Tokens::default() to clear overrides. Application::system_theme reports the desktop's light or dark preference before the first frame and after changes. The application decides whether to follow it.
 
 ## Host-driven UI and rendering
 
@@ -74,3 +74,21 @@ Create a Worker in Application::connected using dispatcher.worker(target, closur
 ## Routed activation
 
 Desktop activation follows the same target for pointer release, keyboard and AccessKit. Application::route visits ancestors in capture order, the target, then ancestors in bubble order. Its default calls activate at the target. When overriding route, call activate in Phase::Target to retain that behavior. Return Propagation::Stop to consume an event. Removing, disabling or reparenting the target stops the current route. Embedding hosts can pass Response::activated to Ui::route_activation.
+
+## Drawn content, tables and charts
+
+Ui::set_pieces replaces a control's drawn text with fills and text runs positioned relative to its corner. Colors are theme inks with opacity, so a theme change needs no rebuild. Pieces are clipped to the control. Text pieces end in an ellipsis when they do not fit, accept Align and can highlight byte ranges with Piece::marked. Pieces have no input or accessibility of their own: keep the control's text as a complete accessible name. Use Ui::set_font with elide for ordinary labels that should keep their size instead of shrinking.
+
+For tables, build the list with VirtualList::with_style(Style::Flat), call show with the accessible row text, then set pieces for each entry of VirtualList::rows. Recycled rows lose their pieces and kind. Flat rows are left out of Tab navigation, so handle arrow keys in Application::key. A chart can be one control whose pieces are its marks. Hit testing inside it uses Ui::pointer and Ui::bounds.
+
+Ui::set_kind sets the accessible role and state (heading, tab, row, menu item, toggle, progress, scroll bar, image). A selected tab or row in the Flat style is tinted.
+
+## Panels, menus and scroll bars
+
+Ui::panel is a group with a background that stops pointer input from reaching controls behind it. Ui::set_modal limits pointer, keyboard and accessibility actions to one group. Menu uses both for context menus and drop-downs: open it from Application::context or activate, look up activated controls with Menu::index, map arrow keys to Menu::step, and close it from Application::dismiss and on Escape. Menus do not scroll, so keep them shorter than the window.
+
+Scrollbar draws and hit-tests a thumb. The application owns the offset, passes it to layout, applies the result of Scrollbar::drag in Application::drag and calls release in Application::drag_end.
+
+## Desktop events
+
+Application::key receives unconsumed keys with Modifiers. Its default calls shortcut. A focused text field keeps editing keys, except Ctrl+C without a selection and Escape without a composition, which reach the application. Application::dropped is called once per dropped path. Ui::copy places text on the clipboard after the callback returns. Dispatcher::wake requests Application::wake from any thread for applications that run their own worker threads. WindowOptions::font prefers an installed family and WindowOptions::icon sets the window icon. Fill the remaining options with ..Default::default() because fields can be added.
