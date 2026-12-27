@@ -1,6 +1,7 @@
 #include "nativyra.h"
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 
 int main(void) {
     const NvRect bounds = {2, 3, 90, 50};
@@ -50,7 +51,8 @@ int main(void) {
     assert(sizeof(NvUiEvent) == 32 && offsetof(NvUiEvent, value) == 24);
     assert(sizeof(NvNumber) == 16);
     const uint64_t box = nativyra_v1_ui_text(h, 0, NV_CHECKBOX, (const uint8_t *)"On", 2).value;
-    NvLayout layout = {0};
+    NvLayout layout;
+    memset(&layout, 0, sizeof layout);
     assert(nativyra_v1_ui_layout(h, box, &layout).status == NV_INVALID);
     layout.size = sizeof layout;
     assert(nativyra_v1_ui_layout(h, box, &layout).status == NV_OK);
