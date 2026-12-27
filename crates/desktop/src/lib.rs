@@ -13,7 +13,14 @@ pub use nativyra_ui::{
 };
 pub use winit::keyboard::{Key, NamedKey};
 
-/// Methods run on the window thread. Keep application state in the implementor.
+/// One window of an application. Methods run on the window thread. Keep
+/// application state in the implementor.
+///
+/// Only `layout`, `activate` and `shortcut` are required. The others come in
+/// groups: start and end (`connected` to `save_state`), content (`wake` to
+/// `route`), input (`scroll` to `dropped`), and the desktop (`frame` to
+/// `system_theme`). Requests go the other way through the `Window` handle, and
+/// their answers and all other news arrive in `event`.
 pub trait Application {
     /// Install optional workers once, before entering the native loop.
     fn connected(&mut self, _dispatcher: Dispatcher) -> std::io::Result<()> {
@@ -104,7 +111,8 @@ pub trait Application {
         false
     }
     /// The desktop prefers dark or light. Called before the first frame, when
-    /// known, and after changes.
+    /// known, and after changes. `Event::Preferences` includes this value with
+    /// the other preferences, so most applications handle one of the two.
     fn system_theme(&mut self, _ui: &mut Ui, _dark: bool) -> bool {
         false
     }
