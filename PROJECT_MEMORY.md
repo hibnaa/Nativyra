@@ -121,7 +121,7 @@ Next:
 
 The current state. Reports with all measurements are in docs/audits/optimization-round-2. Three states were measured in turns on one Windows machine with an RTX 4060: 082bcc0, 9aa89f0 and this round.
 
-Evidence: 260 automatic tests, 13 GPU tests each on Vulkan, DX12 and GL, device recovery with 30 changes between GPU and CPU, 16 native window scenarios and two-minute memory checks. CI passed on Windows and Linux, x64 and ARM64, at 24e0dba.
+Evidence: 260 automatic tests, 13 GPU tests each on Vulkan, DX12 and GL, device recovery with 30 changes between GPU and CPU, 16 native window scenarios and two-minute memory checks. CI passed on Windows and Linux (x64 and ARM64) and macOS at 9fb4272.
 
 Worth knowing:
 

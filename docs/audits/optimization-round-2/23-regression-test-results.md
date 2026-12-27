@@ -9,7 +9,7 @@
 | `hardware_recovery`, Vulkan / DX12 | Geçti |
 | Yerel pencere testleri | 16 programın hepsi 0 |
 | Clippy, Windows ve Linux hedefi | Temiz |
-| CI, `24e0dba` | Windows ve Linux, x64 ve ARM64 geçti. macOS işi kapasite nedeniyle iptal oldu |
+| CI, `9fb4272` | Beş işin hepsi geçti: Windows ve Linux (x64 ve ARM64), macOS ARM64 |
 
 ## Kalıcı altyapı
 
