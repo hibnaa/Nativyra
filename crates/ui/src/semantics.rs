@@ -215,7 +215,13 @@ impl Ui {
         match c.kind {
             None => {}
             Some(Kind::Heading) => node.set_role(Role::Heading),
+            Some(Kind::Menu) => node.set_role(Role::Menu),
             Some(Kind::MenuItem) => node.set_role(Role::MenuItem),
+            Some(Kind::MenuCheck(on)) => {
+                node.set_role(Role::MenuItemCheckBox);
+                node.set_toggled(on.into());
+            }
+            Some(Kind::Separator) => node.set_role(Role::Splitter),
             Some(Kind::Image) => node.set_role(Role::Image),
             Some(Kind::Tab { selected }) => {
                 node.set_role(Role::Tab);
@@ -258,6 +264,12 @@ impl Ui {
             if let Some(name) = &c.name {
                 node.set_label(name.as_str())
             }
+        }
+        if let Some(size) = c.set_size {
+            node.set_size_of_set(size)
+        }
+        if let Some(position) = c.set_position {
+            node.set_position_in_set(position)
         }
         if c.live {
             node.set_live(Live::Polite)

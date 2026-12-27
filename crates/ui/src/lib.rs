@@ -119,6 +119,8 @@ struct Control {
     overflow: Overflow,
     panel: Option<(Paint, f32)>,
     placeholder: Option<String>,
+    set_size: Option<usize>,
+    set_position: Option<usize>,
 }
 pub enum Input {
     Move(f32, f32),
@@ -497,6 +499,15 @@ impl Ui {
             });
         top?.1
     }
+    /// Move the focus and show where it is.
+    fn focus_from_keyboard(&mut self, id: Id) {
+        self.input(Input::Focus(id));
+        if !std::mem::replace(&mut self.keyboard, true)
+            && let Some(id) = self.focus
+        {
+            self.mark(id);
+        }
+    }
     pub fn hovered(&self) -> Option<Id> {
         self.hover
     }
@@ -647,6 +658,7 @@ impl Ui {
             if let Some((paint, radius)) = c.panel {
                 let color = paint.resolve(t);
                 scene.fill_clipped(r, radius * s, color, clip);
+                self.draw_pieces(&item, t, text, &mut scene, s);
                 continue;
             }
             if c.editor.is_some() {

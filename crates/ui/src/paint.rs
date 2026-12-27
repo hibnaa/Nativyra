@@ -89,6 +89,7 @@ impl Piece {
 
 /// Accessible meaning of a control beyond label, button and text field.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Kind {
     Heading,
     Tab {
@@ -97,7 +98,13 @@ pub enum Kind {
     Row {
         selected: bool,
     },
+    /// Group of menu items.
+    Menu,
     MenuItem,
+    /// Menu item that is checked or can be.
+    MenuCheck(bool),
+    /// Line between groups of items.
+    Separator,
     Toggle(bool),
     /// Fraction from zero to one.
     Progress(f64),
@@ -126,7 +133,8 @@ pub enum Cursor {
 }
 
 impl Ui {
-    /// Replace the drawn content. Returns false when nothing changed.
+    /// Replace the drawn content. Returns false when nothing changed. Pieces
+    /// of a panel lie between its background and its children.
     pub fn set_pieces(&mut self, id: Id, pieces: Vec<Piece>) -> bool {
         let Some(c) = self.control_mut(id) else {
             return false;
@@ -218,6 +226,21 @@ impl Ui {
     }
     pub fn modal(&self) -> Option<Id> {
         self.modal
+    }
+    /// Number of items in a list or menu, which may exist only in part.
+    pub(super) fn set_size_of_set(&mut self, group: Id, size: usize) {
+        let Some(slot) = self.slot(group) else { return };
+        let c = self.controls.content_mut(slot);
+        if c.set_size.replace(size) != Some(size) {
+            self.touch(slot, Stale::Own);
+        }
+    }
+    pub(super) fn set_position_in_set(&mut self, id: Id, position: usize) {
+        let Some(slot) = self.slot(id) else { return };
+        let c = self.controls.content_mut(slot);
+        if c.set_position.replace(position) != Some(position) {
+            self.touch(slot, Stale::Own);
+        }
     }
     pub(super) fn is_group(&self, id: Id) -> bool {
         self.slot(id).is_some_and(|s| self.controls.node(s).group)

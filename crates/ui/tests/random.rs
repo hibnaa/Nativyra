@@ -252,13 +252,25 @@ fn incremental_painting_and_semantics_equal_full_ones() {
                 }
                 (16, _) => {
                     let window = h.v.bounds();
-                    let items = [MenuItem::new("A").checked(true), MenuItem::new("B")];
+                    let mut items = vec![MenuItem::new("A").checked(true), MenuItem::separator()];
+                    let more = [0, 9][r.below(2)];
+                    items.extend((0..more).map(|i| MenuItem::new("B").enabled(i % 3 > 0)));
                     menu.open(ui, &items, (rect.x, rect.y), 80., window);
                     "menu open"
                 }
                 (17, _) => {
-                    menu.close(ui);
-                    "menu close"
+                    match r.below(4) {
+                        0 | 1 => {
+                            menu.close(ui);
+                        }
+                        2 => {
+                            menu.scroll(ui, r.range(-90., 90.).into());
+                        }
+                        _ => {
+                            menu.navigate(ui, r.pick(&[Step::Up, Step::Down, Step::PageDown]));
+                        }
+                    }
+                    "menu"
                 }
                 (18, _) => {
                     let input = r.pick(&[0, 1]);
