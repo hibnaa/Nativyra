@@ -28,6 +28,7 @@ fn pack([r, g, b, _]: Rgba) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
 
+#[inline(never)]
 fn solid(dst: &mut [u32], source: u32, alpha: u32) {
     match alpha {
         0 => {}
@@ -44,6 +45,9 @@ fn solid(dst: &mut [u32], source: u32, alpha: u32) {
     }
 }
 /// Most of a text mask is empty, and much of the rest is solid.
+// Alone, the compiler knows that the slices do not overlap and vectorizes the
+// loop. Inlined into its caller it sometimes did not, which doubled the time.
+#[inline(never)]
 fn mask(dst: &mut [u32], coverage: &[u8], color: Rgba) {
     let source = pack(color);
     let (chunks, rest) = dst.as_chunks_mut::<8>();
@@ -63,6 +67,7 @@ fn mask(dst: &mut [u32], coverage: &[u8], color: Rgba) {
         *d = blend(*d, source, dim(c, color[3]));
     }
 }
+#[inline(never)]
 fn colors(dst: &mut [u32], pixels: &[Rgba], opacity: u8) {
     let (chunks, rest) = dst.as_chunks_mut::<8>();
     let (sources, tail) = pixels.as_chunks::<8>();
