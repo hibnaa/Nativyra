@@ -202,6 +202,12 @@ impl Gpu {
             .get_default_config(&core.adapter, 1, 1)
             .ok_or("no surface configuration")?;
         config.format = core.format;
+        // Frames are short, so queueing a second one gains nothing. It costs a
+        // buffer of the size of the window, and DX12 then presents at twice the
+        // display rate. Only measured on Windows, others keep their default.
+        if cfg!(windows) {
+            config.desired_maximum_frame_latency = 1;
+        }
         Ok(Self {
             surface,
             config,
@@ -416,7 +422,11 @@ fn page(device: &Device, format: TextureFormat, width: u32, height: u32) -> Text
 impl Renderer {
     fn new(adapter: &Adapter, format: TextureFormat, profiling: bool) -> Result<Self> {
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
-            memory_hints: MemoryHints::MemoryUsage,
+            // Atlas pages get memory of their own, and the rest is tiny. The
+            // MemoryUsage preset reserves blocks of 8 MiB for it.
+            memory_hints: MemoryHints::Manual {
+                suballocated_device_memory_block_size: 1 << 20..4 << 20,
+            },
             required_limits: Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
