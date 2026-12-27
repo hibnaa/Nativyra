@@ -117,10 +117,28 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+/// What draws a window. Both give the same picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Renderer {
+    /// The GPU, or the CPU while no GPU works.
+    #[default]
+    Auto,
+    /// Like `Auto`, but opening the window fails if the GPU cannot be used at
+    /// that time.
+    Gpu,
+    /// Never touch the GPU. Suits tools and dialogs that rarely change: the
+    /// window opens sooner and needs far less memory, because graphics drivers
+    /// alone take more than 100 MiB. Large areas that change with every frame
+    /// cost more processor time than with a GPU.
+    Cpu,
+}
+
 pub struct WindowOptions {
     pub title: String,
     pub size: (u32, u32),
     pub minimum: (u32, u32),
+    pub renderer: Renderer,
+    /// Same as `Renderer::Cpu`, whatever `renderer` says.
     pub software: bool,
     /// Preferred installed font family, taken from the first window.
     pub font: Option<String>,
@@ -133,9 +151,19 @@ impl Default for WindowOptions {
             title: "Nativyra".into(),
             size: (800, 600),
             minimum: (1, 1),
+            renderer: Renderer::Auto,
             software: false,
             font: None,
             icon: None,
+        }
+    }
+}
+impl WindowOptions {
+    fn renderer(&self) -> Renderer {
+        if self.software {
+            Renderer::Cpu
+        } else {
+            self.renderer
         }
     }
 }

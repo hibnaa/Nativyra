@@ -1,7 +1,7 @@
 //! Presentation of a scene through a GPU surface or a CPU buffer.
 #[cfg(feature = "gpu")]
 use crate::recovery::{Action, Fault, Recovery};
-use crate::{Rect, Scene};
+use crate::{Rect, Renderer, Scene};
 #[cfg(feature = "gpu")]
 use nativyra_render::gpu::{Gpu, PresentError};
 use std::{
@@ -23,16 +23,8 @@ impl Backend {
     fn open(window: &Arc<Window>, hardware: bool) -> Result<Self> {
         #[cfg(feature = "gpu")]
         if hardware {
-            match Gpu::desktop(window.clone()) {
-                Ok(gpu) => {
-                    let window = Arc::downgrade(window);
-                    gpu.on_device_lost(move || {
-                        if let Some(window) = window.upgrade() {
-                            window.request_redraw();
-                        }
-                    });
-                    return Ok(Self::Hardware(Box::new(gpu)));
-                }
+            match Self::hardware(window) {
+                Ok(backend) => return Ok(backend),
                 Err(e) => eprintln!("GPU initialization failed, switching to CPU: {e}"),
             }
         }
@@ -43,6 +35,21 @@ impl Backend {
             &ctx,
             window.clone(),
         )?))
+    }
+    #[cfg(feature = "gpu")]
+    fn hardware(window: &Arc<Window>) -> Result<Self> {
+        let gpu = Gpu::desktop(window.clone())?;
+        let window = Arc::downgrade(window);
+        gpu.on_device_lost(move || {
+            if let Some(window) = window.upgrade() {
+                window.request_redraw();
+            }
+        });
+        Ok(Self::Hardware(Box::new(gpu)))
+    }
+    #[cfg(not(feature = "gpu"))]
+    fn hardware(_: &Arc<Window>) -> Result<Self> {
+        Err("built without the gpu feature".into())
     }
 }
 
@@ -57,9 +64,15 @@ pub(crate) struct Presenter {
     fallback: Option<(u32, u32)>,
 }
 impl Presenter {
-    pub(crate) fn new(window: &Arc<Window>, software: bool) -> Result<Self> {
+    pub(crate) fn new(window: &Arc<Window>, renderer: Renderer) -> Result<Self> {
+        let software = renderer == Renderer::Cpu;
+        let backend = match renderer {
+            Renderer::Gpu => Backend::hardware(window)
+                .map_err(|e| format!("the GPU cannot draw this window: {e}"))?,
+            _ => Backend::open(window, !software)?,
+        };
         Ok(Self {
-            backend: Backend::open(window, !software)?,
+            backend,
             ..Self::offline(software)
         })
     }
@@ -180,7 +193,7 @@ mod tests {
         );
         let scene = Scene::new(128, 128, 0x123456);
         let now = Instant::now();
-        let mut backend = Presenter::new(&window, false).unwrap();
+        let mut backend = Presenter::new(&window, Renderer::Gpu).unwrap();
         backend.present(&window, &scene, None, now).unwrap();
         for _ in 0..3 {
             let Backend::Hardware(gpu) = &backend.backend else {
