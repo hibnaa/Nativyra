@@ -2,7 +2,6 @@
 use nativyra_core::Rect;
 use std::sync::Arc;
 
-#[cfg(feature = "text")]
 mod cache;
 mod paint;
 mod polygon;
@@ -40,7 +39,6 @@ impl Pixels {
             data,
         })
     }
-    #[cfg(feature = "text")]
     fn bytes(&self) -> usize {
         match &self.data {
             Data::Color(v) => v.len() * 4,
@@ -241,13 +239,16 @@ impl Scene {
     /// A filled, antialiased polygon that is closed automatically. Parts that
     /// overlap in the same direction stay filled.
     ///
-    /// The visible part is rasterized on each call. For a large static shape
-    /// it is cheaper to keep an [`Image::mask`].
+    /// The visible part is rasterized once and kept while the thread that
+    /// builds the scenes continues to draw it. Colors may change freely.
     pub fn polygon(&mut self, points: &[(f32, f32)], color: Rgba, clip: Rect) {
         if let Some(clip) = self.bounds().intersect(clip)
-            && let Some((x, y, w, h, mask)) = polygon::rasterize(points, clip)
-            && let Some(image) = Image::mask(w, h, mask, color)
+            && let Some((x, y, pixels)) = polygon::cached(points, clip)
         {
+            let image = Image {
+                pixels,
+                tint: color,
+            };
             self.blit(x as f32, y as f32, Arc::new(image), clip);
         }
     }

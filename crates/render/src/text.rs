@@ -10,7 +10,9 @@ use std::{
 };
 
 mod block;
+mod characters;
 mod paragraph;
+pub use characters::CharacterRun;
 use paragraph::PARAGRAPHS;
 pub use paragraph::{ParagraphLayout, ParagraphLine};
 
@@ -86,6 +88,8 @@ pub struct Text {
     /// The latest paragraphs, most recent first.
     recent: Vec<Weak<ParagraphLayout>>,
     rows: Cache<RowKey, Option<Arc<Pixels>>>,
+    /// By block and row.
+    characters: Cache<(u64, u32), Arc<[CharacterRun]>>,
     family: Option<String>,
     /// Counts changes of the family.
     generation: u64,
@@ -102,6 +106,7 @@ impl Default for Text {
             paragraphs: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
             recent: Vec::new(),
             rows: Cache::new(PARAGRAPHS.0, PARAGRAPHS.1),
+            characters: Cache::new(MIB, 4 * MIB),
             family: None,
             generation: 0,
             spans: Cache::new(MIB, 4 * MIB),
@@ -123,10 +128,12 @@ impl Text {
         self.images.set_span(64 * MIB);
         self.blocks.set_span(64 * MIB);
         self.spans.set_span(16 * MIB);
+        self.characters.set_span(16 * MIB);
         self.images.advance();
         self.blocks.advance();
         self.paragraphs.advance();
         self.rows.advance();
+        self.characters.advance();
         self.spans.advance();
     }
     /// Shape a single line, up to the first other kind of line break.
@@ -173,6 +180,7 @@ impl Text {
         self.blocks.clear();
         self.paragraphs.clear();
         self.rows.clear();
+        self.characters.clear();
         self.generation += 1;
         self.spans.clear();
     }

@@ -34,6 +34,7 @@ impl<K: Hash + Eq, V> Cache<K, V> {
             span,
         }
     }
+    #[cfg(feature = "text")]
     pub fn set_span(&mut self, span: usize) {
         self.span = span;
     }
@@ -99,11 +100,13 @@ impl<K: Hash + Eq, V> Cache<K, V> {
             self.bytes = left;
         }
     }
+    #[cfg(any(feature = "text", test))]
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
         self.used = 0;
     }
+    #[cfg(any(feature = "text", test))]
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.values().map(|e| &e.value)
     }

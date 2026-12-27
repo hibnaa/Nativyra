@@ -1,15 +1,42 @@
 //! Exact area coverage of polygons.
+use crate::{Data, Pixels, cache::Cache};
 use nativyra_core::Rect;
+use std::{cell::RefCell, sync::Arc};
 
 /// Rows that are accumulated at once.
 const BAND: usize = 64;
 
-/// Coverage of the part inside `clip`, which has to lie within the scene:
-/// position, size and one byte per pixel.
-pub(crate) fn rasterize(
-    points: &[(f32, f32)],
-    clip: Rect,
-) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+type Masks = Cache<Box<[u32]>, Arc<Pixels>>;
+thread_local! {
+    /// Masks by the bits of the visible area and the points, and a buffer for
+    /// building keys. Scenes do not outlive a frame, so masks cannot be kept
+    /// there. Unused ones leave after some 4 MiB of others were drawn.
+    static MASKS: RefCell<(Masks, Vec<u32>)> =
+        RefCell::new((Cache::new(2 << 20, 4 << 20), Vec::new()));
+}
+
+/// Position and coverage of the part inside `clip`, which has to lie within
+/// the scene.
+pub(crate) fn cached(points: &[(f32, f32)], clip: Rect) -> Option<(u32, u32, Arc<Pixels>)> {
+    let area = area(points, clip)?;
+    let [x, y, w, h] = area;
+    MASKS.with_borrow_mut(|(masks, key)| {
+        key.clear();
+        key.extend(area);
+        key.extend(points.iter().flat_map(|p| [p.0.to_bits(), p.1.to_bits()]));
+        if let Some(found) = masks.get(key.as_slice()) {
+            return Some((x, y, found.clone()));
+        }
+        let mask = Data::Mask(rasterize(points, area));
+        let pixels = Arc::new(Pixels::new(w, h, mask)?);
+        let bytes = size_of_val(key.as_slice()) + pixels.bytes();
+        masks.insert(key.as_slice().into(), pixels.clone(), bytes);
+        Some((x, y, pixels))
+    })
+}
+
+/// Visible pixels: position and size.
+fn area(points: &[(f32, f32)], clip: Rect) -> Option<[u32; 4]> {
     let first = *points.first()?;
     if points.len() < 3 || points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
         return None;
@@ -25,7 +52,12 @@ pub(crate) fn rasterize(
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
-    let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    Some([x0, y0, x1 - x0, y1 - y0].map(|v| v as u32))
+}
+
+/// One byte of coverage per pixel of an area.
+fn rasterize(points: &[(f32, f32)], [x0, y0, w, h]: [u32; 4]) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
     let local = |p: (f32, f32)| (p.0 as f64 - x0 as f64, p.1 as f64 - y0 as f64);
     let mut mask = vec![0; w * h];
     // Every edge adds its signed height to the pixels right of it, stored as
@@ -53,7 +85,7 @@ pub(crate) fn rasterize(
             }
         }
     }
-    Some((x0 as u32, y0 as u32, w as u32, h as u32, mask))
+    mask
 }
 
 /// An edge going down from `a` to `b`, cut to the band.
@@ -113,6 +145,11 @@ fn step(row: &mut [f32], x0: f64, x1: f64, height: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Position, size and coverage without the cache.
+    fn rasterize(points: &[(f32, f32)], clip: Rect) -> Option<(u32, u32, u32, u32, Vec<u8>)> {
+        let area @ [x, y, w, h] = area(points, clip)?;
+        Some((x, y, w, h, super::rasterize(points, area)))
+    }
     const CLIP: Rect = Rect::new(0., 0., 64., 200.);
 
     #[test]
@@ -161,5 +198,27 @@ mod tests {
         let huge = [(-m, -m), (m, -m), (m, m), (-m, m)];
         assert!(rasterize(&huge, CLIP).unwrap().4.iter().all(|&a| a == 255));
         assert!(rasterize(&[(-m, 0.), (m, 100.), (3., m)], CLIP).is_some());
+    }
+    #[test]
+    fn unchanged_polygons_are_rasterized_once() {
+        let shape = |i: i32| [(1., 1.), (60., 2. + i as f32 / 512.), (9., 190.)];
+        let pixels = |i, clip| cached(&shape(i), clip).unwrap().2;
+        let first = pixels(0, CLIP);
+        // A clip that cuts nothing does not matter, one that does is respected.
+        let wide = Rect::new(0., 0., 100., 300.);
+        assert!(Arc::ptr_eq(&first, &pixels(0, wide)));
+        let cut = pixels(0, Rect::new(0., 0., 30., 200.));
+        assert_eq!((first.width, cut.width), (59, 29));
+        // Animated neighbors neither displace it nor pile up.
+        for i in 1..5000 {
+            pixels(i, CLIP);
+            assert!(Arc::ptr_eq(&first, &pixels(0, CLIP)), "{i}");
+        }
+        let kept = MASKS.with_borrow(|(m, _)| m.values().map(|p| p.bytes()).sum::<usize>());
+        assert!(kept < 12 << 20, "{kept}");
+        for i in 0..2000 {
+            pixels(5000 + i, CLIP);
+        }
+        assert!(!Arc::ptr_eq(&first, &pixels(0, CLIP)));
     }
 }

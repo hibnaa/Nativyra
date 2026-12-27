@@ -548,3 +548,18 @@ fn windows_of_different_sizes_share_one_atlas() {
     screen.renderer.draw(1, &a, &screen.view).unwrap();
     assert!(screen.renderer.pending.len() <= 3 && screen.renderer.uploaded == 0);
 }
+
+#[test]
+#[ignore = "requires a GPU or NATIVYRA_TEST_SOFTWARE_ADAPTER=1"]
+fn unchanged_polygons_are_uploaded_once() {
+    let mut screen = Offscreen::new(64, 64);
+    for (i, color) in [0xff0000, 0xff0000, 0x00ff00].into_iter().enumerate() {
+        // Scenes are built from scratch for every frame.
+        let mut scene = Scene::new(64, 64, 0x102030);
+        let points = [(3.3, 4.), (60., 20.5), (20., 61.)];
+        scene.polygon(&points, rgb(color), scene.bounds());
+        screen.renderer.draw(0, &scene, &screen.view).unwrap();
+        assert_eq!(screen.renderer.uploaded > 0, i == 0);
+        screen.matches_cpu(&scene, 2);
+    }
+}
