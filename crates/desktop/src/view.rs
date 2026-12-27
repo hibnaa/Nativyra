@@ -871,6 +871,14 @@ impl<'a> View<'a> {
             }
             nativyra_platform::Notice::Resumed => self.resume_surface(),
             nativyra_platform::Notice::Settings => self.refresh_preferences(),
+            // Winit tells this on other systems only.
+            nativyra_platform::Notice::Shown(shown) => {
+                if self.occlusion.set(!shown)
+                    && let Some(n) = &self.native
+                {
+                    n.window.request_redraw();
+                }
+            }
         }
     }
     pub(crate) fn access(&mut self, event: AccessEvent, blocked: bool) {
