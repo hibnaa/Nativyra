@@ -139,6 +139,8 @@ impl Calculator {
         let history = ui.label("", 17., Align::End);
         let result = ui.label("0", 50., Align::End);
         ui.set_live(result, true);
+        // Cutting off digits would show a wrong number.
+        ui.set_overflow(result, Overflow::Fit { minimum: 12. });
         let display = [ui.text_signal(""), ui.text_signal("0")];
         ui.bind_text(history, display[0]);
         ui.bind_text(result, display[1]);
