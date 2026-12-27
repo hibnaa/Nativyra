@@ -1,17 +1,22 @@
 //! State and event handling of one native window.
 use crate::{
-    Application, Cursor, Edit, Id, Input, Key, Modifiers, NamedKey, Response, Ui, Viewport,
-    WindowOptions,
+    Application, Cursor, Edit, Event, FrameTime, Id, Input, Key, Modifiers, NamedKey, Response, Ui,
+    Viewport, WindowOptions,
     backend::Presenter,
     clipboard::clipboard_action,
-    host::{Event, Result, Shared},
+    host::{Message, Result, Shared},
     touch::{Contact, Step, Touch},
     wheel::{Notch, sideways},
     window::Local,
 };
 use accesskit_winit::{Adapter, WindowEvent as AccessEvent};
 use nativyra_core::Frames;
-use std::{cell::LazyCell, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::LazyCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
@@ -27,15 +32,28 @@ struct Native {
     window: Arc<Window>,
 }
 #[cfg(windows)]
-fn watch(window: &Window, proxy: EventLoopProxy<Event>) -> Option<nativyra_platform::Watch> {
+fn watch(window: &Window, proxy: EventLoopProxy<Message>) -> Option<nativyra_platform::Watch> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
         return None;
     };
     let id = window.id();
     nativyra_platform::watch(handle.hwnd.get(), move |notice| {
-        let _ = proxy.send_event(Event::Notice(id, notice));
+        let _ = proxy.send_event(Message::Notice(id, notice));
     })
+}
+
+/// Time between frames of an animation. A synchronized presentation blocks
+/// until the display is ready. Half a period only guards against drivers that
+/// do not block.
+fn frame_period(window: &Window, synchronized: bool) -> Duration {
+    let rate = window
+        .current_monitor()
+        .and_then(|m| m.refresh_rate_millihertz())
+        .filter(|&rate| rate >= 1000)
+        .unwrap_or(60_000);
+    let period = Duration::from_secs(1000) / rate;
+    if synchronized { period / 2 } else { period }
 }
 
 /// Whether drawing would reach the screen. A minimized window has no viewport,
@@ -62,6 +80,10 @@ pub(crate) struct View<'a> {
     touch: Touch,
     /// When to repeat a frame that could not be shown.
     retry: Option<Instant>,
+    /// Start of the last animated frame while an animation continues.
+    animated: Option<Instant>,
+    /// Shortest time between animated frames.
+    period: Duration,
     app: Box<dyn Application + 'a>,
     ui: Ui,
     options: WindowOptions,
@@ -80,6 +102,8 @@ impl<'a> View<'a> {
             pointer: None,
             touch: Touch::default(),
             retry: None,
+            animated: None,
+            period: Duration::ZERO,
             app,
             ui,
             options,
@@ -406,8 +430,18 @@ impl<'a> View<'a> {
             n.window
                 .set_ime_cursor_area(LogicalPosition::new(r.x, r.y), LogicalSize::new(r.w, r.h));
         }
-        let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
         let now = Instant::now();
+        if self.local.frame.replace(false) {
+            if self.animated.is_none() {
+                self.period = frame_period(&n.window, n.backend.synchronized());
+            }
+            let delta = self.animated.map_or(Duration::ZERO, |last| now - last);
+            if self.app.frame(&mut self.ui, FrameTime { now, delta }) {
+                self.local.frame.set(true);
+            }
+        }
+        self.animated = self.local.frame.get().then_some(now);
+        let scene = self.ui.scene(v, LazyCell::force_mut(&mut shared.text));
         let delay = n
             .backend
             .present(&n.window, &scene, self.ui.take_damage(v), now)?;
@@ -433,13 +467,33 @@ impl<'a> View<'a> {
     }
     /// Start work that became due and return the time of the next.
     pub(crate) fn tick(&mut self, now: Instant) -> Option<Instant> {
-        if self.retry.is_some_and(|at| at <= now) {
-            self.retry = None;
-            if let Some(n) = &self.native {
-                n.window.request_redraw();
-            }
+        loop {
+            // The callback may start or cancel timers.
+            let due = self.local.schedule.borrow_mut().due(now);
+            let Some(timer) = due else { break };
+            let changed = self.app.event(&mut self.ui, Event::Timer(timer));
+            self.changed(changed);
         }
-        self.retry
+        let visible = self.frames.viewport().is_some() && !self.occlusion.hidden;
+        let frame = if !visible {
+            None
+        } else if self.retry.is_some() {
+            self.retry
+        } else {
+            let animating = self.local.frame.get();
+            animating.then(|| self.animated.map_or(now, |last| last + self.period))
+        };
+        let next = self.local.schedule.borrow().next();
+        let Some(at) = frame else { return next };
+        if at > now {
+            return next.into_iter().chain([at]).min();
+        }
+        self.retry = None;
+        self.frames.invalidate();
+        if let Some(n) = &self.native {
+            n.window.request_redraw();
+        }
+        next
     }
     pub(crate) fn wake(&mut self, target: Id) {
         let changed = self.app.wake(&mut self.ui, target);

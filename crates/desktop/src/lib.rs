@@ -87,6 +87,16 @@ pub trait Application {
     fn dropped(&mut self, _ui: &mut Ui, _path: &std::path::Path) -> bool {
         false
     }
+    /// Advance an animation. Only called after `Window::request_frame`, just
+    /// before the window is drawn. Return true to be called for the next frame
+    /// too. The rate follows the display and pauses while nothing is visible.
+    fn frame(&mut self, _ui: &mut Ui, _time: FrameTime) -> bool {
+        false
+    }
+    /// Timers and other notifications. Return true to redraw.
+    fn event(&mut self, _ui: &mut Ui, _event: Event) -> bool {
+        false
+    }
     /// The desktop prefers dark or light. Called before the first frame, when
     /// known, and after changes.
     fn system_theme(&mut self, _ui: &mut Ui, _dark: bool) -> bool {
@@ -128,9 +138,15 @@ mod worker;
 pub use worker::{Cancellation, Dispatcher, Worker};
 mod backend;
 mod clipboard;
+mod event;
+pub use event::Event;
 mod host;
+mod motion;
+pub use motion::{Easing, FrameTime, Transition};
 #[cfg(feature = "gpu")]
 mod recovery;
+mod schedule;
+pub use schedule::Timer;
 mod touch;
 mod view;
 mod wheel;

@@ -78,6 +78,10 @@ impl Presenter {
         // Drop the swapchain before attaching another to this window.
         *self = Self::offline(!self.hardware);
     }
+    /// Presentation waits for the display. The CPU path returns at once.
+    pub(crate) fn synchronized(&self) -> bool {
+        !matches!(self.backend, Backend::Software(_))
+    }
     /// Show the scene. A returned delay means that nothing was drawn and that
     /// the frame should be tried again after it.
     pub(crate) fn present(

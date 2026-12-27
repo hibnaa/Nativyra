@@ -9,7 +9,13 @@ use std::{
 };
 
 type Scenario = (&'static str, fn());
-const SCENARIOS: &[Scenario] = &[("close", close), ("session", session), ("pointer", pointer)];
+const SCENARIOS: &[Scenario] = &[
+    ("close", close),
+    ("session", session),
+    ("pointer", pointer),
+    ("motion_cpu", || motion(true)),
+    ("motion_gpu", || motion(false)),
+];
 const CHILD: &str = "NATIVYRA_SCENARIO";
 
 pub fn main() {
@@ -239,5 +245,103 @@ fn pointer() {
         scrolled,
     };
     run(options("Nativyra pointer"), ui, app).unwrap();
+    driver();
+}
+
+struct Clock {
+    log: Log,
+    label: Id,
+    window: Option<Window>,
+    tick: Option<Timer>,
+    frames: u32,
+}
+impl Application for Clock {
+    fn attached(&mut self, _: &mut Ui, window: Window) {
+        self.window = Some(window)
+    }
+    fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
+        ui.set_bounds(self.label, bounds);
+        if self.log.count("layout") == 0 {
+            let window = self.window.as_ref().unwrap();
+            window.after(Duration::from_millis(300));
+        }
+        self.log.add("layout")
+    }
+    fn activate(&mut self, _: &mut Ui, _: Id) {}
+    fn shortcut(&mut self, _: &mut Ui, _: &Key) -> bool {
+        false
+    }
+    fn event(&mut self, _: &mut Ui, event: Event) -> bool {
+        let window = self.window.as_ref().unwrap();
+        let Event::Timer(timer) = event else {
+            return false;
+        };
+        if self.tick != Some(timer) {
+            self.log.add("once");
+            window.request_frame();
+            self.tick = Some(window.every(Duration::from_millis(20)));
+        } else {
+            self.log.add("tick");
+            if self.log.count("tick") == 5 {
+                assert!(window.cancel(timer));
+            }
+        }
+        false
+    }
+    fn frame(&mut self, ui: &mut Ui, time: FrameTime) -> bool {
+        self.frames += 1;
+        self.log.add("frame");
+        assert_eq!(time.delta.is_zero(), self.frames == 1);
+        ui.set_text(self.label, &format!("{:?}", time.delta));
+        self.log.count("stop") == 0
+    }
+}
+
+fn motion(software: bool) {
+    let title = "Nativyra motion";
+    let log = Log::default();
+    let seen = log.clone();
+    let driver = drive(move || {
+        let window = window(title);
+        seen.wait("layout");
+        assert_eq!(seen.count("frame"), 0, "no frames without a request");
+        seen.wait("once");
+        let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+        pause(500);
+        let shown = seen.count("frame");
+        println!("{shown} frames in 500 ms");
+        // Between 20 and 500 Hz: neither stalled nor spinning.
+        assert!((10..=250).contains(&shown), "{shown}");
+        assert_eq!(seen.count("tick"), 5);
+        simulate::send(window, System::Minimize(true));
+        pause(100);
+        let hidden = seen.count("frame");
+        pause(300);
+        assert_eq!(seen.count("frame"), hidden, "minimized windows wait");
+        simulate::send(window, System::Minimize(false));
+        wait("frames after restoring", || {
+            (seen.count("frame") > hidden + 5).then_some(())
+        });
+        seen.add("stop");
+        pause(100);
+        let stopped = seen.count("frame");
+        pause(300);
+        assert_eq!(seen.count("frame"), stopped);
+        simulate::send(window, System::Close);
+    });
+    let mut ui = Ui::default();
+    let label = ui.label("", 20., Align::Start);
+    let app = Clock {
+        log,
+        label,
+        window: None,
+        tick: None,
+        frames: 0,
+    };
+    let options = WindowOptions {
+        software,
+        ..options(title)
+    };
+    run(options, ui, app).unwrap();
     driver();
 }

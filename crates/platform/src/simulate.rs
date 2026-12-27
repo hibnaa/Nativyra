@@ -14,9 +14,9 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             FindWindowW, GetWindowThreadProcessId, HWND_TOPMOST, PBT_APMRESUMEAUTOMATIC, PT_TOUCH,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos, WM_CLOSE,
-            WM_ENDSESSION, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION,
-            WindowFromPoint,
+            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SendMessageW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ENDSESSION, WM_MOUSEHWHEEL,
+            WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WindowFromPoint,
         },
     },
 };
@@ -24,6 +24,8 @@ use windows_sys::Win32::{
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
     Close,
+    /// Minimize or restore without taking the focus.
+    Minimize(bool),
     Resume,
     /// The result is false when the application refuses.
     QueryEndSession,
@@ -56,6 +58,15 @@ fn notches(count: i16) -> usize {
 /// Returns after the window handled the event.
 pub fn send(window: isize, event: Event) -> bool {
     let (message, wide) = match event {
+        Event::Minimize(minimize) => {
+            let command = if minimize {
+                SW_SHOWMINNOACTIVE
+            } else {
+                SW_SHOWNOACTIVATE
+            };
+            // SAFETY: only takes a window handle.
+            return unsafe { ShowWindow(window as _, command) } != 0;
+        }
         Event::Close => (WM_CLOSE, 0),
         Event::Resume => (WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC as usize),
         Event::QueryEndSession => (WM_QUERYENDSESSION, 0),

@@ -9,7 +9,8 @@ use winit::{
     window::WindowId,
 };
 
-pub(crate) enum Event {
+/// Wakes the event loop from other threads.
+pub(crate) enum Message {
     Access(AccessKitEvent),
     Wake(Id),
     #[cfg(target_os = "macos")]
@@ -17,7 +18,7 @@ pub(crate) enum Event {
     #[cfg(windows)]
     Notice(WindowId, nativyra_platform::Notice),
 }
-impl From<AccessKitEvent> for Event {
+impl From<AccessKitEvent> for Message {
     fn from(value: AccessKitEvent) -> Self {
         Self::Access(value)
     }
@@ -27,7 +28,7 @@ pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Resources used by every window of the process.
 pub(crate) struct Shared {
-    pub(crate) proxy: EventLoopProxy<Event>,
+    pub(crate) proxy: EventLoopProxy<Message>,
     pub(crate) text: LazyCell<Text, Box<dyn FnOnce() -> Text>>,
     clipboard: Option<arboard::Clipboard>,
 }
@@ -57,7 +58,7 @@ impl Host<'_> {
     }
 }
 
-impl ApplicationHandler<Event> for Host<'_> {
+impl ApplicationHandler<Message> for Host<'_> {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         for i in 0..self.views.len() {
             if let Err(e) = self.views[i].resumed(events, &self.shared) {
@@ -70,10 +71,10 @@ impl ApplicationHandler<Event> for Host<'_> {
             view.suspend();
         }
     }
-    fn user_event(&mut self, _: &ActiveEventLoop, event: Event) {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: Message) {
         match event {
             #[cfg(target_os = "macos")]
-            Event::Power => {
+            Message::Power => {
                 use rightkit_power::Event as PowerEvent;
                 for event in self.power.events() {
                     match event {
@@ -88,17 +89,17 @@ impl ApplicationHandler<Event> for Host<'_> {
                 }
             }
             #[cfg(windows)]
-            Event::Notice(id, notice) => {
+            Message::Notice(id, notice) => {
                 if let Some(i) = self.view(id) {
                     self.views[i].notice(&mut self.shared, notice);
                 }
             }
-            Event::Access(event) => {
+            Message::Access(event) => {
                 if let Some(i) = self.view(event.window_id) {
                     self.views[i].access(event.window_event);
                 }
             }
-            Event::Wake(id) => {
+            Message::Wake(id) => {
                 if let Some(view) = self.views.iter_mut().find(|v| v.owns(id)) {
                     view.wake(id);
                 }
@@ -149,14 +150,14 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
             move || load_text(font)
         });
     let font = options.font.clone();
-    let events = EventLoop::<Event>::with_user_event().build()?;
+    let events = EventLoop::<Message>::with_user_event().build()?;
     let mut host = Host {
         views: vec![View::new(options, ui, Box::new(app))],
         #[cfg(target_os = "macos")]
         power: {
             let proxy = events.create_proxy();
             rightkit_power::Power::spawn(move || {
-                let _ = proxy.send_event(Event::Power);
+                let _ = proxy.send_event(Message::Power);
             })
         },
         shared: Shared {
@@ -175,7 +176,7 @@ pub fn run(options: WindowOptions, ui: Ui, app: impl Application) -> Result<()> 
     host.views[0]
         .app()
         .connected(Dispatcher(Arc::new(move |id| {
-            proxy.send_event(Event::Wake(id)).is_ok()
+            proxy.send_event(Message::Wake(id)).is_ok()
         })))?;
     host.views[0].attach();
     events.run_app(&mut host)?;
