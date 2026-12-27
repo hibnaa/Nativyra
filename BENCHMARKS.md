@@ -1,5 +1,7 @@
 # Benchmarks
 
+The newest comparison, before and after the fixes of the technical audit, is in [its status report](docs/audits/full-technical-audit/25-implementation-status.md). The sections below are older.
+
 ## Headless baseline
 
 Run `cargo run --locked --release --example measure` on an idle desktop. The harness warms each case 50 times, then records 500 monotonic wall-clock samples with nearest-rank percentiles. These are microbenchmarks, excluding native presentation, GPU work, shaping and input. System scheduling can affect the tails.

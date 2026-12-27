@@ -1,7 +1,7 @@
 name: Native
 on:
   push:
-    branches: [main, 'codex/**', 'feature/**']
+    branches: [main, 'feature/**']
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
@@ -19,11 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
@@ -31,7 +31,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev fonts-dejavu-core
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev fonts-dejavu-core libxkbcommon-x11-0 mesa-vulkan-drivers xvfb
       - run: cargo fmt --all --check
       - run: cargo build --locked -p nativyra-ffi
       - run: python -B bindings/python/test_layout.py
@@ -45,6 +45,30 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-targets --all-features
       - run: cargo test --locked -p nativyra-render --no-default-features
+      # Software adapters: WARP on Windows and lavapipe on Linux. The macOS
+      # runner has none, so Metal needs a machine with a display.
+      - if: runner.os != 'macOS'
+        env:
+          NATIVYRA_TEST_SOFTWARE_ADAPTER: 1
+          WGPU_BACKEND: ${{ runner.os == 'Windows' && 'dx12' || 'vulkan' }}
+        shell: bash
+        # Annotations are readable without signing in, unlike the log.
+        run: |
+          cargo test --locked -p nativyra-render --features gpu -- --ignored --skip hardware_soak 2>&1 | tee gpu.log || {
+            # A crashed driver prints no panic, so show the end of the log too.
+            sed 's/\x1b\[[0-9;]*m//g' gpu.log > plain.log
+            { grep -A4 "panicked at" plain.log | head -20 || true; tail -12 plain.log; } | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error::/'
+            exit 1
+          }
+      # A window that stays open until the timeout stops it exits with 124.
+      - if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p nativyra --example calculator
+          for mode in --cpu ""; do
+            code=0
+            timeout 10 xvfb-run -a target/debug/examples/calculator $mode || code=$?
+            test $code -eq 124
+          done
       - if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: cargo build --locked --release --workspace --examples --all-features
       - if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch'

@@ -53,7 +53,38 @@ Require(ui.Preedit(field, "東京"));
 Require(ui.Read(field) == "");
 Require(ui.Insert(field, "東"));
 Require(ui.Read(field) == "東");
+Require(ui.EditField(field, Edit.Undo) && ui.EditField(field, Edit.Redo));
+Require(ui.Paste(field, "a\tb") == 0 && ui.Read(field) == "東a b");
+ui.SetReadOnly(field, true);
+Require(!ui.EditField(field, Edit.Backspace));
+Throws<ArgumentException>(() => ui.SetMaxLength(field, 5000));
 ui.Remove(field);
+var page = ui.Group();
+ui.SetLayout(page, new Arrange { Display = Display.Column, Gap = 8, Width = Length.Part(1) });
+var volume = ui.Slider(0, 10, 1, 5);
+var size = ui.Combo("Small", "Large");
+foreach (var widget in new[] { volume, size })
+{
+    ui.SetParent(widget, page);
+    ui.SetLayout(widget, new Arrange());
+}
+Require(ui.Arrange(300, 200) && !ui.Arrange(300, 200));
+ui.Send(Input.Focus, volume);
+Require(ui.Press(Key.End));
+Require(ui.NextEvent() == new UiEvent(EventKind.Changed, volume, 0, 10) && ui.NextEvent() == null);
+Require(ui.Set(size, Property.Selected, 1) && ui.Get(size, Property.Selected) == 1);
+Throws<ArgumentException>(() => ui.Set(size, Property.Selected, 2));
+Throws<ArgumentException>(() => ui.SetLayout(page, new Arrange { Gap = float.NaN }));
+Require(ui.Tick() == (false, null));
+ui.Remove(page);
+var notes = ui.TextArea("First\nSecond");
+ui.SetBounds(notes, new Rect(0, 0, 120, 60));
+ui.Arrange(300, 200);
+ui.Send(Input.Focus, notes);
+ui.EditField(notes, Edit.TextEnd);
+Require(ui.Insert(notes, "\nThird") && ui.Read(notes) == "First\nSecond\nThird");
+Throws<ArgumentException>(() => ui.Label(new string('x', 5000)));
+ui.Remove(notes);
 var counter = ui.Button("Count");
 ui.SetBounds(counter, new Rect(0, 0, 120, 60));
 for (int i = 0; i < 1000; ++i) ui.Send(Input.Click, counter);

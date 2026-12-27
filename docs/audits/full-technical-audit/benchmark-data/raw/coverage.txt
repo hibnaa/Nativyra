@@ -1,0 +1,259 @@
+info: cargo-llvm-cov currently setting cfg(coverage) and cfg(coverage_nightly); you can opt-out it by passing --no-cfg-coverage and --no-cfg-coverage-nightly
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling windows-link v0.2.1
+   Compiling libm v0.2.16
+   Compiling cfg_aliases v0.2.2
+   Compiling foldhash v0.2.0
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling bitflags v2.13.2
+   Compiling log v0.4.35
+   Compiling windows-targets v0.52.6
+   Compiling smallvec v1.16.6
+   Compiling autocfg v1.5.2
+   Compiling khronos_api v3.1.0
+   Compiling syn v2.0.119
+   Compiling syn v3.0.10
+   Compiling num-traits v0.2.19
+   Compiling hashbrown v0.17.2
+   Compiling once_cell v1.21.4
+   Compiling windows-result v0.2.0
+   Compiling xml-rs v0.8.29
+   Compiling cfg-if v1.0.5
+   Compiling zerocopy v0.8.66
+   Compiling synstructure v0.14.0
+   Compiling thiserror v2.0.21
+   Compiling gl_generator v0.14.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling windows-strings v0.1.0
+   Compiling zerocopy-derive v0.8.66
+   Compiling windows-implement v0.58.0
+   Compiling windows-interface v0.58.0
+   Compiling bytemuck v1.25.2
+   Compiling raw-window-handle v0.6.2
+   Compiling parking_lot_core v0.9.12
+   Compiling thiserror v1.0.69
+   Compiling libc v0.2.191
+   Compiling windows-core v0.58.0
+   Compiling thiserror-impl v1.0.69
+   Compiling glutin_wgl_sys v0.6.1
+   Compiling zerofrom-derive v0.1.8
+   Compiling core_maths v0.1.1
+   Compiling naga v27.0.3
+   Compiling libloading v0.8.9
+   Compiling ash v0.38.0+1.3.281
+   Compiling scopeguard v1.2.0
+   Compiling bit-vec v0.8.0
+   Compiling khronos-egl v6.0.0
+   Compiling arrayvec v0.7.9
+   Compiling foldhash v0.1.5
+   Compiling equivalent v1.0.3
+   Compiling unicode-width v0.2.3
+   Compiling indexmap v2.15.0
+   Compiling hashbrown v0.15.5
+   Compiling codespan-reporting v0.12.0
+   Compiling bit-set v0.8.0
+   Compiling lock_api v0.4.14
+   Compiling zerofrom v0.1.8
+   Compiling windows v0.58.0
+   Compiling yoke-derive v0.8.4
+   Compiling gpu-alloc-types v0.3.1
+   Compiling gpu-descriptor-types v0.2.0
+   Compiling spirv v0.3.0+sdk-1.3.268.0
+   Compiling hashbrown v0.16.1
+   Compiling half v2.7.1
+   Compiling wgpu-hal v27.0.4
+   Compiling version_check v0.9.5
+   Compiling hexf-parse v0.2.1
+   Compiling presser v0.3.1
+   Compiling stable_deref_trait v1.2.1
+   Compiling rustc-hash v1.1.0
+   Compiling yoke v0.8.4
+   Compiling slotmap v1.1.1
+   Compiling gpu-descriptor v0.3.2
+   Compiling gpu-alloc v0.6.2
+   Compiling parking_lot v0.12.5
+   Compiling wgpu-types v27.0.1
+   Compiling font-types v0.12.7
+   Compiling font-types v0.11.3
+   Compiling windows-implement v0.60.2
+   Compiling windows-interface v0.59.3
+   Compiling ordered-float v5.5.1
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling profiling v1.0.18
+   Compiling gpu-allocator v0.27.0
+   Compiling range-alloc v0.1.5
+   Compiling glow v0.16.0
+   Compiling renderdoc-sys v1.1.0
+   Compiling windows-core v0.62.2
+   Compiling read-fonts v0.37.0
+   Compiling read-fonts v0.47.0
+   Compiling wgpu-core v27.0.3
+   Compiling litrs v1.1.0
+   Compiling unicode-segmentation v1.14.0
+   Compiling static_assertions v1.1.0
+   Compiling wgpu-core-deps-windows-linux-android v27.0.0
+   Compiling document-features v0.2.12
+   Compiling ttf-parser v0.25.1
+   Compiling wgpu v27.0.1
+   Compiling memmap2 v0.9.12
+   Compiling zeno v0.3.3
+   Compiling tinyvec v1.13.3
+   Compiling uuid v1.29.3
+   Compiling nativyra-core v0.1.0-dev.1 (<scratch>\repo-a\crates\core)
+   Compiling yazi v0.2.2
+   Compiling accesskit v0.25.2
+   Compiling fontdb v0.23.0
+   Compiling harfrust v0.5.2
+   Compiling skrifa v0.40.0
+   Compiling skrifa v0.50.0
+   Compiling windows-threading v0.2.1
+   Compiling unicode-linebreak v0.1.5
+   Compiling rangemap v1.9.0
+   Compiling smol_str v0.3.7
+   Compiling linebender_resource_handle v0.1.1
+   Compiling sys-locale v0.3.2
+   Compiling rustc-hash v2.1.5
+   Compiling self_cell v1.3.0
+   Compiling unicode-bidi v0.3.18
+   Compiling unicode-script v0.5.9
+   Compiling swash v0.2.11
+   Compiling windows-future v0.3.2
+   Compiling windows-collections v0.3.2
+   Compiling cosmic-text v0.19.0
+   Compiling windows-numerics v0.3.1
+   Compiling pollster v0.4.0
+   Compiling windows v0.62.2
+   Compiling tracing-core v0.1.37
+   Compiling pin-project-lite v0.2.19
+   Compiling nativyra-layout v0.1.0-dev.1 (<scratch>\repo-a\crates\layout)
+   Compiling nativyra-render v0.1.0-dev.1 (<scratch>\repo-a\crates\render)
+   Compiling tracing v0.1.45
+   Compiling winit v0.30.13
+   Compiling windows-sys v0.61.2
+   Compiling accesskit_consumer v0.39.3
+   Compiling windows-sys v0.52.0
+   Compiling dpi v0.1.2
+   Compiling smol_str v0.2.2
+   Compiling cursor-icon v1.2.0
+   Compiling zeroize v1.9.2
+   Compiling error-code v3.4.0
+   Compiling rust_decimal v1.43.0
+   Compiling clipboard-win v5.5.0
+   Compiling nativyra-ui v0.1.0-dev.1 (<scratch>\repo-a\crates\ui)
+   Compiling arboard v3.7.0
+   Compiling softbuffer v0.4.8
+   Compiling nativyra-ffi v0.1.0-dev.1 (<scratch>\repo-a\crates\ffi)
+   Compiling accesskit_windows v0.35.3
+   Compiling rightkit-child-process v0.5.21
+   Compiling accesskit_winit v0.34.3
+   Compiling rightkit-power v0.2.0
+   Compiling nativyra v0.1.0-dev.1 (<scratch>\repo-a\crates\desktop)
+    Finished `test` profile [unoptimized + partial debuginfo] target(s) in 2m 07s
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra/e48e94a422fa379d\out\nativyra-e48e94a422fa379d.exe)
+
+running 4 tests
+test host::tests::hardware_recovery ... ignored, requires a Windows desktop and hardware GPU
+test host::tests::cut_requires_successful_copy ... ok
+test worker::tests::in_flight_and_queued_work_are_superseded ... ok
+test worker::tests::panicking_task_wakes_receiver_and_allows_recovery ... ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra-core/b7581553a72dff18\out\nativyra_core-b7581553a72dff18.exe)
+
+running 2 tests
+test tests::resize_and_suspend ... ok
+test tests::shared_edges ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra-ffi/9153f71b8637c4d0\out\nativyra_ffi-9153f71b8637c4d0.exe)
+
+running 2 tests
+test tests::sizes_and_errors ... ok
+test ui::tests::context_thread_and_teardown ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra-layout/64e9b569704c5b73\out\nativyra_layout-64e9b569704c5b73.exe)
+
+running 4 tests
+test tests::million_rows ... ok
+test tests::wrap_respects_minima_gaps_and_row_caps ... ok
+test tests::nested_fractional ... ok
+test tests::redistribution_and_resize ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra-render/cc289ed817b8d38c\out\nativyra_render-cc289ed817b8d38c.exe)
+
+running 11 tests
+test gpu::tests::hardware_readback ... ignored, requires a native hardware GPU
+test gpu::tests::hardware_soak ... ignored, long-running hardware GPU memory test
+test gpu::tests::alternating_sizes_stop_reallocating_until_demand_settles ... ok
+test tests::rounded_corners_and_blit ... ok
+test tests::opaque_spans_match_reference_coverage ... ok
+test gpu::tests::repacking_invalidates_only_moved_images ... ok
+test tests::compositing_and_damage ... ok
+test text::tests::elision_keeps_size_and_fits ... ok
+test text::tests::fit_before_bitmap_allocation ... ok
+test text::tests::system_font_and_cache ... ok
+test text::tests::translucent_colors_dim_glyphs ... ok
+
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running unittests src\lib.rs (<scratch>/tgt-cov\llvm-cov-target\debug\build\nativyra-ui/096cc43fdb69b7a0\out\nativyra_ui-096cc43fdb69b7a0.exe)
+
+running 17 tests
+test menu::tests::stays_inside_navigates_and_restores_focus ... ok
+test paint::tests::assistive_technology_sets_text ... ok
+test route::tests::order_stop_and_reparent ... ok
+test scroll::tests::dragging_covers_the_whole_range ... ok
+test paint::tests::kinds_reach_assistive_technology ... ok
+test paint::tests::labels_with_a_kind_have_a_name ... ok
+test state::tests::batch_rebind_and_dispose ... ok
+test paint::tests::panels_block_and_modals_capture ... ok
+test tests::keyboard_and_accessibility ... ok
+test tests::remove_captured_group_and_reject_late_actions ... ok
+test list::tests::scroll_reuses_storage_without_retargeting_input ... ok
+test table::tests::selection_scrolling_and_header ... ok
+test tests::capture_and_disabling ... ok
+test style::tests::nested_tokens_change_pixels_and_damage_only_the_group ... ok
+test paint::tests::pieces_follow_theme_clip_and_damage ... ok
+test edit::tests::grapheme_selection_and_preedit ... ok
+test tests::incremental_matches_full_with_clipping_focus_and_removal ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+Filename                                                                                                                 Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+repo-a\crates\core\src\lib.rs                                                                                                171                 4    97.66%          17                 1    94.12%         101                 4    96.04%           0                 0         -
+repo-a\crates\desktop\src\host.rs                                                                                            611               553     9.49%          41                36    12.20%         500               469     6.20%           0                 0         -
+repo-a\crates\desktop\src\lib.rs                                                                                              49                49     0.00%          14                14     0.00%          48                48     0.00%           0                 0         -
+repo-a\crates\desktop\src\worker.rs                                                                                          150                 7    95.33%          16                 1    93.75%         127                 7    94.49%           0                 0         -
+repo-a\crates\ffi\src\lib.rs                                                                                                  88                16    81.82%          10                 3    70.00%          78                19    75.64%           0                 0         -
+repo-a\crates\ffi\src\ui.rs                                                                                                  291               226    22.34%          30                18    40.00%         233               177    24.03%           0                 0         -
+repo-a\crates\layout\src\lib.rs                                                                                              332                 7    97.89%          12                 0   100.00%         194                 4    97.94%           0                 0         -
+repo-a\crates\render\src\gpu.rs                                                                                              916               768    16.16%          47                37    21.28%         734               634    13.62%           0                 0         -
+repo-a\crates\render\src\lib.rs                                                                                              295                 9    96.95%          17                 1    94.12%         178                 9    94.94%           0                 0         -
+repo-a\crates\render\src\text.rs                                                                                             401                36    91.02%          30                 4    86.67%         283                20    92.93%           0                 0         -
+repo-a\crates\ui\src\edit.rs                                                                                                 373               100    73.19%          27                 8    70.37%         275                73    73.45%           0                 0         -
+repo-a\crates\ui\src\lib.rs                                                                                                  864                52    93.98%          68                 1    98.53%         641                36    94.38%           0                 0         -
+repo-a\crates\ui\src\list.rs                                                                                                 255                18    92.94%          19                 2    89.47%         182                15    91.76%           0                 0         -
+repo-a\crates\ui\src\menu.rs                                                                                                 178                 2    98.88%          11                 0   100.00%         115                 2    98.26%           0                 0         -
+repo-a\crates\ui\src\paint.rs                                                                                                448                87    80.58%          36                 7    80.56%         278                66    76.26%           0                 0         -
+repo-a\crates\ui\src\route.rs                                                                                                 82                 3    96.34%           7                 1    85.71%          67                 3    95.52%           0                 0         -
+repo-a\crates\ui\src\scroll.rs                                                                                               115                 0   100.00%           8                 0   100.00%          69                 0   100.00%           0                 0         -
+repo-a\crates\ui\src\state.rs                                                                                                130                10    92.31%          13                 2    84.62%         104                 9    91.35%           0                 0         -
+repo-a\crates\ui\src\style.rs                                                                                                 99                 3    96.97%           5                 0   100.00%          79                 2    97.47%           0                 0         -
+repo-a\crates\ui\src\table.rs                                                                                                381                40    89.50%          39                 9    76.92%         264                34    87.12%           0                 0         -
+rustup\toolchains\nightly-x86_64-pc-windows-msvc\lib\rustlib\src\rust\library\std\src\sys\thread_local\native\mod.rs          14                 6    57.14%           5                 2    60.00%          10                 4    60.00%           0                 0         -
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+TOTAL                                                                                                                       6243              1996    68.03%         472               147    68.86%        4560              1635    64.14%           0                 0         -
+RC 0

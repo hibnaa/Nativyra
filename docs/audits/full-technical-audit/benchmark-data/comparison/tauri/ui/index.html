@@ -1,0 +1,4 @@
+<!doctype html><meta charset="utf-8"><title>cmp</title>
+<style>body{margin:12px;font:14px system-ui;height:calc(100vh - 24px);display:flex;flex-direction:column;gap:8px}h1{font-size:22px;margin:0}#l{flex:1;overflow:auto;position:relative}#l p{position:absolute;margin:0;height:24px}#r{display:flex;gap:8px}input{flex:1}</style>
+<h1>Comparison</h1><div id="r"><button>Run</button><input value="text"></div><div id="l"><div id="s" style="height:240000px"></div></div>
+<script>const l=document.getElementById('l'),live=new Map();function d(){const a=Math.max(0,(l.scrollTop/24|0)-2),b=Math.min(10000,a+(l.clientHeight/24|0)+5);for(const[i,e]of live)if(i<a||i>=b){e.remove();live.delete(i)}for(let i=a;i<b;i++)if(!live.has(i)){const p=document.createElement('p');p.textContent='Row '+i;p.style.top=i*24+'px';l.append(p);live.set(i,p)}}l.onscroll=d;onresize=d;d()</script>

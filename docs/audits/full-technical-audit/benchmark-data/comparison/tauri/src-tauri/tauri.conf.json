@@ -1,0 +1,1 @@
+{"productName":"cmp","version":"0.0.0","identifier":"local.audit.cmp","build":{"frontendDist":"../ui"},"app":{"windows":[{"title":"cmp","width":800,"height":600}],"security":{"csp":null}},"bundle":{"active":false,"icon":["icons/icon.ico"]}}

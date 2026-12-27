@@ -13,6 +13,10 @@ use std::{
 const STALE: u32 = 4;
 const THREAD: u32 = 5;
 const CAPACITY: u32 = 6;
+/// Part of the v1 contract. Fields hold more after NV_MAX_LENGTH.
+const FIELD_BYTES: usize = 512;
+/// Most that a text area holds.
+const AREA_BYTES: u32 = 1024 * 1024;
 
 #[repr(C)]
 pub struct NvResult {
@@ -21,7 +25,7 @@ pub struct NvResult {
     pub value: u64,
 }
 
-type Outcome = Result<(bool, u64), u32>;
+pub(super) type Outcome = Result<(bool, u64), u32>;
 fn guard(f: impl FnOnce() -> Outcome + UnwindSafe) -> NvResult {
     match catch_unwind(f).unwrap_or(Err(INTERNAL)) {
         Ok((changed, value)) => NvResult {
@@ -38,20 +42,23 @@ fn guard(f: impl FnOnce() -> Outcome + UnwindSafe) -> NvResult {
 }
 
 #[derive(Default)]
-struct Context {
-    ui: Ui,
-    text: Option<Text>,
+pub(super) struct Context {
+    pub(super) ui: Ui,
+    /// A panic left this context half updated. Only destroy accepts it.
+    broken: bool,
 }
 struct Registry {
     owner: u32,
     next: u32,
     contexts: HashMap<u64, Context>,
+    /// Font data and glyph caches shared by all contexts of this thread.
+    text: Option<Text>,
 }
 thread_local! {
     static REGISTRY: RefCell<Registry> = {
         static NEXT:AtomicU32=AtomicU32::new(1);
         let owner=NEXT.try_update(Ordering::Relaxed,Ordering::Relaxed,|v|v.checked_add(1)).expect("thread identities exhausted");
-        RefCell::new(Registry{owner,next:0,contexts:HashMap::new()})
+        RefCell::new(Registry{owner,next:0,contexts:HashMap::new(),text:None})
     };
 }
 fn registry(handle: u64, f: impl FnOnce(&mut Registry) -> Outcome) -> Outcome {
@@ -63,10 +70,44 @@ fn registry(handle: u64, f: impl FnOnce(&mut Registry) -> Outcome) -> Outcome {
         f(&mut r)
     })
 }
-fn with_context(handle: u64, f: impl FnOnce(&mut Context) -> Outcome + UnwindSafe) -> NvResult {
-    guard(|| registry(handle, |r| f(r.contexts.get_mut(&handle).ok_or(STALE)?)))
+pub(super) fn with_context(
+    handle: u64,
+    f: impl FnOnce(&mut Context) -> Outcome + UnwindSafe,
+) -> NvResult {
+    with_text(handle, |ctx, _| f(ctx))
 }
-fn resolve(ui: &Ui, id: u64) -> Result<Id, u32> {
+pub(super) fn with_text(
+    handle: u64,
+    f: impl FnOnce(&mut Context, &mut Option<Text>) -> Outcome + UnwindSafe,
+) -> NvResult {
+    let mut finished = false;
+    let done = std::panic::AssertUnwindSafe(&mut finished);
+    let result = guard(move || {
+        let done = done;
+        let outcome = registry(handle, |r| {
+            let ctx = r.contexts.get_mut(&handle).ok_or(STALE)?;
+            if ctx.broken {
+                return Err(INTERNAL);
+            }
+            f(ctx, &mut r.text)
+        });
+        *done.0 = true;
+        outcome
+    });
+    if !finished {
+        // The shared text state may be half updated as well. It is only a
+        // cache, so other contexts continue with a new one.
+        let _ = registry(handle, |r| {
+            r.text = None;
+            if let Some(ctx) = r.contexts.get_mut(&handle) {
+                ctx.broken = true;
+            }
+            Ok((false, 0))
+        });
+    }
+    result
+}
+pub(super) fn resolve(ui: &Ui, id: u64) -> Result<Id, u32> {
     ui.resolve(id).ok_or(STALE)
 }
 
@@ -106,7 +147,10 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
     len: u32,
 ) -> NvResult {
     with_context(handle, |ctx| {
-        if len > 4096 || (len != 0 && data.is_null()) {
+        // Only text areas take more, which also bounds the slice below.
+        let area = kind == 20 || ctx.ui.resolve(id).is_some_and(|id| ctx.ui.is_text_area(id));
+        let limit = if area { AREA_BYTES } else { 4096 };
+        if len > limit || (len != 0 && data.is_null()) {
             return Err(INVALID);
         }
         let bytes = if len == 0 {
@@ -116,10 +160,14 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
             unsafe { std::slice::from_raw_parts(data, len as usize) }
         };
         let text = std::str::from_utf8(bytes).map_err(|_| INVALID)?;
-        if text.contains(['\r', '\n', '\0']) {
+        // Pasted text is cleaned instead, see below.
+        if kind != 7 && text.contains(['\r', '\0']) || kind < 7 && !area && text.contains('\n') {
             return Err(INVALID);
         }
         let ui = &mut ctx.ui;
+        if kind > 7 {
+            return super::widgets::text(ui, kind, id, text);
+        }
         let control = match (kind, id) {
             (0, _) => {
                 let target = resolve(ui, id)?;
@@ -132,7 +180,19 @@ pub unsafe extern "C" fn nativyra_v1_ui_text(
             (1, 0) => ui.label(text, 18., Align::Start),
             (2, 0) => ui.button(text, Style::Normal),
             (3, 0) if text.is_empty() => ui.group(Rect::default()),
-            (4, 0) => ui.text_input(text).ok_or(INVALID)?,
+            (4, 0) if text.len() <= FIELD_BYTES => {
+                let field = ui.text_input(text).ok_or(INVALID)?;
+                ui.set_max_len(field, FIELD_BYTES);
+                field
+            }
+            (7, _) => {
+                let target = resolve(ui, id)?;
+                if ui.editing() != Some(target) {
+                    return Err(INVALID);
+                }
+                let changed = ui.edit(Edit::Insert(text), false);
+                return Ok((changed, ui.truncated(target) as u64));
+            }
             (5 | 6, _) => {
                 let target = resolve(ui, id)?;
                 if ui.editing() != Some(target) || !ui.accepts_insertion(text) {
@@ -199,6 +259,18 @@ pub extern "C" fn nativyra_v1_ui_edit(handle: u64, id: u64, op: u32, extend: u32
             6 => Edit::Delete,
             7 => Edit::SelectAll,
             8 => Edit::Cancel,
+            9 => Edit::WordLeft,
+            10 => Edit::WordRight,
+            11 => Edit::BackspaceWord,
+            12 => Edit::DeleteWord,
+            13 => Edit::Undo,
+            14 => Edit::Redo,
+            15 => Edit::Up,
+            16 => Edit::Down,
+            17 => Edit::PageUp,
+            18 => Edit::PageDown,
+            19 => Edit::TextStart,
+            20 => Edit::TextEnd,
             _ => return Err(INVALID),
         };
         Ok((ctx.ui.edit(edit, extend != 0), id))
@@ -235,6 +307,25 @@ pub extern "C" fn nativyra_v1_ui_control(handle: u64, id: u64, op: u32, arg: u64
                     Some(resolve(ui, arg)?)
                 };
                 if !ui.set_parent(id, parent) {
+                    return Err(INVALID);
+                }
+            }
+            4 => {
+                let bytes = usize::try_from(arg).map_err(|_| INVALID)?;
+                if !ui.set_max_len(id, bytes) {
+                    return Err(INVALID);
+                }
+            }
+            5 if arg <= 1 => ui.set_masked(id, arg == 1),
+            6 if arg <= 1 => ui.set_read_only(id, arg == 1),
+            7 => {
+                let button = resolve(ui, arg)?;
+                if !ui.set_default(id, button) {
+                    return Err(INVALID);
+                }
+            }
+            8 if arg == 0 => {
+                if !ui.close_dialog(id) {
                     return Err(INVALID);
                 }
             }
@@ -286,7 +377,7 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
     pixels: *mut u32,
     capacity: u64,
 ) -> NvResult {
-    with_context(handle, |ctx| {
+    with_text(handle, |ctx, text| {
         let v = Viewport::new(width, height, scale).ok_or(INVALID)?;
         let len = u64::from(width) * u64::from(height);
         if len > 16_777_216 || pixels.is_null() || !pixels.is_aligned() {
@@ -295,7 +386,9 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
         if len > capacity {
             return Err(CAPACITY);
         }
-        let scene = ctx.ui.scene(v, ctx.text.get_or_insert_with(Text::default));
+        let text = text.get_or_insert_with(Text::default);
+        ctx.ui.layout(text, v);
+        let scene = ctx.ui.scene(v, text);
         let mut frame = vec![0; len as usize];
         scene
             .paint(&mut frame, scene.bounds())
@@ -309,6 +402,32 @@ pub unsafe extern "C" fn nativyra_v1_ui_paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panic_breaks_only_its_own_context() {
+        let bad = nativyra_v1_ui_create().value;
+        let good = nativyra_v1_ui_create().value;
+        assert_eq!(with_context(bad, |_| panic!("test")).status, INTERNAL);
+        assert_eq!(nativyra_v1_ui_input(bad, 4, 0, 0., 0.).status, INTERNAL);
+        assert_eq!(nativyra_v1_ui_input(good, 4, 0, 0., 0.).status, OK);
+        assert_eq!(nativyra_v1_ui_destroy(bad).status, OK);
+        assert_eq!(nativyra_v1_ui_destroy(good).status, OK);
+    }
+    #[test]
+    fn contexts_of_a_thread_share_fonts() {
+        let paint = |h| {
+            let mut px = [0u32; 64];
+            // SAFETY: the array holds the 8 by 8 pixels passed as capacity.
+            #[allow(unsafe_code)]
+            let r = unsafe { nativyra_v1_ui_paint(h, 8, 8, 1., px.as_mut_ptr(), 64) };
+            r.status
+        };
+        let (a, b) = (nativyra_v1_ui_create().value, nativyra_v1_ui_create().value);
+        assert_eq!((paint(a), paint(b)), (OK, OK));
+        REGISTRY.with(|r| assert!(r.borrow().text.is_some()));
+        assert_eq!(nativyra_v1_ui_destroy(a).status, OK);
+        assert_eq!(paint(b), OK);
+        assert_eq!(nativyra_v1_ui_destroy(b).status, OK);
+    }
     #[test]
     fn context_thread_and_teardown() {
         let h = nativyra_v1_ui_create().value;

@@ -10,6 +10,10 @@ These are local builds. Registry publication, installers and a stable SDK are pe
 
 ## Windows x64 preview archive
 
-Run `python -B tools/package_windows.py` with Python 3.11+, a Windows x64 MSVC Rust host and .NET 10 SDK. The script builds the release DLL, Rust examples, a separate CPU-only calculator and the managed library. It bundles the import library, C and C++ headers, foreign client sources, documentation and declared dependency license expressions. Each archive has a SHA256SUMS manifest and a separate .zip.sha256 digest under target. The script checks the archive and runs input, editing and pixel checks from a temporary extraction before replacing the output.
+Run `python -B tools/package_windows.py` with Python 3.11+, a Windows x64 MSVC Rust host and .NET 10 SDK. The script builds with the `dist` profile (fat LTO, one codegen unit) and a static C runtime, so the binaries start on a machine without the Visual C++ redistributable. It fails if a binary still imports VCRUNTIME140.dll. A cold build takes several minutes.
 
-The ZIP uses sorted entries and fixed timestamps. Compiler outputs can still vary between toolchains and paths. Treat this as an unsigned local preview. The dependency inventory does not replace a full redistribution audit. No registry or public release is created. The Windows job exercises packaging on manual Native workflow runs.
+The archive has the DLL, Rust examples, a separate CPU-only calculator, the managed library, headers, foreign client sources and documentation. THIRD-PARTY-LICENSES.txt lists every linked crate with the complete license texts from its published source. Crates that publish no text are marked there and need manual review before distribution. Each archive has a SHA256SUMS manifest and a separate .zip.sha256 digest under target. The script checks the archive and runs input, editing and pixel checks from a temporary extraction before replacing the output.
+
+Other applications can use the same settings with `cargo build --locked --profile dist` and `RUSTFLAGS="-C target-feature=+crt-static"`. An ordinary release build needs the Visual C++ runtime.
+
+The ZIP uses sorted entries and fixed timestamps. Compiler outputs can still vary between toolchains and paths. Treat this as an unsigned local preview. The license inventory does not replace a full redistribution audit. No registry or public release is created. The Windows job exercises packaging on manual Native workflow runs.

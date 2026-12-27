@@ -1,5 +1,6 @@
 //! Versioned layout and host-driven UI exports.
 mod ui;
+mod widgets;
 use nativyra_core::Rect;
 use nativyra_layout::{Grid, visible_rows};
 use std::panic::catch_unwind;

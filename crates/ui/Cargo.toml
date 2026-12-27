@@ -3,6 +3,7 @@ name = "nativyra-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 publish = false
 
 [lints]
@@ -14,3 +15,7 @@ nativyra-layout = { path = "../layout" }
 nativyra-core.workspace = true
 nativyra-render.workspace = true
 accesskit = "0.25.2"
+
+[dev-dependencies]
+# Rejects malformed accessibility updates like the platform adapters do.
+accesskit_consumer = "0.39.3"

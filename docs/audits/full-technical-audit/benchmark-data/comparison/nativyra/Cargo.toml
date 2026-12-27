@@ -1,0 +1,13 @@
+[package]
+name = "cmp-nativyra"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+nativyra = { path = "../../../../../../crates/desktop", default-features = false }
+[features]
+default = ["gpu"]
+gpu = ["nativyra/gpu"]
+[workspace]
+[profile.release]
+debug = false
+

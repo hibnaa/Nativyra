@@ -2,6 +2,9 @@
 use nativyra_core::Rect;
 use std::sync::Arc;
 
+mod cache;
+mod paint;
+mod polygon;
 #[cfg(feature = "text")]
 mod text;
 #[cfg(feature = "text")]
@@ -13,32 +16,115 @@ pub const fn rgb(hex: u32) -> Rgba {
 }
 
 #[derive(Debug)]
-pub struct Image {
+struct Pixels {
     width: u32,
     height: u32,
-    pixels: Vec<Rgba>,
+    data: Data,
 }
-impl Image {
-    pub fn new(width: u32, height: u32, pixels: Vec<Rgba>) -> Option<Self> {
-        (width > 0 && height > 0 && width as u64 * height as u64 == pixels.len() as u64).then_some(
-            Self {
-                width,
-                height,
-                pixels,
-            },
-        )
+#[derive(Debug)]
+enum Data {
+    Color(Vec<Rgba>),
+    /// Opacity only. The color comes from the image that shows it.
+    Mask(Vec<u8>),
+}
+impl Pixels {
+    fn new(width: u32, height: u32, data: Data) -> Option<Self> {
+        let len = match &data {
+            Data::Color(v) => v.len(),
+            Data::Mask(v) => v.len(),
+        };
+        (width > 0 && height > 0 && width as u64 * height as u64 == len as u64).then_some(Self {
+            width,
+            height,
+            data,
+        })
     }
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+    fn bytes(&self) -> usize {
+        match &self.data {
+            Data::Color(v) => v.len() * 4,
+            Data::Mask(v) => v.len(),
+        }
     }
 }
 
+/// Straight-alpha colors, or 8-bit coverage that is drawn in a single color.
+/// Clones and differently tinted copies share their pixels in main memory and
+/// on the GPU.
+#[derive(Clone, Debug)]
+pub struct Image {
+    pixels: Arc<Pixels>,
+    tint: Rgba,
+}
+impl Image {
+    pub fn new(width: u32, height: u32, pixels: Vec<Rgba>) -> Option<Self> {
+        Some(Self {
+            pixels: Arc::new(Pixels::new(width, height, Data::Color(pixels))?),
+            tint: [255; 4],
+        })
+    }
+    /// One byte of coverage per pixel, for glyphs and single-color icons.
+    pub fn mask(width: u32, height: u32, coverage: Vec<u8>, color: Rgba) -> Option<Self> {
+        Some(Self {
+            pixels: Arc::new(Pixels::new(width, height, Data::Mask(coverage))?),
+            tint: color,
+        })
+    }
+    /// The same pixels in another color. Images with their own colors only
+    /// follow its alpha.
+    pub fn tinted(&self, color: Rgba) -> Self {
+        Self {
+            pixels: self.pixels.clone(),
+            tint: color,
+        }
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.pixels.width, self.pixels.height)
+    }
+    /// Colors as drawn.
+    #[cfg(all(test, feature = "text"))]
+    fn rgba(&self) -> Vec<Rgba> {
+        let [r, g, b, a] = self.tint;
+        let dim = |v: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
+        match &self.pixels.data {
+            Data::Color(v) => v.iter().map(|&[r, g, b, a]| [r, g, b, dim(a)]).collect(),
+            Data::Mask(v) => v.iter().map(|&c| [r, g, b, dim(c)]).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Fill,
+    /// Line width.
+    Border(f32),
+    /// Final color, and whether it is at the bottom instead of the right.
+    Gradient(Rgba, bool),
+    /// Distance from the edge over which the shadow fades, on both sides.
+    Shadow(f32),
+    /// Line width. The rectangle holds the start and the way to the end.
+    Line(f32),
+    /// Image pixels are scene pixels.
+    Blit,
+    /// Scaled with bilinear filtering.
+    Image,
+}
 struct Item {
     rect: Rect,
     clip: Rect,
+    shape: Shape,
     radius: f32,
     color: Rgba,
-    image: Option<Arc<Image>>,
+    image: Option<Arc<Pixels>>,
+}
+#[cfg(feature = "gpu")]
+impl Item {
+    /// The part of an image inside the clip: x0, y0, x1 and y1 in its pixels.
+    fn visible(&self, image: &Pixels) -> [f32; 4] {
+        let r = self.rect;
+        let (sx, sy) = (image.width as f32 / r.w, image.height as f32 / r.h);
+        let (x, y) = ((self.clip.x - r.x) * sx, (self.clip.y - r.y) * sy);
+        [x, y, x + self.clip.w * sx, y + self.clip.h * sy]
+    }
 }
 pub struct Scene {
     width: u32,
@@ -66,121 +152,131 @@ impl Scene {
         self.fill_clipped(rect, radius, color, self.bounds())
     }
     pub fn fill_clipped(&mut self, rect: Rect, radius: f32, color: Rgba, clip: Rect) {
+        self.push(rect, rect, clip, Shape::Fill, radius, color, None);
+    }
+    /// Draw an image at its own size, with the position rounded to pixels.
+    pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
+        let (w, h) = image.size();
+        let rect = Rect::new(x.round(), y.round(), w as f32, h as f32);
+        let pixels = Some(image.pixels.clone());
+        self.push(rect, rect, clip, Shape::Blit, 0., image.tint, pixels);
+    }
+    /// Scale an image to `rect` with rounded corners. `opacity` is 0 to 1.
+    ///
+    /// Filtering is bilinear. Provide a smaller version of images that are
+    /// shown at less than half their size.
+    pub fn image(&mut self, rect: Rect, image: Arc<Image>, radius: f32, opacity: f32, clip: Rect) {
+        let mut color = image.tint;
+        color[3] = (color[3] as f32 * opacity.clamp(0., 1.)).round() as u8;
+        let (w, h) = image.size();
+        let exact = Rect::new(rect.x.round(), rect.y.round(), w as f32, h as f32);
+        let shape = if rect == exact && radius <= 0. {
+            Shape::Blit
+        } else {
+            Shape::Image
+        };
+        let pixels = Some(image.pixels.clone());
+        self.push(rect, rect, clip, shape, radius, color, pixels);
+    }
+    /// An outline of the given width along the inside of `rect`.
+    pub fn border(&mut self, rect: Rect, radius: f32, width: f32, color: Rgba, clip: Rect) {
+        if width > 0. {
+            let shape = if width * 2. < rect.w.min(rect.h) {
+                Shape::Border(width)
+            } else {
+                Shape::Fill
+            };
+            self.push(rect, rect, clip, shape, radius, color, None);
+        }
+    }
+    /// A linear gradient from left to right, or from top to bottom if
+    /// `vertical`. Colors and alpha are interpolated separately, so fade out
+    /// to the same color with alpha 0.
+    pub fn gradient(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        from: Rgba,
+        to: Rgba,
+        vertical: bool,
+        clip: Rect,
+    ) {
+        let shape = Shape::Gradient(to, vertical);
+        self.push(rect, rect, clip, shape, radius, from, None);
+    }
+    /// A soft shadow of a rounded rectangle. It fades out from `blur` pixels
+    /// inside the edge to `blur` pixels outside of it. Move `rect` to offset
+    /// the shadow, and draw the element itself afterwards.
+    pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, color: Rgba, clip: Rect) {
+        if !(blur > 0. && rect.valid()) {
+            return self.fill_clipped(rect, radius, color, clip);
+        }
+        let area = Rect::new(
+            rect.x - blur,
+            rect.y - blur,
+            rect.w + 2. * blur,
+            rect.h + 2. * blur,
+        );
+        // Blurring rounds the corners as well.
+        let radius = radius.max(blur);
+        self.push(rect, area, clip, Shape::Shadow(blur), radius, color, None);
+    }
+    /// An antialiased straight line with flat ends. Lines thinner than a pixel
+    /// are drawn fainter instead.
+    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: Rgba, clip: Rect) {
+        let way = Rect::new(from.0, from.1, to.0 - from.0, to.1 - from.1);
+        if width > 0. && way.w.hypot(way.h) > 0. {
+            let pad = width * 0.5 + 1.;
+            let area = Rect::new(
+                from.0.min(to.0) - pad,
+                from.1.min(to.1) - pad,
+                way.w.abs() + 2. * pad,
+                way.h.abs() + 2. * pad,
+            );
+            self.push(way, area, clip, Shape::Line(width), 0., color, None);
+        }
+    }
+    /// A filled, antialiased polygon that is closed automatically. Parts that
+    /// overlap in the same direction stay filled.
+    ///
+    /// The visible part is rasterized once and kept while the thread that
+    /// builds the scenes continues to draw it. Colors may change freely.
+    pub fn polygon(&mut self, points: &[(f32, f32)], color: Rgba, clip: Rect) {
+        if let Some(clip) = self.bounds().intersect(clip)
+            && let Some((x, y, pixels)) = polygon::cached(points, clip)
+        {
+            let image = Image {
+                pixels,
+                tint: color,
+            };
+            self.blit(x as f32, y as f32, Arc::new(image), clip);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        rect: Rect,
+        area: Rect,
+        clip: Rect,
+        shape: Shape,
+        radius: f32,
+        color: Rgba,
+        image: Option<Arc<Pixels>>,
+    ) {
         if let Some(clip) = self
             .bounds()
             .intersect(clip)
-            .and_then(|r| r.intersect(rect))
+            .and_then(|r| r.intersect(area))
         {
             self.items.push(Item {
                 rect,
                 clip,
+                shape,
                 radius: radius.max(0.).min(rect.w.min(rect.h) * 0.5),
                 color,
-                image: None,
+                image,
             });
         }
-    }
-    pub fn blit(&mut self, x: f32, y: f32, image: Arc<Image>, clip: Rect) {
-        let rect = Rect::new(
-            x.round(),
-            y.round(),
-            image.width as f32,
-            image.height as f32,
-        );
-        if let Some(clip) = self
-            .bounds()
-            .intersect(clip)
-            .and_then(|r| r.intersect(rect))
-        {
-            self.items.push(Item {
-                rect,
-                clip,
-                radius: 0.,
-                color: [255; 4],
-                image: Some(image),
-            });
-        }
-    }
-    /// Repaint an arbitrary dirty region of an existing 0x00RRGGBB buffer.
-    pub fn paint(&self, pixels: &mut [u32], damage: Rect) -> Result<(), &'static str> {
-        if self.width as u64 * self.height as u64 != pixels.len() as u64 {
-            return Err("framebuffer size mismatch");
-        }
-        let Some(d) = self.bounds().intersect(damage) else {
-            return Ok(());
-        };
-        let stride = self.width as usize;
-        let x0 = d.x.floor() as usize;
-        let x1 = ((d.x + d.w).ceil() as usize).min(stride);
-        let y0 = d.y.floor() as usize;
-        let y1 = ((d.y + d.h).ceil() as usize).min(self.height as usize);
-        let region = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
-        let [r, g, b, _] = self.clear;
-        for row in y0..y1 {
-            pixels[row * stride + x0..row * stride + x1].fill(u32::from_be_bytes([0, r, g, b]));
-        }
-        for item in &self.items {
-            let Some(c) = item.clip.intersect(region) else {
-                continue;
-            };
-            let r = item.rect;
-            // Pixel centers use the same half-open rule as Rect::contains.
-            let edge = |v: f32| (v - 0.5).ceil() as usize;
-            let left = edge(c.x).max(x0);
-            let right = edge(c.x + c.w).min(x1);
-            if left >= right {
-                continue;
-            }
-            let opaque = item.image.is_none() && item.color[3] == 255;
-            let [red, green, blue, _] = item.color;
-            let packed = u32::from_be_bytes([0, red, green, blue]);
-            for y in edge(c.y).max(y0)..edge(c.y + c.h).min(y1) {
-                // The interior of an opaque rounded rectangle needs neither
-                // destination reads nor coverage calculations.
-                let py = y as f32 + 0.5;
-                let edge_distance = (py - r.y).min(r.y + r.h - py);
-                let flat = edge_distance >= item.radius;
-                let pad = if flat { 0.5 } else { item.radius.max(0.5) };
-                let start = edge(r.x + pad).clamp(left, right);
-                let end = edge(r.x + r.w - pad).clamp(left, right);
-                let (before, after) = if opaque && (flat || edge_distance >= 0.5) && end > start {
-                    pixels[y * stride + start..y * stride + end].fill(packed);
-                    (start, end)
-                } else {
-                    (right, right)
-                };
-                for x in (left..before).chain(after..right) {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let (color, coverage) = if let Some(image) = &item.image {
-                        let ix = (px - r.x) as usize;
-                        let iy = (py - r.y) as usize;
-                        if ix >= image.width as usize || iy >= image.height as usize {
-                            continue;
-                        }
-                        (image.pixels[iy * image.width as usize + ix], 1.)
-                    } else {
-                        let rad = item.radius;
-                        let dx = ((px - r.x - 0.5 * r.w).abs() - 0.5 * r.w + rad).max(0.);
-                        let dy = ((py - r.y - 0.5 * r.h).abs() - 0.5 * r.h + rad).max(0.);
-                        let coverage = if dx == 0. && dy == 0. {
-                            1.
-                        } else {
-                            (rad + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0., 1.)
-                        };
-                        (item.color, coverage)
-                    };
-                    let dst = &mut pixels[y * stride + x];
-                    let [red, green, blue, a] = color;
-                    let alpha = (a as f32 * coverage).round() as u32;
-                    let mix = |channel: u8, shift: u32| {
-                        (channel as u32 * alpha + ((*dst >> shift) & 255) * (255 - alpha) + 127)
-                            / 255
-                    };
-                    *dst = (mix(red, 16) << 16) | (mix(green, 8) << 8) | mix(blue, 0);
-                }
-            }
-        }
-        Ok(())
     }
 }
 

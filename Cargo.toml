@@ -6,6 +6,8 @@ members = ["crates/*"]
 version = "0.1.0-dev.1"
 edition = "2024"
 license = "Apache-2.0"
+# Oldest version checked in CI. The macOS power dependency needs it.
+rust-version = "1.98"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -16,3 +18,9 @@ nativyra-core = { path = "crates/core" }
 
 [profile.dev]
 debug = 1
+
+# Shipped binaries. Smaller, with about the speed of the release profile.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

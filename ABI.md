@@ -31,7 +31,7 @@ On Windows x64 with MinGW GCC, run `gcc -std=c11 -Iinclude tests/abi.c target/de
 
 Use nativyra_v1_ui_create and destroy on the same thread. Keep the library loaded for the entire lifetime. Both contexts and controls have opaque 64-bit IDs. All UI calls return a 16-byte NvResult. Check status first. NV_STALE (4) covers removed or foreign controls and closed contexts. NV_THREAD (5) signals the wrong owner thread. NV_CAPACITY (6) signals short output. Destroy the context after an internal error.
 
-- ui_text creates a label, button or group and returns its ID in value. Use id zero and an empty string for groups. NV_SET_TEXT updates an existing control. Supply up to 4096 UTF-8 bytes without NUL or line breaks. Input must stay readable and immutable during the call.
+- ui_text creates a label, button or group and returns its ID in value. Use id zero and an empty string for groups. NV_SET_TEXT updates an existing control. Supply up to 4096 UTF-8 bytes without NUL or line breaks, except where a kind takes one item per line. Input must stay readable and immutable during the call.
 - ui_bounds uses logical pixels. ui_control removes a subtree with argument zero, sets enabled with 0 or 1, or assigns a parent group with zero for the root.
 - ui_input uses logical coordinates for NV_MOVE. Pass a target for NV_FOCUS and NV_CLICK. Other events use current interaction state. Value is the activated control or zero. Redraw on changed or activation. Bounds and control operations conservatively report changed on success.
 - ui_paint writes a complete physical frame in row-major 0x00RRGGBB. Capacity and return value are pixel counts. Supply exclusive aligned uint32_t storage for the whole call. The frame limit is 16,777,216 pixels. The native side copies from temporary storage and retains no foreign pointer.
@@ -46,7 +46,7 @@ with Ui("target/debug/nativyra_ffi.dll") as ui:
     pixels = ui.paint(120, 50)
 ```
 
-The caller drives input and presentation. Native windows, GPU, semantics, signals, queued events and list bindings remain open.
+The caller drives input and presentation. Native windows, GPU, semantics, signals, trees, nested menus and list bindings remain open.
 
 ## C++17 scoped UI
 
@@ -81,7 +81,7 @@ After the debug Cargo build run `dotnet run --project tests/dotnet -c Release`. 
 
 ## Single-line editing
 
-Create an NV_TEXT_INPUT with ui_text, assign bounds and send NV_FOCUS. The limit is 512 UTF-8 bytes without control characters or line separators. NV_PREEDIT replaces the composition preview with the caret at its end. NV_INSERT commits the supplied string over the current selection. Send these commands only to the focused field. ui_edit uses NvEdit operations with extend equal to one for selection movement or zero otherwise. ui_read returns committed UTF-8 for a live control. Pass NULL and capacity zero for the byte count, then provide writable storage of that size. A short buffer returns NV_CAPACITY without modification.
+Create an NV_TEXT_INPUT with ui_text, assign bounds and send NV_FOCUS. A new field holds 512 UTF-8 bytes without control characters or line separators. NV_MAX_LENGTH changes that up to 4096. NV_PREEDIT replaces the composition preview with the caret at its end. NV_INSERT commits the supplied string over the current selection and rejects what does not fit. NV_PASTE is meant for clipboard text: it turns line breaks and tabs into spaces, keeps whole characters that fit and returns the number of bytes left out. NV_MASKED draws dots, NV_READ_ONLY refuses edits. Send these commands only to the focused field. ui_edit uses NvEdit operations with extend equal to one for selection movement or zero otherwise. ui_read returns committed UTF-8 for a live control. Pass NULL and capacity zero for the byte count, then provide writable storage of that size. A short buffer returns NV_CAPACITY without modification.
 
 ```python
 from bindings.python.nativyra import Edit, Event, Rect, Ui
@@ -98,3 +98,32 @@ with Ui("target/debug/nativyra_ffi.dll") as ui:
 ```
 
 The C++ wrapper exposes text_input, edit, preedit, insert and read. The .NET equivalents are TextInput, EditField, Preedit, Insert and Read. Use bindings and native libraries built from the same preview revision. Native OS events and clipboard actions remain the host's responsibility.
+
+## Layout, form controls and events
+
+These calls were added to v1 without changing earlier ones. A library that is older than the header lacks the new symbols and answers NV_INVALID to new kinds.
+
+- **ui_layout** lets the parent arrange a control. Clear an NvLayout, set size to sizeof(NvLayout) and change what differs. NV_FORM is a grid with a column for captions and one for controls. A null pointer returns the control to ui_bounds.
+- **ui_arrange** applies layouts for a physical window size. Call it before input when something changed. ui_paint does the same.
+- **ui_text** also creates links, check boxes, switches, radio groups, tab bars, combo boxes, menus and dialogs. Lists take one item per line. NV_TEXT_AREA creates a field with several lines that holds up to 1 MiB. **ui_number** creates sliders, number fields and progress bars. Give controls without a text of their own a name with NV_NAME.
+- **ui_get** and **ui_set** access the state as a double, see NvProperty. ui_set returns NV_INVALID for a property that the control does not have. NV_SELECTED and NV_PART read as -1 for controls without items or progress.
+- **ui_key** takes keys that no text field used and returns zero in value if the UI had no use for one either. **ui_wheel** scrolls the area at the pointer. **ui_tick** returns the milliseconds until it wants to be called again, which tooltips need.
+- **ui_event** returns changes made by the user, one at a time. A button reports its activation there and in the result of ui_input, so handle only one of both.
+
+```python
+from bindings.python.nativyra import Arrange, Display, Event, EventKind, Part, Ui
+
+with Ui("target/debug/nativyra_ffi.dll") as ui:
+    page = ui.group()
+    ui.layout(page, Arrange(Display.FORM, gap=8, padding=16, width=Part(1)))
+    volume = ui.slider(0, 10, 1, 5)
+    ui.name(volume, "Volume")
+    for child in (ui.label("Volume"), volume):
+        ui.parent(child, page)
+        ui.layout(child, Arrange())
+    ui.arrange(400, 300)
+    ui.input(Event.FOCUS, volume)
+    for event in ui.events():
+        if event.kind == EventKind.CHANGED:
+            print(event.value)
+```

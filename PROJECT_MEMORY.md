@@ -94,3 +94,25 @@ Windows RTX 4060 Vulkan burst failed again after 41 s at a294755. Waiting on rep
 Vulkan follow-up at e72bda0 on Windows RTX 4060. Bounded atlas reuse alone failed the burst budget at 2627 s. Limiting outstanding Vulkan draws to three passed 3600.83 s with 718 samples, +7.78 MB private and flat post-warmup driver heaps. See docs/benchmarks/windows-gpu.md for timing, overlapping runs and limits. Next repeat the paced hour, attribute residual host allocations and test tail latency with a presented surface.
 
 Controls for data-heavy applications were added for the Diskara file search and disk analysis application. Drawn content is a list of pieces on an ordinary control, so clipping, damage, focus and activation needed no second widget system. Panels are found by hit testing but never become targets. Windows checks: 23 automatic Rust tests in the render and UI crates plus the unchanged FFI and layout suites, DX12 and Vulkan readbacks, calculator UIA in every mode, and Lines UIA. File drop, system theme changes and the window icon have no automated test. Known gaps: menus do not scroll, there is no horizontal scrolling, pieces are not individually accessible, text fields stay limited to 512 bytes, and the ellipsis is always at the end.
+
+## Technical audit (2026-12-27)
+
+The current state. Older sections above are history, and several gaps they name are closed. docs/audits/full-technical-audit/25-implementation-status.md lists all 58 findings with what is left: 44 fixed, 12 partly, 2 not done with a reason.
+
+Evidence at c073be0 on Windows with an RTX 4060: 231 automatic tests, 13 GPU tests each on DX12 and Vulkan, 16 native window scenarios and the UI Automation scripts of calculator, lines, gallery and forms. CI passed on Windows and Linux (x64 and ARM64) and on macOS at 901eb02.
+
+Worth knowing:
+
+- GPU tests hold a process-wide lock. Many instances created in parallel crash the Vulkan loader on Linux and WARP on ARM64, without our code being involved. Applications share one device through Gpu::share.
+- winit, wgpu and accesskit versions belong together. zbus cannot move to 6.9.0 (RUSTSEC-2026-0724) before accesskit does, so the audit workflow fails until then or until the owner accepts a documented exception.
+- WSLg's compositor crashes with software presentation on Wayland (PLT-03). Judge Wayland on a real desktop.
+- The probe of the audit harness prints DEFECT only for texts in cells of a few pixels.
+- Partial redraw on the GPU was examined and left out: the swapchain dominates, not drawing.
+
+Next:
+
+1. Decide on the zbus exception, and drop it once accesskit accepts zbus 6.9.
+2. Qualify AMD, Intel, macOS and Wayland desktops, screen readers, touch and physical sleep.
+3. Signing, installer and package registries need the owner.
+4. Spans of a text area do not follow edits. Texts over 1500 lines reach assistive technology in part. Tooltips have one line. The older Menu type cannot open submenus.
+5. Text areas are in the C interface, rich text is not.

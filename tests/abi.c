@@ -1,6 +1,7 @@
 #include "nativyra.h"
 #include <assert.h>
 #include <stddef.h>
+#include <string.h>
 
 int main(void) {
     const NvRect bounds = {2, 3, 90, 50};
@@ -46,7 +47,30 @@ int main(void) {
     assert(output[0] == 'a' && output[2] == 0x81);
     assert(nativyra_v1_ui_edit(h, field, NV_BACKSPACE, 0).changed);
     assert(nativyra_v1_ui_read(h, field, NULL, 0).value == 0);
+    assert(sizeof(NvLayout) == 68 && offsetof(NvLayout, width) == 52);
+    assert(sizeof(NvUiEvent) == 32 && offsetof(NvUiEvent, value) == 24);
+    assert(sizeof(NvNumber) == 16);
+    const uint64_t box = nativyra_v1_ui_text(h, 0, NV_CHECKBOX, (const uint8_t *)"On", 2).value;
+    NvLayout layout;
+    memset(&layout, 0, sizeof layout);
+    assert(nativyra_v1_ui_layout(h, box, &layout).status == NV_INVALID);
+    layout.size = sizeof layout;
+    assert(nativyra_v1_ui_layout(h, box, &layout).status == NV_OK);
+    layout.display = 99;
+    assert(nativyra_v1_ui_layout(h, box, &layout).status == NV_INVALID);
+    assert(nativyra_v1_ui_arrange(h, 100, 60, 1).changed);
+    /* The backspace above. */
+    assert(nativyra_v1_ui_event(h).kind == NV_EDITED);
+    assert(nativyra_v1_ui_event(h).kind == NV_NO_EVENT);
+    assert(nativyra_v1_ui_input(h, NV_CLICK, box, 0, 0).status == NV_OK);
+    const NvUiEvent event = nativyra_v1_ui_event(h);
+    assert(event.kind == NV_TOGGLED && event.id == box && event.value == 1);
+    assert(nativyra_v1_ui_get(h, box, NV_CHECKED).value == 1);
+    assert(nativyra_v1_ui_get(h, box, 99).status == NV_INVALID);
+    assert(nativyra_v1_ui_layout(h, box, NULL).status == NV_OK);
+    assert(nativyra_v1_ui_key(h, NV_KEY_CHARACTER, 0xd800).status == NV_INVALID);
     assert(nativyra_v1_ui_destroy(h).status == NV_OK);
+    assert(nativyra_v1_ui_event(h).status == NV_STALE);
     assert(nativyra_v1_ui_destroy(h).status == NV_STALE);
     return 0;
 }

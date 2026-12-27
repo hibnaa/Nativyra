@@ -2,6 +2,51 @@
 
 ## Unreleased · 0.1.0-dev.1
 
+### Breaking
+
+- Labels that do not fit end in an ellipsis instead of shrinking. Call `Ui::set_overflow` with `Overflow::Fit { minimum }` to shrink down to a size.
+- Presentation errors are typed (`PresentError`) by the reaction they need.
+- `Edit`, `Event` and `Kind` are non-exhaustive, `RowContent` gained `cells` and `MenuItem` gained fields. Use `..Default::default()`.
+- A wheel turned with Shift scrolls horizontally. Table rows are announced as rows instead of list items.
+- Building needs Rust 1.98 or newer.
+
+### Layout and controls
+
+- Added a retained layout tree with rows, columns, grids, stacks, scroll areas, sizes from content and right-to-left mirroring.
+- Added check boxes, switches, radio groups, tab bars, combo boxes, sliders, number fields, progress bars, splitters, links, trees, images and icon buttons.
+- Added menus with submenus, tooltips, dialogs with default buttons, an event queue and a compact form builder.
+- Added borders, gradients, shadows, images, lines and polygons for controls and drawn content.
+- Text fields hold up to 4096 bytes and gained undo, word keys, masked and read-only modes and cleaned pasting. Double and triple clicks select a word or everything.
+- Added a multi-line editor for up to one MiB, a text scale for all controls and character positions for assistive technology.
+- Added rich text with bold, italic, underlined, struck, monospaced and colored parts, and wrapped paragraphs.
+- Menus that are taller than the window scroll.
+- Fixed stale pixels of a control that loses hover or press to a modal group.
+
+### Desktop
+
+- Added several windows per application, message boxes, file dialogs, a notification area icon, animation frames, timers and transitions.
+- Applications can answer requests to close a window and to end the session, and save state after a panic.
+- Report system contrast, text size and motion preferences. Support touch, pens and the wheel settings of the system.
+- Report clipboard failures and missing Linux libraries instead of ignoring them or panicking.
+- `WindowOptions::renderer` chooses between GPU and CPU drawing.
+
+### Performance and reliability
+
+- Large scenes no longer switch a window to CPU drawing for good. The atlas grows by pages and keeps images in place across frames.
+- Text is stored as 8-bit coverage that all colors share, and text caches drop single entries instead of everything.
+- All windows share one graphics device. Covered windows are not drawn, and CPU windows present only what changed.
+- Controls live in an arena with tree links, so that removing one no longer costs time for all others.
+- Assistive technology receives only changed nodes.
+
+### Foreign interfaces and packages
+
+- Added layout, form controls, pop-ups and an event queue to the v1 interface and to the C++, Python and .NET wrappers.
+- A context is retired after a panic, and contexts of a thread share font data.
+- Windows packages need no Visual C++ runtime and contain third-party license texts.
+- CI covers ARM64, dependency advisories, GPU tests on software adapters and a window on Linux.
+
+### Earlier in this version
+
 - Added theme-aware drawn content inside controls, ellipsis for long text, highlight ranges and flat buttons for tables and charts.
 - Added panels, modal groups, a pop-up menu, a draggable scroll bar and accessible roles for tabs, rows, toggles and progress.
 - Added a virtual table with sortable headers, selection and keyboard steps, text field placeholders and pointer hover events.

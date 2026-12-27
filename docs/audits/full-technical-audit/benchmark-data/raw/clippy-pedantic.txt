@@ -1,0 +1,30 @@
+     60 warning: this method could have a `#[must_use]` attribute
+     42 warning: consider adding a `;` to the last statement for consistent formatting
+     38 warning: indexing may panic
+     33 warning: used `unwrap()` on an `Option` value
+     25 warning: casting `u32` to `f32` may cause a loss of precision (`u32` is 32 bits wide, but `f32`'s mantissa is only 23 bits wide)
+     21 warning: docs for function which may panic missing `# Panics` section
+     20 warning: casts from `f32` to `f64` can be expressed infallibly using `From`
+     19 warning: long literal lacking separators
+     10 warning: missing `#[must_use]` attribute on a method returning `Self`
+     10 warning: casting `f64` to `f32` may truncate the value
+      9 warning: casts from `u8` to `u32` can be expressed infallibly using `From`
+      9 warning: casting `usize` to `f32` may cause a loss of precision (`usize` can be up to 64 bits wide depending on the target architecture, but `f32`'s mantissa is only 23 bits wide)
+      8 warning: usage of wildcard import
+      8 warning: casting `f32` to `usize` may truncate the value
+      8 warning: casting `f32` to `usize` may lose the sign of the value
+      7 warning: docs for function returning `Result` missing `# Errors` section
+      7 warning: casts from `u32` to `u64` can be expressed infallibly using `From`
+      7 warning: casting `u32` to `u8` may truncate the value
+      6 warning: casting `usize` to `f64` may cause a loss of precision (`usize` can be up to 64 bits wide depending on the target architecture, but `f64`'s mantissa is only 52 bits wide)
+      5 warning: used `unwrap()` on a `Result` value
+      5 warning: casting `f32` to `u32` may truncate the value
+      5 warning: casting `f32` to `u32` may lose the sign of the value
+      5 warning: 5 bindings with single-character names in scope
+      4 warning: slicing may panic
+      4 warning: casting `u32` to `i32` may wrap around the value
+      4 warning: calling `ModifiersState::default()` is more clear than this expression
+      3 warning: this argument is passed by value, but not consumed in the function body
+      3 warning: casting `usize` to `u32` may truncate the value on targets with 64-bit wide pointers
+      2 warning: used `expect()` on a `Result` value
+      2 warning: this function could have a `#[must_use]` attribute

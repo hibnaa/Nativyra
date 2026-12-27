@@ -2,6 +2,7 @@
 //! The model stays with the application, which draws visible rows on demand.
 use super::*;
 use nativyra_layout::{Axis, Stack, Track};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Column {
@@ -49,6 +50,9 @@ pub struct RowContent {
     /// Complete accessible description of the row.
     pub name: String,
     pub pieces: Vec<Piece>,
+    /// Accessible text of each column. Missing or empty entries are read from
+    /// the text pieces in that column.
+    pub cells: Vec<String>,
 }
 
 pub struct Table {
@@ -58,6 +62,8 @@ pub struct Table {
     list: VirtualList,
     bar: Scrollbar,
     cells: Vec<Rect>,
+    /// Text areas of `cells`, shared with every row.
+    areas: Arc<[Rect]>,
     rows: Rect,
     height: f32,
     count: usize,
@@ -75,6 +81,7 @@ impl Table {
         ui.set_parent(group, parent);
         let list = VirtualList::new(ui, height, 1)?.with_style(Style::Flat);
         ui.set_parent(list.group(), Some(group));
+        ui.set_kind(list.group(), Kind::TableRows);
         let bar = Scrollbar::new(ui);
         ui.set_parent(bar.id(), Some(group));
         Some(Self {
@@ -84,6 +91,7 @@ impl Table {
             list,
             bar,
             cells: Vec::new(),
+            areas: [].into(),
             rows: Rect::default(),
             height,
             count: 0,
@@ -124,19 +132,21 @@ impl Table {
         } else {
             HEADER
         };
-        self.rows = Rect::new(
-            bounds.x,
-            bounds.y + header,
+        let rows = Rect::new(
+            0.,
+            header,
             (bounds.w - BAR).max(0.),
             (bounds.h - header).max(0.),
         );
+        self.rows = ui.inside(bounds, rows);
         let tracks: Vec<Track> = self.columns.iter().map(|c| c.track).collect();
         let line = Rect::new(0., 0., self.rows.w, self.height);
         let mut stack = Stack::default();
         self.cells = stack.arrange(line, Axis::Horizontal, 0., &tracks).to_vec();
+        self.areas = self.cells().collect();
         for (id, cell) in self.heads.iter().zip(&self.cells) {
-            let r = Rect::new(bounds.x + cell.x, bounds.y, cell.w, header);
-            ui.set_bounds(*id, r);
+            let r = Rect::new(cell.x, 0., cell.w, header);
+            ui.set_bounds(*id, ui.inside(bounds, r));
         }
         self.draw_header(ui);
         self.scroll_to(self.offset);
@@ -158,6 +168,8 @@ impl Table {
                 Some((_, false)) => format!("{} ▴", c.title),
                 None => c.title.clone(),
             };
+            let sorted = sorted.map(|s| s.1);
+            ui.set_kind(*id, Kind::ColumnHeader { sorted });
             let line = Rect::new(0., HEADER - 1., cell.w, 1.);
             ui.set_pieces(
                 *id,
@@ -204,17 +216,22 @@ impl Table {
         if shown.is_none() {
             return;
         }
-        let cells: Vec<Rect> = self.cells().collect();
+        let table = Kind::Table {
+            rows: self.count,
+            columns: self.columns.len(),
+        };
+        ui.set_kind(self.group, table);
         for (i, id) in self.list.rows().collect::<Vec<_>>() {
             let mut content = RowContent::default();
-            row(i, &cells, &mut content);
+            row(i, &self.areas, &mut content);
             ui.set_text(id, &content.name);
             ui.set_pieces(id, content.pieces);
+            ui.set_cells(id, &self.areas, content.cells);
             let selected = self.selected == Some(i);
             ui.set_kind(id, Kind::Row { selected });
         }
         let r = self.rows;
-        let bar = Rect::new(r.x + r.w, r.y, BAR, r.h);
+        let bar = ui.inside(r, Rect::new(r.w, 0., BAR, r.h));
         let height = self.count as f64 * f64::from(self.height);
         self.bar.layout(ui, bar, height, self.offset);
     }
@@ -291,6 +308,71 @@ mod tests {
         });
     }
 
+    #[test]
+    fn cells_and_sorting_are_announced() {
+        use accesskit::{Role, SortDirection};
+        let mut ui = Ui::default();
+        let v = Viewport::new(214, 88, 2.).unwrap();
+        let mut t = Table::new(&mut ui, None, 20.).unwrap();
+        let track = Track::new(50., 50., 0.).unwrap();
+        let columns = ["Name", "Size", "Type"].map(|c| Column::new(c, track));
+        t.set_columns(&mut ui, columns.to_vec());
+        t.layout(&mut ui, Rect::new(0., 0., 164., 88.));
+        t.set_count(500);
+        t.set_sort(&mut ui, Some((1, true)));
+        assert!(t.scroll(200.));
+        let fill = |t: &mut Table, ui: &mut Ui, size: &str| {
+            t.draw(ui, |i, cells, row| {
+                row.name = format!("File {i}");
+                row.pieces = vec![
+                    Piece::text(cells[0], format!("File {i}"), 13., Paint::TEXT),
+                    Piece::text(cells[1], size, 13., Paint::TEXT).aligned(Align::End),
+                    Piece::fill(cells[2], 0., Paint::ACCENT),
+                ];
+                row.cells = vec![String::new(), String::new(), "Folder".into()];
+            });
+        };
+        fill(&mut t, &mut ui, "1 KB");
+        let tree = ui.semantics_update(v, "").unwrap();
+        let nodes: HashMap<_, _> = tree.nodes.into_iter().collect();
+        let table = &nodes[&t.group.node()];
+        assert_eq!(table.role(), Role::Table);
+        assert_eq!(
+            (table.row_count(), table.column_count()),
+            (Some(500), Some(3))
+        );
+        let heads: Vec<_> = t.heads.iter().map(|h| &nodes[&h.node()]).collect();
+        assert!(heads.iter().all(|h| h.role() == Role::ColumnHeader));
+        assert_eq!(heads[1].sort_direction(), Some(SortDirection::Descending));
+        assert_eq!(
+            (heads[0].sort_direction(), heads[0].label()),
+            (None, Some("Name"))
+        );
+
+        let id = t.list.row(12).unwrap();
+        let row = &nodes[&id.node()];
+        assert_eq!((row.role(), row.row_index()), (Role::Row, Some(12)));
+        let cells: Vec<_> = row.children().iter().map(|c| &nodes[c]).collect();
+        let labels: Vec<_> = cells.iter().map(|c| c.label().unwrap()).collect();
+        assert_eq!(labels, ["File 12", "1 KB", "Folder"]);
+        assert_eq!(
+            (cells[1].role(), cells[1].column_index()),
+            (Role::Cell, Some(1))
+        );
+        let (r, bounds) = (ui.bounds(id).unwrap(), cells[1].bounds().unwrap());
+        assert_eq!((bounds.x0, bounds.y0), (116., f64::from(r.y) * 2.));
+        // Requests for a cell reach its row.
+        let click = ui.access(row.children()[1], accesskit::Action::Click);
+        assert_eq!(click.activated, Some(id));
+
+        fill(&mut t, &mut ui, "1 KB");
+        let update = ui.semantics_update(v, "").unwrap();
+        assert!(update.nodes.is_empty(), "only the focus moved");
+        fill(&mut t, &mut ui, "2 KB");
+        let rows = t.list.rows().count();
+        let update = ui.semantics_update(v, "").unwrap();
+        assert_eq!(update.nodes.len(), rows * 4);
+    }
     #[test]
     fn selection_scrolling_and_header() {
         let mut ui = Ui::default();
