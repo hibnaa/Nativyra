@@ -774,6 +774,18 @@ impl Ui {
             key if key == back => Some(-1.),
             _ => None,
         };
+        if self.is_text_area(id) {
+            let command = match key {
+                Press::Up => Edit::Up,
+                Press::Down => Edit::Down,
+                Press::PageUp => Edit::PageUp,
+                Press::PageDown => Edit::PageDown,
+                Press::Enter if !self.locked(id) => Edit::Insert("\n"),
+                _ => return false,
+            };
+            self.edit(command, false);
+            return true;
+        }
         match self.state(id) {
             Some(Widget::Item { .. }) => {
                 let Some((group, index)) = self.choice(id) else {
@@ -884,6 +896,9 @@ impl Ui {
         let Some((x, y)) = self.pointer else {
             return false;
         };
+        if let Some(moved) = self.drag_area(id, start) {
+            return moved;
+        }
         let r = self.bounds(id).unwrap_or_default();
         match self.state(id) {
             Some(Widget::Slider(span)) => {

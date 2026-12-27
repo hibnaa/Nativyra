@@ -1,7 +1,11 @@
-//! Single-line text fields: selection, composition, history and drawing.
-use super::*;
+//! Text fields: selection, composition, history and drawing. What only fields
+//! with several lines need is in `area`.
+use super::{
+    area::{Area, Geometry},
+    *,
+};
 use std::{borrow::Cow, collections::VecDeque, ops::Range};
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 #[non_exhaustive]
 pub enum Edit<'a> {
@@ -26,6 +30,14 @@ pub enum Edit<'a> {
     DeleteWord,
     Undo,
     Redo,
+    /// By visual lines in a text area, keeping the column.
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    /// To the start of the whole text, also with several lines.
+    TextStart,
+    TextEnd,
 }
 
 /// Bytes a field holds unless [`Ui::set_max_len`] changes it. The renderer
@@ -35,8 +47,8 @@ const MASK: &str = "•";
 
 pub(super) struct Editor {
     anchor: usize,
-    caret: usize,
-    composition: String,
+    pub(super) caret: usize,
+    pub(super) composition: String,
     ime_cursor: Option<usize>,
     /// Largest value in bytes.
     pub limit: usize,
@@ -46,6 +58,9 @@ pub(super) struct Editor {
     truncated: usize,
     history: History,
     grain: Grain,
+    /// For several lines.
+    pub(super) area: Option<Box<Area>>,
+    pub(super) geometry: Option<Geometry>,
 }
 /// What dragging selects, set by the number of clicks before it.
 #[derive(Clone, PartialEq)]
@@ -84,7 +99,9 @@ struct History {
 impl History {
     const STEPS: usize = 100;
     const BYTES: usize = 64 * 1024;
-    fn push(&mut self, change: Change) {
+    /// `limit` is the size of the field, which should be undone a few times.
+    fn push(&mut self, change: Change, limit: usize) {
+        let budget = Self::BYTES.max(4 * limit);
         self.undone.clear();
         self.bytes += change.bytes();
         let open = std::mem::replace(&mut self.open, change.merge != Merge::Never);
@@ -92,7 +109,7 @@ impl History {
         if !last.is_some_and(|last| last.absorb(&change)) {
             self.done.push_back(change);
         }
-        while self.done.len() > Self::STEPS || self.bytes > Self::BYTES {
+        while self.done.len() > Self::STEPS || self.bytes > budget {
             let Some(old) = self.done.pop_front() else {
                 break;
             };
@@ -156,11 +173,28 @@ pub(super) fn characters(s: &str) -> Vec<u8> {
     lengths
 }
 
-fn boundary(s: &str, i: usize) -> usize {
-    s.grapheme_indices(true)
-        .map(|(offset, _)| offset)
-        .find(|&offset| offset >= i)
-        .unwrap_or(s.len())
+/// The first start of a grapheme from `i` on, or the end.
+pub(super) fn boundary(s: &str, mut i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    let cursor = || GraphemeCursor::new(i, s.len(), true);
+    if cursor().is_boundary(s, 0) == Ok(true) {
+        return i;
+    }
+    let next = cursor().next_boundary(s, 0);
+    next.ok().flatten().unwrap_or(s.len())
+}
+/// Around a position between two line breaks.
+pub(super) fn line_start(s: &str, i: usize) -> usize {
+    let found = s[..i].char_indices().rev().find(|c| line_break(c.1));
+    found.map_or(0, |(at, c)| at + c.len_utf8())
+}
+pub(super) fn line_end(s: &str, i: usize) -> usize {
+    s[i..].find(line_break).map_or(s.len(), |n| i + n)
 }
 /// Longest prefix of whole graphemes within `room` bytes.
 fn prefix(s: &str, room: usize) -> &str {
@@ -182,7 +216,7 @@ fn word_starts(s: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
         .filter(|(_, word)| !word.starts_with(char::is_whitespace))
         .map(|(start, _)| start)
 }
-fn line_break(c: char) -> bool {
+pub(super) fn line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
@@ -190,7 +224,7 @@ fn line_break(c: char) -> bool {
 }
 /// Values set by the application, a signal or assistive technology are taken
 /// as they are or not at all, so that they never differ from their source.
-pub(super) fn valid(s: &str, limit: usize) -> bool {
+fn valid(s: &str, limit: usize) -> bool {
     s.len() <= limit && !s.chars().any(|c| c.is_control() || line_break(c))
 }
 /// One line from arbitrary clipboard text.
@@ -218,7 +252,75 @@ fn clean(s: &str) -> Cow<'_, str> {
     line.into()
 }
 
+/// Text for several lines, with one kind of line break.
+fn clean_lines(s: &str) -> Cow<'_, str> {
+    let plain = |c: char| c == '\n' || c == '\t' || !c.is_control();
+    if s.chars().all(plain) {
+        return s.into();
+    }
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    s.chars().filter(|&c| plain(c)).collect::<String>().into()
+}
+/// How far a line is scrolled to show a caret.
+pub(super) fn scrolled(
+    text: &mut Text,
+    line: &str,
+    size: f32,
+    caret: usize,
+    width: f32,
+    mirrored: bool,
+) -> f32 {
+    let laid = Line::new(text, line, size);
+    laid.scroll(text, caret, width, mirrored)
+}
+
 impl Editor {
+    /// Largest possible limit.
+    fn most(&self) -> usize {
+        self.area.as_ref().map_or(LIMIT, |_| area::LIMIT)
+    }
+    /// Whether this can be the whole value.
+    pub(super) fn accepts(&self, s: &str) -> bool {
+        if self.area.is_none() {
+            return valid(s, self.limit);
+        }
+        let allowed = |c: char| !c.is_control() || c == '\t' || line_break(c);
+        s.len() <= self.limit && s.chars().all(allowed)
+    }
+    /// What is on screen changed, apart from the caret and selection.
+    pub(super) fn touch_text(&mut self) {
+        self.geometry = None;
+        if let Some(area) = &mut self.area {
+            area.stale = true;
+            area.column = None;
+        }
+    }
+    pub(super) fn move_to_start(&mut self) {
+        (self.anchor, self.caret) = (0, 0);
+    }
+    /// The value of a text area with the composition.
+    pub(super) fn displayed<'a>(&self, value: &'a str) -> Cow<'a, str> {
+        if self.composition.is_empty() {
+            return value.into();
+        }
+        let mut text = value.to_owned();
+        text.replace_range(self.selection(), &self.composition);
+        text.into()
+    }
+    pub(super) fn displayed_caret(&self) -> usize {
+        if self.composition.is_empty() {
+            return self.caret;
+        }
+        self.selection().start + self.ime_cursor.unwrap_or(self.composition.len())
+    }
+    /// Selection or composition.
+    pub(super) fn highlighted(&self) -> Range<usize> {
+        let selection = self.selection();
+        if self.composition.is_empty() {
+            return selection;
+        }
+        selection.start..selection.start + self.composition.len()
+    }
     pub(super) fn new(len: usize) -> Self {
         Self {
             anchor: len,
@@ -231,6 +333,8 @@ impl Editor {
             truncated: 0,
             history: History::default(),
             grain: Grain::Character,
+            area: None,
+            geometry: None,
         }
     }
     /// The value was replaced from outside. Settings remain.
@@ -239,14 +343,22 @@ impl Editor {
             limit: self.limit,
             masked: self.masked,
             read_only: self.read_only,
+            area: self.area.take(),
             ..Self::new(len)
         };
+        self.touch_text();
     }
-    fn selection(&self) -> Range<usize> {
+    pub(super) fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
     /// End a composition and the current undo step.
     pub(super) fn cancel(&mut self) {
+        if !self.composition.is_empty() {
+            self.touch_text();
+        }
+        if let Some(area) = &mut self.area {
+            area.column = None;
+        }
         self.composition.clear();
         self.ime_cursor = None;
         self.history.open = false;
@@ -310,9 +422,12 @@ impl Editor {
         let selection = self.selection();
         let collapse = !extend && !selection.is_empty();
         let caret = self.caret;
+        let lines = self.area.is_some();
         Some(match command {
-            Edit::Home => 0,
-            Edit::End => s.len(),
+            Edit::Home if lines => self.line_edge(s, false),
+            Edit::End if lines => self.line_edge(s, true),
+            Edit::Home | Edit::TextStart => 0,
+            Edit::End | Edit::TextEnd => s.len(),
             Edit::Left if collapse => selection.start,
             Edit::Right if collapse => selection.end,
             Edit::Left => s[..caret]
@@ -323,6 +438,26 @@ impl Editor {
             // Words in a masked field would tell where its spaces are.
             Edit::WordLeft if self.masked => 0,
             Edit::WordRight if self.masked => s.len(),
+            // Only the line with the caret has to be read. The next movement
+            // goes over the line break.
+            Edit::WordLeft if lines => {
+                let line = line_start(s, caret);
+                if line == caret {
+                    return self.motion(s, &Edit::Left, true);
+                }
+                let start = word_starts(&s[line..line_end(s, caret)])
+                    .rev()
+                    .find(|&i| line + i < caret);
+                boundary(s, line + start.unwrap_or(0))
+            }
+            Edit::WordRight if lines => {
+                let (line, end) = (line_start(s, caret), line_end(s, caret));
+                if end == caret {
+                    return self.motion(s, &Edit::Right, true);
+                }
+                let start = word_starts(&s[line..end]).find(|&i| line + i > caret);
+                boundary(s, start.map_or(end, |i| line + i))
+            }
             Edit::WordLeft => {
                 let start = word_starts(s).rev().find(|&i| i < caret);
                 boundary(s, start.unwrap_or(0))
@@ -344,7 +479,9 @@ impl Ui {
         let slot = self.insert(value.to_owned(), 18., Align::Start);
         self.controls.content_mut(slot).editor = Some(Box::new(Editor::new(value.len())));
         self.controls.node_mut(slot).target = true;
-        Some(self.id(slot))
+        let id = self.id(slot);
+        self.fields.push(id);
+        Some(id)
     }
     fn editor_mut(&mut self, id: Id) -> Option<&mut Editor> {
         self.control_mut(id)?.editor.as_deref_mut()
@@ -361,16 +498,17 @@ impl Ui {
             self.changed(id);
         }
     }
-    /// Largest value in UTF-8 bytes, 4096 by default and at most. Insertions
+    /// Largest value in UTF-8 bytes, 4096 by default and at most, or one MiB
+    /// in a [`text_area`](Self::text_area). Insertions
     /// are cut off there, other values beyond it are rejected. Returns false
     /// when `id` is no text field, already holds more or `bytes` is too large.
     pub fn set_max_len(&mut self, id: Id, bytes: usize) -> bool {
         let Some(c) = self.control_mut(id) else {
             return false;
         };
-        let fits = c.text.len() <= bytes && bytes <= LIMIT;
+        let fits = c.text.len() <= bytes;
         match &mut c.editor {
-            Some(editor) if fits => {
+            Some(editor) if fits && bytes <= editor.most() => {
                 editor.limit = bytes;
                 true
             }
@@ -381,8 +519,10 @@ impl Ui {
     /// from the clipboard and assistive technology. [`Ui::text`] returns it.
     pub fn set_masked(&mut self, id: Id, masked: bool) {
         if let Some(editor) = self.editor_mut(id)
+            && editor.area.is_none()
             && std::mem::replace(&mut editor.masked, masked) != masked
         {
+            editor.touch_text();
             self.changed(id);
         }
     }
@@ -435,7 +575,7 @@ impl Ui {
     pub fn accepts_insertion(&self, text: &str) -> bool {
         self.active().is_some_and(|(value, e)| {
             let kept = value.len() - e.selection().len();
-            !e.read_only && valid(text, e.limit) && kept + text.len() <= e.limit
+            !e.read_only && e.accepts(text) && kept + text.len() <= e.limit
         })
     }
     /// Selection for the clipboard. None in a masked field.
@@ -462,6 +602,7 @@ impl Ui {
         {
             return false;
         }
+        let mirrored = self.mirrored();
         let Some(Control {
             text: s,
             editor: Some(e),
@@ -470,6 +611,7 @@ impl Ui {
         else {
             return false;
         };
+        let mut column = None;
         let composing = !e.composition.is_empty();
         let old = (e.anchor, e.caret);
         e.truncated = 0;
@@ -489,6 +631,10 @@ impl Ui {
                 e.cancel();
                 text.clone_into(&mut e.composition);
                 e.ime_cursor = cursor;
+                e.touch_text();
+                if let Some(area) = &mut e.area {
+                    area.reveal = true;
+                }
                 self.changed(id);
                 return true;
             }
@@ -505,6 +651,15 @@ impl Ui {
                 };
                 return step.is_some_and(|step| self.replay(id, step, redo));
             }
+            Edit::Up | Edit::Down | Edit::PageUp | Edit::PageDown => {
+                let Some((caret, x)) = e.vertical(s, &command, extend, mirrored) else {
+                    return false;
+                };
+                (e.caret, column) = (caret, x);
+                if !extend {
+                    e.anchor = caret;
+                }
+            }
             _ => {
                 if let Some(caret) = e.motion(s, &command, extend) {
                     e.caret = caret;
@@ -518,6 +673,10 @@ impl Ui {
         }
         e.cancel();
         e.grain = Grain::Character;
+        if let Some(area) = &mut e.area {
+            // Pressing a key brings the caret back into view in any case.
+            (area.column, area.reveal) = (column, true);
+        }
         let changed = composing || old != (e.anchor, e.caret);
         if changed {
             self.changed(id);
@@ -547,7 +706,11 @@ impl Ui {
         let mut text = Cow::Borrowed("");
         match command {
             Edit::Insert(raw) => {
-                text = clean(raw);
+                text = if e.area.is_some() {
+                    clean_lines(raw)
+                } else {
+                    clean(raw)
+                };
                 if text.is_empty() && !raw.is_empty() {
                     return false;
                 }
@@ -582,6 +745,12 @@ impl Ui {
             before: (e.anchor, e.caret),
             merge,
         };
+        if composing {
+            e.touch_text();
+        }
+        if let Some(area) = &mut e.area {
+            area.reveal = true;
+        }
         // Typing continues its undo step, so only the composition ends here.
         e.composition.clear();
         e.ime_cursor = None;
@@ -598,7 +767,7 @@ impl Ui {
         let (at, len, text) = (change.at, change.removed.len(), change.inserted.clone());
         self.apply(id, at, len, &text, |e, caret| {
             (e.anchor, e.caret) = (caret, caret);
-            e.history.push(change);
+            e.history.push(change, e.limit);
         })
     }
     /// Move one step between the undo and redo stacks.
@@ -644,6 +813,23 @@ impl Ui {
         let Some(c) = self.control_mut(id) else {
             return false;
         };
+        if c.signal.is_none()
+            && let Some(e) = &mut c.editor
+        {
+            if c.text.len() - len + text.len() > e.limit {
+                return false;
+            }
+            c.text.replace_range(at..at + len, text);
+            update(e, boundary(&c.text, at + text.len()));
+            e.touch_text();
+            if let Some(area) = &mut e.area {
+                area.reveal = true;
+            }
+            self.changed(id);
+            self.resized(id);
+            self.edited(id);
+            return true;
+        }
         let mut value = c.text.clone();
         value.replace_range(at..at + len, text);
         // Setting the value resets every editor on it, except this one.
@@ -656,11 +842,16 @@ impl Ui {
             c.editor = Some(editor);
         }
         self.changed(id);
-        let numeric = matches!(self.state(id), Some(widget::Widget::Number { .. }));
-        if done && !numeric {
-            self.events.push(Event::Edited(id));
+        if done {
+            self.edited(id);
         }
         done
+    }
+    fn edited(&mut self, id: Id) {
+        // The value of a number field changes later.
+        if !matches!(self.state(id), Some(widget::Widget::Number { .. })) {
+            self.events.push(Event::Edited(id));
+        }
     }
     /// Place the caret for a press or drag at a logical window position.
     /// Extending after a double click goes on by words.
@@ -668,7 +859,9 @@ impl Ui {
         self.click_at(text, v, x, 1, extend);
     }
     /// Like [`caret_at`](Self::caret_at) with the number of clicks in quick
-    /// succession: two select a word and three everything.
+    /// succession: two select a word and three everything, or one line of a
+    /// [`text_area`](Self::text_area). There the vertical position is that of
+    /// the last [`Input::Move`].
     pub fn click_at(&mut self, text: &mut Text, v: Viewport, x: f32, clicks: u32, extend: bool) {
         let Some(slot) = self.editing().and_then(|id| self.slot(id)) else {
             return;
@@ -677,20 +870,43 @@ impl Ui {
         if self.stepper(id, x, y).is_some() {
             return;
         }
-        let r = self.text_area(slot, v.scale());
+        if self.dragging_bar(id) {
+            return;
+        }
+        let r = self.text_area_room(slot, v.scale());
         let mirrored = self.mirrored();
         let c = self.controls.content_mut(slot);
         let Some(e) = c.editor.as_mut() else { return };
         e.cancel();
-        let size = (c.size * v.scale()).min(r.h / 1.4);
-        let (line, caret, _) = e.display(&c.text);
-        let laid = Line::new(text, &line, size);
-        let scroll = laid.scroll(text, caret, r.w, mirrored);
-        if let Some(hit) = laid.hit(text, x * v.scale() - r.x + scroll) {
+        let lines = e.area.is_some();
+        let hit = if lines {
+            self.click_area(slot, text, v.scale(), x)
+        } else {
+            let size = (c.size * v.scale()).min(r.h / 1.4);
+            let (line, caret, _) = e.display(&c.text);
+            let laid = Line::new(text, &line, size);
+            let scroll = laid.scroll(text, caret, r.w, mirrored);
+            laid.hit(text, x * v.scale() - r.x + scroll)
+        };
+        let c = self.controls.content_mut(slot);
+        let Some(e) = c.editor.as_mut() else { return };
+        if let Some(hit) = hit {
+            if let Some(area) = &mut e.area {
+                area.reveal = true;
+            }
             let at = e.undisplay(&c.text, hit);
             // Masked words would tell where the spaces are.
             let word = if e.masked {
                 0..c.text.len()
+            } else if lines {
+                let start = line_start(&c.text, hit);
+                let line = &c.text[start..line_end(&c.text, hit)];
+                let word = if clicks > 2 {
+                    0..line.len()
+                } else {
+                    word_at(line, hit - start)
+                };
+                start + word.start..start + word.end
             } else {
                 word_at(&c.text, hit)
             };
@@ -710,6 +926,10 @@ impl Ui {
                     }
                     Grain::All => {}
                 },
+                (3, _) if lines => {
+                    (e.anchor, e.caret) = (word.start, word.end);
+                    e.grain = Grain::Word(word);
+                }
                 (2, _) => {
                     (e.anchor, e.caret) = (word.start, word.end);
                     e.grain = Grain::Word(word);
@@ -722,8 +942,8 @@ impl Ui {
         }
         self.changed(self.id(slot));
     }
-    /// Select between two of the displayed [`characters`].
-    pub(super) fn select_characters(&mut self, id: Id, anchor: usize, caret: usize) -> bool {
+    /// Select between two offsets in the displayed text.
+    pub(super) fn select_shown(&mut self, id: Id, anchor: usize, caret: usize) -> bool {
         let Some(Control {
             text,
             editor: Some(e),
@@ -732,29 +952,27 @@ impl Ui {
         else {
             return false;
         };
-        let shown = e.shown(text);
-        let lengths = characters(&shown);
-        if anchor.max(caret) > lengths.len() {
-            return false;
-        }
-        let place = |n: usize| {
-            let offset: usize = lengths[..n].iter().map(|&l| usize::from(l)).sum();
-            e.undisplay(text, offset)
-        };
-        let selection = (place(anchor), place(caret));
+        let selection = (e.undisplay(text, anchor), e.undisplay(text, caret));
         if selection == (e.anchor, e.caret) {
             return false;
         }
         e.cancel();
         e.grain = Grain::Character;
         (e.anchor, e.caret) = selection;
+        if let Some(area) = &mut e.area {
+            area.reveal = true;
+        }
         self.changed(id);
         true
     }
     /// Where the text of a field is, in physical pixels.
-    fn text_area(&self, slot: Slot, scale: f32) -> Rect {
-        let r = interior(self.controls.node(slot).rect.scale(scale), scale);
+    pub(super) fn text_area_room(&self, slot: Slot, scale: f32) -> Rect {
+        let bounds = self.controls.node(slot).rect.scale(scale);
         let c = self.controls.content(slot);
+        if let Some(area) = c.editor.as_ref().and_then(|e| e.area.as_ref()) {
+            return self.area_room(bounds, area.framed, scale);
+        }
+        let r = interior(bounds, scale);
         if !matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
             return r;
         }
@@ -762,8 +980,11 @@ impl Ui {
         let x = if self.mirrored() { r.x + taken } else { r.x };
         Rect::new(x, r.y, r.w - taken, r.h)
     }
+    /// Where an input method should place its window: at the focused field, or
+    /// at the caret in a [`text_area`](Self::text_area).
     pub fn input_bounds(&self) -> Option<Rect> {
-        self.clip(self.slot(self.editing()?)?)
+        let id = self.editing()?;
+        self.area_caret(id).or_else(|| self.clip(self.slot(id)?))
     }
 
     pub(super) fn draw_editor(
@@ -780,6 +1001,9 @@ impl Ui {
         let Some(editor) = &c.editor else { return };
         let bounds = node.rect.scale(scale);
         let focused = self.focus == Some(node.id);
+        if editor.area.as_ref().is_some_and(|a| !a.framed) {
+            return self.draw_area(item, t, text, scene, scale);
+        }
         scene.fill_clipped(
             bounds,
             4. * scale,
@@ -790,7 +1014,10 @@ impl Ui {
         if matches!(c.widget.as_deref(), Some(widget::Widget::Number { .. })) {
             self.draw_steppers(item, t, scene, scale);
         }
-        let r = self.text_area(item.slot, scale);
+        if editor.area.is_some() {
+            return self.draw_area(item, t, text, scene, scale);
+        }
+        let r = self.text_area_room(item.slot, scale);
         let Some(clip) = clip.intersect(r) else {
             return;
         };

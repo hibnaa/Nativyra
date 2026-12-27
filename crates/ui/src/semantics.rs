@@ -3,16 +3,14 @@
 //! region is invisible and a hover highlight means nothing to a listener.
 use super::*;
 use accesskit::{
-    Action, ActionData, Live, Node, NodeId, Role, SortDirection, TextPosition, TextSelection,
-    TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, Live, Node, NodeId, Role, SortDirection, TextDirection, TextPosition,
+    TextSelection, TreeId, TreeInfo, TreeUpdate,
 };
 use std::sync::Arc;
 
 const WINDOW: NodeId = NodeId(0);
 /// Nodes inside a control carry their number above the bits of its Id.
 const PART: u32 = 48;
-/// Characters per text run. AccessKit counts words in them with one byte.
-const RUN: usize = 255;
 
 impl Id {
     pub(super) fn node(self) -> NodeId {
@@ -64,6 +62,10 @@ impl Default for Pending {
     }
 }
 impl Pending {
+    /// Whether anybody ever asked for updates.
+    pub fn listening(&self) -> bool {
+        self.sent.is_some()
+    }
     /// Give up on details, for changes that reach every control.
     pub fn restart(&mut self) {
         self.all = true;
@@ -367,7 +369,19 @@ impl Ui {
                     if editor.masked {
                         node.set_role(Role::PasswordInput);
                     }
-                    self.text_runs(entry.id, editor, &c.text, &mut node, parts);
+                    if let Some(area) = &editor.area {
+                        node.set_role(if area.framed {
+                            Role::MultilineTextInput
+                        } else {
+                            Role::Document
+                        });
+                    }
+                    self.text_runs(slot, editor, scale, &mut node, parts);
+                    if self.is_text_area(entry.id) {
+                        node.set_scroll_y(self.area_offset(entry.id).unwrap_or(0.));
+                        node.set_scroll_y_min(0.);
+                        node.set_scroll_y_max(self.area_limit(entry.id));
+                    }
                     if editor.read_only {
                         node.set_read_only();
                     }
@@ -451,63 +465,77 @@ impl Ui {
     /// Describe the value and selection of a text field.
     fn text_runs(
         &self,
-        id: Id,
+        slot: Slot,
         editor: &edit::Editor,
-        value: &str,
+        scale: f32,
         node: &mut Node,
         parts: &mut Vec<(NodeId, Node)>,
     ) {
+        let id = self.id(slot);
+        let value = &self.controls.content(slot).text;
         let shown = editor.shown(value);
-        let lengths = edit::characters(&shown);
-        let words = editor.word_starts(&shown);
-        // An empty field still needs a run for its caret.
-        let count = lengths.len().div_ceil(RUN).max(1);
-        let (mut start, mut word) = (0, 0);
-        for n in 0..count {
-            let lengths = &lengths[n * RUN..lengths.len().min((n + 1) * RUN)];
-            let end = start + lengths.iter().map(|&l| usize::from(l)).sum::<usize>();
+        let (runs, whole) = self.text_layout(slot, &shown, scale);
+        for (n, r) in runs.iter().enumerate() {
             let mut run = Node::new(Role::TextRun);
-            run.set_value(&shown[start..end]);
-            let mut starts = Vec::new();
-            for (i, &length) in lengths.iter().enumerate() {
-                if words.get(word) == Some(&start) {
+            let line = &shown[r.range.clone()];
+            run.set_value(line);
+            // A word that goes on from the previous run does not start here.
+            let before = shown[..r.range.start].chars().next_back();
+            let inside = before.is_some_and(char::is_alphanumeric)
+                && line.starts_with(char::is_alphanumeric);
+            let words = editor.word_starts(line);
+            let (mut starts, mut at) = (Vec::new(), 0);
+            let mut words = words.into_iter().filter(|&w| w > 0 || !inside).peekable();
+            for (i, &length) in r.lengths.iter().enumerate() {
+                if words.next_if_eq(&at).is_some() {
                     starts.push(i as u8);
-                    word += 1;
                 }
-                start += usize::from(length);
+                at += usize::from(length);
             }
-            run.set_character_lengths(lengths);
+            run.set_character_lengths(r.lengths.as_slice());
             run.set_word_starts(starts);
-            if n > 0 {
+            if let Some(place) = &r.place {
+                run.set_bounds(physical(place.rect));
+                run.set_text_direction(if place.rtl {
+                    TextDirection::RightToLeft
+                } else {
+                    TextDirection::LeftToRight
+                });
+                run.set_character_positions(place.positions.as_slice());
+                run.set_character_widths(place.widths.as_slice());
+            }
+            let same = |other: usize| runs.get(other).is_some_and(|o| o.line == r.line);
+            if n > 0 && same(n - 1) {
                 run.set_previous_on_line(id.part(n - 1));
             }
-            if n + 1 < count {
+            if same(n + 1) {
                 run.set_next_on_line(id.part(n + 1));
             }
             node.push_child(id.part(n));
             parts.push((id.part(n), run));
         }
-        let (anchor, caret) = editor.shown_selection(value);
         let position = |offset: usize| {
-            let mut left = offset;
-            let index = lengths.iter().take_while(|&&length| {
+            let run = runs.partition_point(|r| r.range.start <= offset).max(1) - 1;
+            let mut left = offset.saturating_sub(runs[run].range.start);
+            let index = runs[run].lengths.iter().take_while(|&&length| {
                 let inside = left >= usize::from(length);
                 left = left.saturating_sub(length.into());
                 inside
             });
-            let index = index.count();
-            // The end of a full run, as nothing follows the last one.
-            let run = (index / RUN).min(count - 1);
             TextPosition {
                 node: id.part(run),
-                character_index: index - run * RUN,
+                character_index: index.count(),
             }
         };
+        let (anchor, caret) = editor.shown_selection(value);
         node.set_text_selection(TextSelection {
             anchor: position(anchor),
             focus: position(caret),
         });
-        node.set_value(shown);
+        // Of a very long text only the lines around the caret are told.
+        if whole {
+            node.set_value(shown);
+        }
     }
     /// Columns of a table row. Empty texts are taken from the row's pieces.
     pub(super) fn set_cells(&mut self, id: Id, areas: &Arc<[Rect]>, texts: Vec<String>) {
@@ -567,15 +595,25 @@ impl Ui {
         let Some(id) = self.resolve(target.0).filter(|&id| self.interactive(id)) else {
             return false;
         };
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        let c = self.controls.content(slot);
+        let Some(editor) = &c.editor else {
+            return false;
+        };
+        let runs = self.text_layout(slot, &editor.shown(&c.text), 1.).0;
         let index = |p: TextPosition| {
             let run = (p.node.0 >> PART).checked_sub(1)? as usize;
-            let inside = self.owner(p.node) == Some(id) && p.character_index <= RUN;
-            inside.then_some(run * RUN + p.character_index)
+            let run = runs.get(run).filter(|_| self.owner(p.node) == Some(id))?;
+            let before = run.lengths.get(..p.character_index)?;
+            let before: usize = before.iter().map(|&l| usize::from(l)).sum();
+            Some(run.range.start + before)
         };
         let (Some(anchor), Some(focus)) = (index(selection.anchor), index(selection.focus)) else {
             return false;
         };
-        self.select_characters(id, anchor, focus)
+        self.select_shown(id, anchor, focus)
     }
     pub fn access(&mut self, target: NodeId, action: Action) -> Response {
         let Some(id) = self.owner(target) else {

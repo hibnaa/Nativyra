@@ -31,7 +31,7 @@ impl Ui {
         }
         let value = &self.signals[&signal].value;
         let editor = self.control(id).editor.as_ref();
-        if editor.is_some_and(|e| !super::edit::valid(value, e.limit)) {
+        if editor.is_some_and(|e| !e.accepts(value)) {
             return false;
         }
         self.unbind_text(id);
@@ -78,7 +78,7 @@ impl Ui {
             self.signals.get(key).is_none_or(|state| {
                 state.subscribers.iter().any(|&id| {
                     let editor = self.control(id).editor.as_ref();
-                    editor.is_some_and(|e| !super::edit::valid(value, e.limit))
+                    editor.is_some_and(|e| !e.accepts(value))
                 })
             })
         }) {
