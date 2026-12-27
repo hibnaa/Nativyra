@@ -86,13 +86,17 @@ impl App {
         self.send(Input::Down);
         let id = self.ui.pressed().unwrap();
         self.table.drag_to(&mut self.ui, id, from.0, from.1);
+        assert_eq!(self.ui.pressed(), Some(id));
         for i in 1..=8 {
             let part = i as f32 / 8.;
             let x = from.0 + (to.0 - from.0) * part;
             let y = from.1 + (to.1 - from.1) * part;
             self.send(Input::Move(x, y));
             self.table.drag_to(&mut self.ui, id, x, y);
+            // Windows only forward the pointer while this stays pressed.
+            assert_eq!(self.ui.pressed(), Some(id));
             self.frame();
+            assert_eq!(self.ui.pressed(), Some(id));
         }
         self.send(Input::Up);
         self.table.release();

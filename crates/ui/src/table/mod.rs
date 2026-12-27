@@ -524,6 +524,11 @@ impl Table {
     }
     fn place_heads(&mut self, ui: &mut Ui, shown: &[usize]) {
         let (bounds, header) = (self.bounds, self.header());
+        // Moving a control releases it, but this one follows the pointer.
+        let dragged = self
+            .grab
+            .and_then(|(i, _)| self.heads.get(i).copied()??.grip)
+            .filter(|&grip| ui.pressed == Some(grip));
         let window = Rect::new(self.fixed, 0., (self.rows.w - self.fixed).max(0.), header);
         ui.set_bounds(self.strip, ui.inside(bounds, window));
         let mut wanted = vec![false; self.columns.len()];
@@ -565,6 +570,11 @@ impl Table {
         if let Some(all) = self.all {
             let r = Rect::new((CHECK - 28.) * 0.5, 0., 28., header);
             ui.set_bounds(all, ui.inside(bounds, r));
+        }
+        if let Some(grip) = dragged
+            && ui.interactive(grip)
+        {
+            ui.pressed = Some(grip);
         }
         self.draw_header(ui);
     }

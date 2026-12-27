@@ -13,6 +13,7 @@
 ### Tables, tools and idle cost
 
 - Tables select several rows, scroll sideways, resize and pin columns, edit cells in place, copy, and have rows of their own height. Rows are known by keys, so a selection survives sorting and filtering. `Table::show` fills only what changed. `Table::draw` keeps working.
+- Fixed dragging the border of a column, which stopped after the first movement of the pointer.
 - Added `Renderer::Adaptive`, which uses the GPU only while there is much to draw. An idle window needs about 5 MiB, no video memory and no wakeups.
 - Windows: a minimized or hidden window gives the GPU back after five seconds. Windows appear before the graphics driver is loaded.
 - Windows: fixed a frozen picture after falling back from the GPU to the CPU.
