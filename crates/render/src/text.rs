@@ -1,13 +1,14 @@
 //! Cache shaped and rasterized single-line labels independently of position.
 use super::*;
 use crate::cache::{Cache, ENTRY};
-use cosmic_text::{
-    Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage, Wrap,
-};
+use block::Block;
+use cosmic_text::{Attrs, AttrsList, FontSystem, SwashCache, SwashContent, SwashImage};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
 };
+
+mod block;
 
 /// Text, size bits, how a width limit was applied and, only for text with
 /// color glyphs, the color of its other glyphs.
@@ -71,6 +72,8 @@ pub struct Text {
     glyph_bytes: usize,
     /// `None` marks text whose pixels depend on the color.
     images: Cache<Key, Option<Arc<Pixels>>>,
+    /// Shaped lines whose geometry is needed again, such as text fields.
+    blocks: Cache<Key, Arc<Block>>,
     family: Option<String>,
     spans: Cache<SpanKey, Arc<[(f32, f32)]>>,
 }
@@ -81,6 +84,7 @@ impl Default for Text {
             glyphs: SwashCache::new(),
             glyph_bytes: 0,
             images: Cache::new(8 * MIB, 24 * MIB),
+            blocks: Cache::new(2 * MIB, 8 * MIB),
             family: None,
             spans: Cache::new(MIB, 4 * MIB),
         }
@@ -99,24 +103,42 @@ impl Text {
         // Announced frames are the real bound, so the estimate only has to
         // catch endless work inside a single frame.
         self.images.set_span(64 * MIB);
+        self.blocks.set_span(64 * MIB);
         self.spans.set_span(16 * MIB);
         self.images.advance();
+        self.blocks.advance();
         self.spans.advance();
     }
-    fn shape(&mut self, line: &str, size: f32) -> Option<Buffer> {
+    /// Shape a single line, up to the first other kind of line break.
+    fn shape(&mut self, line: &str, size: f32) -> Option<Arc<Block>> {
         if line.len() > 4096 || line.contains(['\r', '\n']) || !(1.0..=512.).contains(&size) {
             return None;
         }
-        let height = (size * 1.4).ceil();
-        let mut buf = Buffer::new(&mut self.fonts, Metrics::new(size, height));
-        buf.set_wrap(Wrap::None);
-        let attrs = match &self.family {
+        let key = (line, (size.to_bits(), Fit::Natural, None));
+        if let Some(found) = self.blocks.get(&key as &dyn Parts) {
+            return Some(found.clone());
+        }
+        let line = line.split(block::separator).next()?;
+        let attrs = self.attrs();
+        let block = Block::new(&mut self.fonts, line, attrs, size, None);
+        Some(Arc::new(block))
+    }
+    /// Shape a line whose geometry is likely to be needed in the next frame.
+    fn shape_cached(&mut self, line: &str, size: f32) -> Option<Arc<Block>> {
+        let block = self.shape(line, size)?;
+        let key = (line, (size.to_bits(), Fit::Natural, None));
+        if self.blocks.get(&key as &dyn Parts).is_none() {
+            let bytes = line.len() + block.bytes();
+            self.blocks
+                .insert(Key(line.into(), key.1), block.clone(), bytes);
+        }
+        Some(block)
+    }
+    fn attrs(&self) -> AttrsList {
+        AttrsList::new(&match &self.family {
             Some(name) => Attrs::new().family(cosmic_text::Family::Name(name)),
             None => Attrs::new(),
-        };
-        buf.set_text(line, &attrs, Shaping::Advanced, None);
-        buf.shape_until_scroll(&mut self.fonts, false);
-        Some(buf)
+        })
     }
     /// Prefer an installed family. Missing glyphs use the usual fallbacks and
     /// an unknown name has no effect.
@@ -128,6 +150,7 @@ impl Text {
             .any(|f| f.families.iter().any(|(n, _)| n == name))
             .then(|| name.to_owned());
         self.images.clear();
+        self.blocks.clear();
         self.spans.clear();
     }
     /// Horizontal extents of byte ranges, cached for repeated frames.
@@ -170,19 +193,17 @@ impl Text {
         if let Some(image) = self.cached(label, size, Fit::Elided(limit), color) {
             return Some(image);
         }
-        let buf = self.shape(label, size)?;
-        let run = buf.layout_runs().next()?;
-        if label.is_empty() || run.line_w.ceil() as u32 <= limit {
+        // The width changes with every step while a column is resized.
+        let block = self.shape_cached(label, size)?;
+        if label.is_empty() || block.rows[0].width.ceil() as u32 <= limit {
             return self.label(label, size, color);
         }
         let dots = self.measure("…", size)?.0;
         // Cut before the first cluster that ends beyond the free space. In
         // right-to-left text this keeps the logical start as well.
         let mut used = 0.;
-        let mut glyphs: Vec<_> = run.glyphs.iter().map(|g| (g.start, g.end, g.w)).collect();
-        glyphs.sort_by_key(|g| g.0);
         let mut end = 0;
-        for (start, stop, w) in glyphs {
+        for (start, stop, w) in block.clusters(0) {
             used += w;
             if used + dots > limit as f32 - 1. {
                 end = start;
@@ -198,9 +219,8 @@ impl Text {
     }
     /// Physical line advance and line box height, without rasterizing.
     pub fn measure(&mut self, line: &str, size: f32) -> Option<(f32, f32)> {
-        let buf = self.shape(line, size)?;
-        let run = buf.layout_runs().next()?;
-        Some((run.line_w, run.line_height))
+        let block = self.shape_cached(line, size)?;
+        Some((block.rows[0].width, block::line_height(size)))
     }
     /// Pixel data currently owned by the bitmap cache.
     pub fn cached_bytes(&self) -> usize {
@@ -215,23 +235,14 @@ impl Text {
         selection: std::ops::Range<usize>,
         x: Option<f32>,
     ) -> Option<LineGeometry> {
-        use cosmic_text::Cursor;
         if !line.is_char_boundary(caret) || line.get(selection.clone()).is_none() {
             return None;
         }
-        let height = (size * 1.4).ceil();
-        let buf = self.shape(line, size)?;
-        let run = buf.layout_runs().next()?;
-        let cursor = |i| Cursor::new(0, i);
+        let block = self.shape_cached(line, size)?;
         Some(LineGeometry {
-            caret: run.cursor_position(&cursor(caret)).unwrap_or(0.),
-            highlights: run
-                .highlight(cursor(selection.start), cursor(selection.end))
-                .collect(),
-            hit: x
-                .filter(|x| x.is_finite())
-                .and_then(|x| buf.hit(x, height * 0.5))
-                .map(|c| c.index),
+            caret: block.caret(0, caret),
+            highlights: block.highlights(0, selection),
+            hit: x.filter(|x| x.is_finite()).map(|x| block.hit(0, x)),
         })
     }
 
@@ -308,9 +319,26 @@ impl Text {
         if label.is_empty() {
             return None;
         }
-        let height = (size * 1.4).ceil() as u32;
-        let buf = self.shape(label, size)?;
-        let width = buf.layout_runs().next()?.line_w.ceil() as u32;
+        let block = self.shape(label, size)?;
+        let width = block.rows[0].width;
+        let pixels = self.rasterize(&block, 0, size, (0., width), color)?;
+        Some(Arc::new(Image {
+            pixels,
+            tint: color,
+        }))
+    }
+    /// Draw the glyphs of a row that start within an extent of left edge and
+    /// width.
+    fn rasterize(
+        &mut self,
+        block: &Block,
+        row: usize,
+        size: f32,
+        (left, width): (f32, f32),
+        color: Rgba,
+    ) -> Option<Arc<Pixels>> {
+        let width = width.ceil() as u32;
+        let height = block::line_height(size) as u32;
         if width == 0 || width > 16384 {
             return None;
         }
@@ -321,12 +349,10 @@ impl Text {
             color,
             data: Data::Mask(vec![0; (width * height) as usize]),
         };
-        for run in buf.layout_runs() {
-            for glyph in run.glyphs {
-                let at = glyph.physical((0., run.line_y), 1.);
-                if let Some(glyph) = self.glyphs.get_image(&mut self.fonts, at.cache_key) {
-                    canvas.draw(at.x, at.y, glyph);
-                }
+        for glyph in block.glyphs(row) {
+            let at = glyph.physical((-left, block.rows[row].baseline), 1.);
+            if let Some(glyph) = self.glyphs.get_image(&mut self.fonts, at.cache_key) {
+                canvas.draw(at.x, at.y, glyph);
             }
         }
         // Glyph bitmaps only speed up new labels, so losing them all at once
@@ -338,10 +364,7 @@ impl Text {
             self.glyphs = SwashCache::new();
             self.glyph_bytes = 0;
         }
-        Some(Arc::new(Image {
-            pixels: Arc::new(Pixels::new(width, height, canvas.data)?),
-            tint: color,
-        }))
+        Pixels::new(width, height, canvas.data).map(Arc::new)
     }
 }
 
@@ -485,6 +508,26 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn unchanged_lines_are_shaped_once() {
+        let mut t = Text::default();
+        let line = "A text field that did not change since the last frame";
+        let block = t.shape_cached(line, 16.).unwrap();
+        for caret in 0..50 {
+            t.begin_frame();
+            let g = t.line_geometry(line, 16., caret, 3..9, Some(caret as f32 * 7.));
+            assert!(g.unwrap().highlights.len() == 1);
+            t.label(line, 16., rgb(0)).unwrap();
+            assert!(Arc::ptr_eq(&block, &t.shape(line, 16.).unwrap()));
+        }
+        // Idle lines go first and other line breaks end a line.
+        for i in 0..3000 {
+            t.begin_frame();
+            t.measure(&format!("{i} {line}"), 16.).unwrap();
+        }
+        assert!(!Arc::ptr_eq(&block, &t.shape(line, 16.).unwrap()));
+        assert_eq!(t.measure("ab\u{2029}שלום", 16.), t.measure("ab", 16.));
     }
     #[test]
     fn idle_images_are_reclaimed() {
