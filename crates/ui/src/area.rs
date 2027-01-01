@@ -76,6 +76,8 @@ pub(super) struct Area {
     pub submits: bool,
     /// Link where the pointer was pressed.
     armed: Option<Arc<str>>,
+    /// Where that was, until the pointer has moved away from there.
+    pressed_at: Option<(f32, f32)>,
 }
 impl Area {
     fn fresh(&self) -> Option<&Arc<ParagraphLayout>> {
@@ -406,10 +408,26 @@ impl Ui {
     /// Remember the link under a press. A release on it follows the link,
     /// unless text was selected in between.
     pub(super) fn arm_link(&mut self, id: Id) {
-        let link = self.pointer.and_then(|(x, y)| self.link_at(id, x, y));
+        let at = self.pointer;
+        let link = at.and_then(|(x, y)| self.link_at(id, x, y));
         if let Some(area) = self.area_mut(id) {
+            area.pressed_at = at.filter(|_| link.is_some());
             area.armed = link;
         }
+    }
+    /// Whether a drag from a link is so short that it is still a click. A hand
+    /// is never quite still, and letters can be narrow.
+    pub(super) fn holds_link(&mut self, id: Id) -> bool {
+        let at = self.pointer;
+        let Some(area) = self.area_mut(id) else {
+            return false;
+        };
+        let near = |((x, y), (a, b)): ((f32, f32), (f32, f32))| (x - a).hypot(y - b) < 4.;
+        let held = area.pressed_at.zip(at).is_some_and(near);
+        if !held {
+            area.pressed_at = None;
+        }
+        held
     }
     pub(super) fn release_link(&mut self, id: Id, over: bool) {
         let Some(armed) = self.area_mut(id).and_then(|a| a.armed.take()) else {

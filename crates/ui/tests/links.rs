@@ -56,6 +56,10 @@ fn clicking_a_link_follows_it_and_selecting_does_not() {
     assert_eq!(a.ui.cursor(), Cursor::Hand);
     a.press(25., one, 1);
     assert_eq!(a.release(26., one).as_deref(), Some("a"));
+    // An unsteady hand moves over a whole letter and still clicks.
+    a.press(25., one, 1);
+    assert_eq!(a.release(28.5, one + 1.).as_deref(), Some("a"));
+    assert_eq!(a.ui.selected_text().unwrap_or_default(), "");
     a.press(25., two, 1);
     assert_eq!(a.release(25., two).as_deref(), Some("b"));
     // Beside the text, released elsewhere, dragged over it, clicked twice.
