@@ -23,7 +23,7 @@ def main():
     manifest = target / "Cargo.toml"
     text = manifest.read_text(encoding="utf8")
     text = text.replace(f"nativyra-template-{source.name}", name)
-    text = text.replace("../../crates/desktop", (ROOT / "crates/desktop").as_posix())
+    text = text.replace("../../crates/", f"{(ROOT / 'crates').as_posix()}/")
     text = text.replace('license = "Apache-2.0"\n', "")
     # The patch that the workspace applies does not reach other workspaces.
     patch = (ROOT / "third_party/zbus").as_posix()
