@@ -1,5 +1,5 @@
-//! Text clipboard shared by all windows, opened on first use.
-use crate::{ClipboardError, Ui};
+//! Clipboard shared by all windows, opened on first use.
+use crate::{ClipboardError, Event, Ui};
 
 pub(crate) trait Clipboard {
     fn read(&mut self) -> Option<String>;
@@ -10,6 +10,10 @@ trait Source {
     /// None means that the clipboard holds something other than text.
     fn get(&mut self) -> Result<Option<String>, String>;
     fn set(&mut self, text: &str) -> Result<(), String>;
+    /// Files or a picture, where there is no text.
+    fn other(&mut self) -> Option<Event> {
+        None
+    }
 }
 impl Source for arboard::Clipboard {
     fn get(&mut self) -> Result<Option<String>, String> {
@@ -21,6 +25,19 @@ impl Source for arboard::Clipboard {
     }
     fn set(&mut self, text: &str) -> Result<(), String> {
         self.set_text(text.to_owned()).map_err(|e| e.to_string())
+    }
+    fn other(&mut self) -> Option<Event> {
+        let files = self.get().file_list().unwrap_or_default();
+        if !files.is_empty() {
+            return Some(Event::PastedFiles(files));
+        }
+        #[cfg(feature = "images")]
+        if let Ok(found) = self.get_image() {
+            let size = (found.width.try_into().ok()?, found.height.try_into().ok()?);
+            let (pixels, _) = found.bytes.as_chunks();
+            return crate::Image::new(size.0, size.1, pixels.to_vec()).map(Event::PastedImage);
+        }
+        None
     }
 }
 
@@ -49,6 +66,10 @@ impl SystemClipboard {
     /// The failure of the last operation, reported once.
     pub(crate) fn take_error(&mut self) -> Option<ClipboardError> {
         self.error.take()
+    }
+    /// What [`read`](Clipboard::read) did not find text in.
+    pub(crate) fn read_other(&mut self) -> Option<Event> {
+        self.source.as_mut()?.other()
     }
     fn attempt<T>(
         &mut self,

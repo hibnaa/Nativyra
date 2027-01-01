@@ -614,6 +614,15 @@ impl<'a> View<'a> {
                 self.report_clipboard(shared);
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
                     self.edit(Edit::Insert(&text));
+                } else if let Some(event) = shared.clipboard.read_other() {
+                    self.event(event);
+                }
+            }
+            Action::LineBreak if !self.modifiers.shift_key() && self.ui.submits() => {
+                // Holding the key must not send again and again.
+                if !event.repeat {
+                    self.ui.submit();
+                    self.dispatch(Response::default());
                 }
             }
             action => {
@@ -655,6 +664,17 @@ impl<'a> View<'a> {
         self.animated = self.handle.local().frame.get().then_some(now);
         let text = LazyCell::force_mut(&mut shared.text);
         arrange(&mut self.ui, text, v, self.pointer);
+        // Rows that came into view have to be there in this frame already.
+        // Their heights can bring in others, which ends soon.
+        for _ in 0..4 {
+            if !self.ui.scrolled() {
+                break;
+            }
+            while let Some(event) = self.ui.next_event() {
+                self.app.control(&mut self.ui, event);
+            }
+            arrange(&mut self.ui, text, v, self.pointer);
+        }
         let target = self.ui.editing();
         if self.ime_target != target {
             n.window.set_ime_allowed(target.is_some());

@@ -1,5 +1,7 @@
 //! Notifications from the desktop that are not part of using a control.
-use crate::{Answer, Dialog, Id, ServiceError, SystemPreferences, Timer, TrayEvent, WindowId};
+use crate::{
+    Answer, Dialog, Id, Image, ServiceError, SystemPreferences, Timer, TrayEvent, WindowId,
+};
 use std::path::PathBuf;
 
 /// Passed to `Application::event`. More kinds can be added, so match the ones
@@ -13,6 +15,12 @@ pub enum Event {
     Preferences(SystemPreferences),
     /// Copying, cutting or pasting failed. The selection is unchanged.
     ClipboardFailed(ClipboardError),
+    /// Files or folders were pasted into the focused text field, which has no
+    /// use for them.
+    PastedFiles(Vec<PathBuf>),
+    /// A picture was pasted into the focused text field. Only with the feature
+    /// `images`. `Image::to_png` turns it into a file.
+    PastedImage(Image),
     /// Typed or pasted text did not fit into this text field, and so many
     /// bytes at its end are missing. See `Ui::set_max_len`.
     Truncated { field: Id, bytes: usize },

@@ -30,6 +30,8 @@ dx12 = ["hardware","nativyra-render/dx12"]
 vulkan = ["hardware","nativyra-render/vulkan"]
 metal = ["hardware","nativyra-render/metal"]
 gles = ["hardware","nativyra-render/gles"]
+# Read picture files and paste pictures from the clipboard.
+images = ["nativyra-render/images","arboard/image-data"]
 # Set by the features above, useless alone.
 hardware = ["nativyra-render/hardware"]
 

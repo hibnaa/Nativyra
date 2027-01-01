@@ -8,10 +8,12 @@ pub use nativyra_platform::{
     Answer, Buttons, FileDialog, Level, MessageBox, Pick, ServiceError, Tray, TrayEvent, TrayItem,
     TrayOptions,
 };
+#[cfg(feature = "images")]
+pub use nativyra_render::PictureError;
 pub use nativyra_render::{Scene, Text};
 pub use nativyra_ui::{
     Access, Activation, Added, Align, Builder, Cell, Check, Column, Cursor, Direction, Edit,
-    Event as ControlEvent, Fit, Gradient, Id, Image, Ink, Input, Kind, Look, Menu, MenuItem,
+    Event as ControlEvent, Feed, Fit, Gradient, Id, Image, Ink, Input, Kind, Look, Menu, MenuItem,
     Modifiers, Overflow, Paint, Phase, Picture, Piece, Press, Propagation, Response, Row,
     RowContent, RowKeys, Scrollbar, SelectionMode, Shadow, Span, Step, Strings, Style, Table,
     TableChange, TableEvent, TextSignal, Theme, Tokens, TreeItem, Ui, VirtualList,

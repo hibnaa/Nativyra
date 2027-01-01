@@ -2,7 +2,9 @@
 //! desktop crate with unsafe code, and every public function is safe to call.
 //! A window is passed as its raw Win32 handle. Win32 rejects stale handles,
 //! so a wrong one makes a call fail without touching memory.
+mod link;
 mod services;
+pub use link::open_address;
 pub use services::*;
 #[cfg(target_os = "linux")]
 mod libraries;
