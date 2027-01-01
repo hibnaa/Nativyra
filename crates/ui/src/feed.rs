@@ -187,8 +187,8 @@ impl Feed {
     /// Create the rows that came near the visible part and remove others.
     /// `fill` gets the empty group of a new row, which arranges its content in
     /// a column, and the key. Rows with the focus or a pressed control stay.
-    /// Takes time in proportion to the number of all rows, about a tenth of a
-    /// millisecond for 10,000. Returns whether anything changed.
+    /// Takes time in proportion to the number of all rows. Returns whether
+    /// anything changed.
     pub fn update(&mut self, ui: &mut Ui, mut fill: impl FnMut(&mut Ui, Id, u64)) -> bool {
         let Some(area) = ui.slot(self.area) else {
             return false;

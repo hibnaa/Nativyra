@@ -401,7 +401,7 @@ impl Ui {
                     if editor.masked {
                         node.set_role(Role::PasswordInput);
                     }
-                    if let Some(area) = &editor.area {
+                    if let Some(area) = editor.area.as_ref().filter(|_| c.kind.is_none()) {
                         node.set_role(if area.framed {
                             Role::MultilineTextInput
                         } else {
