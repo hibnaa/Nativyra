@@ -138,3 +138,13 @@ Next:
 3. About 7 handles (Vulkan) remain each time the GPU is released. Most are named objects of nvspcap64.dll, the recorder of NVIDIA. Measure on a machine without it.
 4. Shadows are cut at the bounds of the parent.
 5. Miri and runs of several hours were not repeated in this round.
+
+## Content for conversations (2027-01-01)
+
+Made so that SourceChat, a Tauri program of the owner, can move to Nativyra. Its backend would stay and its interface would be written anew. That has not begun. See ADR 013 and 014, the template chat, and the open points in ROADMAP.md.
+
+Worth knowing:
+
+- Feed computes places from a row on screen, never from the top, because the average height changes all the time.
+- The offset is recorded before a layout. Otherwise content that shrinks looks as if the user had scrolled up, and following the end stops.
+- Opening a browser and pasting from the real clipboard were not tested by machine or hand. Tests cover the check of addresses and decoding.

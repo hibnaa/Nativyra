@@ -33,3 +33,13 @@ Data grid, inspector, templates, a benchmark gate for allocations, visual baseli
 - 46 to 120 MiB of private memory remain after the GPU is released, because driver libraries stay loaded.
 - The GPU is given back, and windows appear before the driver is loaded, only on Windows.
 - Measure the cost per key in a text area with one MiB. Repeat runs of several hours.
+
+## Checkpoint after content for conversations
+
+Feed, links in text, Markdown, picture files, pasted pictures and files, and opening addresses are done. Open:
+
+- Formulas are shown in their source form. Real rendering needs a layout for mathematics and a font with its table.
+- Links in rich text have no node of their own for assistive technology.
+- Code wraps instead of scrolling sideways.
+- Only the first picture of an animation is shown.
+- Measure Feed with many thousand rows.
