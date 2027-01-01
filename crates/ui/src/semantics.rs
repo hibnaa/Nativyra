@@ -463,7 +463,9 @@ impl Ui {
             node.add_action(Action::ScrollIntoView);
         }
         if entry.scroll {
-            node.set_role(Role::ScrollView);
+            if c.kind.is_none() {
+                node.set_role(Role::ScrollView);
+            }
             node.set_clips_children();
             self.describe_scroll(slot, &mut node);
         }
