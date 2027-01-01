@@ -795,6 +795,9 @@ impl Ui {
             key if key == back => Some(-1.),
             _ => None,
         };
+        if key == Press::Enter && (self.submit() || self.follow_selected(id)) {
+            return true;
+        }
         if self.is_text_area(id) {
             let command = match key {
                 Press::Up => Edit::Up,

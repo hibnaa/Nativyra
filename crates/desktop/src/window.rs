@@ -151,6 +151,12 @@ impl Window {
         let (post, id) = (self.desktop.post.clone(), self.id);
         Tray::new(options, move |event| post(id, Event::Tray(event)))
     }
+    /// Open an `http`, `https` or `mailto` address in the browser or mail
+    /// program of the user. Others are refused, so a link in text from
+    /// elsewhere cannot start programs.
+    pub fn open_address(&self, address: &str) -> Result<(), ServiceError> {
+        nativyra_platform::open_address(address)
+    }
     /// Close every window without asking, which ends `run`.
     pub fn quit(&self) {
         self.desktop.quit.set(true)

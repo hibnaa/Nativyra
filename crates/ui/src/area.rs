@@ -5,7 +5,10 @@ use super::{
     *,
 };
 use nativyra_render::{CharacterRun, ParagraphLayout, Span as Styled};
-use std::{ops::Range, sync::Arc};
+use std::{
+    ops::{Range, RangeInclusive},
+    sync::Arc,
+};
 
 /// Largest value of a text area in bytes.
 pub(super) const LIMIT: usize = 1 << 20;
@@ -27,6 +30,12 @@ pub struct Span {
     pub underline: bool,
     pub strikethrough: bool,
     pub monospace: bool,
+    /// Color behind the text.
+    pub background: Option<Paint>,
+    /// Address that [`Event::Followed`] tells when the user chooses this part
+    /// of a [`rich_text`](Ui::rich_text). It looks like a link only with a
+    /// color or underline of its own.
+    pub link: Option<Arc<str>>,
 }
 impl Span {
     /// A span without any style, to be used with struct update syntax.
@@ -61,6 +70,14 @@ pub(super) struct Area {
     /// Physical height of the visible part.
     view: f32,
     scale: f32,
+    /// Least and most lines that a layout gives a field.
+    pub lines: Option<(usize, usize)>,
+    /// The Enter key submits instead of breaking the line.
+    pub submits: bool,
+    /// Link where the pointer was pressed.
+    armed: Option<Arc<str>>,
+    /// Where that was, until the pointer has moved away from there.
+    pressed_at: Option<(f32, f32)>,
 }
 impl Area {
     fn fresh(&self) -> Option<&Arc<ParagraphLayout>> {
@@ -297,7 +314,7 @@ impl Ui {
     pub fn rich_text(&mut self, text: &str, spans: Vec<Span>) -> Option<Id> {
         let id = self.text_area(text)?;
         let slot = self.slot(id)?;
-        self.controls.node_mut(slot).tab_stop = false;
+        self.controls.node_mut(slot).tab_stop = spans.iter().any(|s| s.link.is_some());
         let editor = self.controls.content_mut(slot).editor.as_mut()?;
         editor.read_only = true;
         editor.move_to_start();
@@ -313,9 +330,154 @@ impl Ui {
         let Some(area) = self.area_mut(id).filter(|a| a.spans != spans) else {
             return false;
         };
+        let links = spans.iter().any(|s| s.link.is_some());
+        let framed = area.framed;
         area.spans = spans;
+        if !framed && let Some(slot) = self.slot(id) {
+            self.controls.node_mut(slot).tab_stop = links;
+        }
         self.mark(id);
         self.resized(id);
+        true
+    }
+    /// Let a text area in a layout be as high as its text, from the first to
+    /// the last of these numbers of lines. Returns false for other controls
+    /// and an empty range.
+    ///
+    /// ```
+    /// # use nativyra_ui::*;
+    /// # let mut ui = Ui::default();
+    /// let message = ui.text_area("").unwrap();
+    /// ui.set_lines(message, 1..=8);
+    /// ui.set_submits(message, true);
+    /// ```
+    pub fn set_lines(&mut self, id: Id, lines: RangeInclusive<usize>) -> bool {
+        let Some(area) = self.area_mut(id).filter(|a| a.framed) else {
+            return false;
+        };
+        if lines.is_empty() || *lines.start() == 0 {
+            return false;
+        }
+        area.lines = Some(lines.into_inner());
+        self.resized(id);
+        true
+    }
+    /// Report [`Event::Submitted`] when Enter is pressed in a text area. Shift
+    /// and Enter still break the line. Returns false for other controls.
+    pub fn set_submits(&mut self, id: Id, submits: bool) -> bool {
+        let area = self.area_mut(id).filter(|a| a.framed);
+        area.map(|a| a.submits = submits).is_some()
+    }
+    /// Whether Enter submits the focused field instead of breaking the line.
+    pub fn submits(&self) -> bool {
+        let area = self.editing().and_then(|id| self.area(id));
+        area.is_some_and(|a| a.submits)
+    }
+    /// For hosts: call when Enter is pressed without Shift. Returns false when
+    /// the key breaks the line in the focused field.
+    pub fn submit(&mut self) -> bool {
+        let Some(id) = self.editing().filter(|_| self.submits()) else {
+            return false;
+        };
+        self.events.push(Event::Submitted(id));
+        true
+    }
+
+    /// Link of a text at a window position.
+    fn link_at(&self, id: Id, x: f32, y: f32) -> Option<Arc<str>> {
+        let area = self.area(id).filter(|a| !a.framed)?;
+        let (p, s) = (area.fresh()?, area.scale);
+        let r = self.text_area_room(self.slot(id)?, s);
+        let (x, y) = (x * s - r.x, y * s - r.y);
+        let lines = p.lines_between(y, y + 1.);
+        let hit = |span: &&Span| {
+            let places = p.selection(span.range.clone(), lines.clone());
+            places.iter().any(|place| {
+                let line = (place.y / p.line_height()).round() as usize;
+                let left = place.x + shift(p, line, area.params.1, self.mirrored());
+                (left..left + place.w).contains(&x)
+            })
+        };
+        let links = area.spans.iter().filter(|s| s.link.is_some());
+        links.rev().find(hit)?.link.clone()
+    }
+    pub(super) fn over_link(&self, id: Id) -> bool {
+        let at = self.pointer.and_then(|(x, y)| self.link_at(id, x, y));
+        at.is_some()
+    }
+    /// Remember the link under a press. A release on it follows the link,
+    /// unless text was selected in between.
+    pub(super) fn arm_link(&mut self, id: Id) {
+        let at = self.pointer;
+        let link = at.and_then(|(x, y)| self.link_at(id, x, y));
+        if let Some(area) = self.area_mut(id) {
+            area.pressed_at = at.filter(|_| link.is_some());
+            area.armed = link;
+        }
+    }
+    /// Whether a drag from a link is so short that it is still a click. A hand
+    /// is never quite still, and letters can be narrow.
+    pub(super) fn holds_link(&mut self, id: Id) -> bool {
+        let at = self.pointer;
+        let Some(area) = self.area_mut(id) else {
+            return false;
+        };
+        let near = |((x, y), (a, b)): ((f32, f32), (f32, f32))| (x - a).hypot(y - b) < 4.;
+        let held = area.pressed_at.zip(at).is_some_and(near);
+        if !held {
+            area.pressed_at = None;
+        }
+        held
+    }
+    pub(super) fn release_link(&mut self, id: Id, over: bool) {
+        let Some(armed) = self.area_mut(id).and_then(|a| a.armed.take()) else {
+            return;
+        };
+        let at = self.pointer.and_then(|(x, y)| self.link_at(id, x, y));
+        let editor = self.control(id).editor.as_deref();
+        if over && at.as_ref() == Some(&armed) && editor.is_some_and(|e| e.selection().is_empty()) {
+            self.events.push(Event::Followed { id, link: armed });
+        }
+    }
+    /// The Enter key on a selected link.
+    pub(super) fn follow_selected(&mut self, id: Id) -> bool {
+        let Some(editor) = self.control(id).editor.as_deref() else {
+            return false;
+        };
+        let Some(area) = editor.area.as_deref().filter(|a| !a.framed) else {
+            return false;
+        };
+        let at = editor.selection();
+        let inside =
+            |s: &&Span| s.link.is_some() && s.range.start <= at.start && at.end <= s.range.end;
+        let Some(link) = area.spans.iter().find(inside).and_then(|s| s.link.clone()) else {
+            return false;
+        };
+        self.events.push(Event::Followed { id, link });
+        true
+    }
+    /// Select the next link of a text with the Tab key. `enter` starts at the
+    /// first one, or the last one in reverse. Returns false behind the last.
+    pub(super) fn step_link(&mut self, id: Id, reverse: bool, enter: bool) -> bool {
+        let Some(editor) = self.control(id).editor.as_deref() else {
+            return false;
+        };
+        let Some(area) = editor.area.as_deref().filter(|a| !a.framed) else {
+            return false;
+        };
+        let at = editor.selection();
+        let links = area.spans.iter().filter(|s| s.link.is_some());
+        let mut links: Vec<_> = links.map(|s| s.range.clone()).collect();
+        links.sort_unstable_by_key(|r| r.start);
+        let next = if reverse {
+            links.iter().rfind(|r| enter || r.end <= at.start)
+        } else {
+            links.iter().find(|r| enter || r.start >= at.end)
+        };
+        let Some(next) = next.cloned() else {
+            return false;
+        };
+        self.select_shown(id, next.start, next.end);
         true
     }
     pub(super) fn area(&self, id: Id) -> Option<&Area> {
@@ -375,6 +537,15 @@ impl Ui {
             let width = limit.map_or(arrange::FIELD * 1.5, |l| {
                 l.clamp(arrange::NARROW, arrange::FIELD * 1.5)
             });
+            if let (Some((least, most)), Some(e)) = (area.lines, &c.editor) {
+                let whole = Rect::new(0., 0., limit.unwrap_or(width) * scale, 1e6);
+                let room = self.area_room(whole, true, scale).w;
+                let spans = self.styled(self.id(slot), &area.spans);
+                let p = text.rich_paragraph(&e.displayed(&c.text), &spans, size, room);
+                let lines = p.line_count().clamp(least, most) as f32;
+                let height = (lines * p.line_height()).ceil() / scale + 8.;
+                return (width, height);
+            }
             return (width, 5. * line + 8.);
         }
         let spans = self.styled(self.id(slot), &area.spans);
@@ -708,6 +879,22 @@ impl Ui {
             (x, r.y + y - top)
         };
         let visible = p.lines_between(clip.y - r.y + top, clip.y + clip.h - r.y + top);
+        for span in &area.spans {
+            let Some(paint) = span.background else {
+                continue;
+            };
+            let color = item.dim(paint.resolve(t));
+            for rect in p.selection(span.range.clone(), visible.clone()) {
+                let (x, y) = place(rect.x, rect.y);
+                let r = Rect::new(
+                    x - scale,
+                    y + scale,
+                    rect.w + 2. * scale,
+                    rect.h - 2. * scale,
+                );
+                scene.fill_clipped(r, 3. * scale, color, clip);
+            }
+        }
         let (caret, range) = (e.displayed_caret(), e.highlighted());
         if focused {
             let mut tint = rgb(t.accent);

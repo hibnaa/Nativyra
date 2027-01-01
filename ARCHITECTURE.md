@@ -83,3 +83,11 @@ A table refers to rows by a `u64` key instead of a position. Selection, current 
 ## ADR 012 · One feature for each graphics API, and an inspector on top
 
 `dx12`, `vulkan`, `metal` and `gles` can be chosen one by one, `gpu` means all. CI lints builds with one and with none. The inspector is a feature too. It paints over the finished scene instead of adding controls, so that it does not change what it shows, and programs without the feature contain nothing of it.
+
+## ADR 013 · Rows of unknown height are held in place by the layout
+
+The height of a message is known only after its text was laid out. A feed therefore estimates rows that were never shown by the average of the others. Estimates are wrong, so after each layout the scroll area moves its offset until a row that was visible before is where it was. Only then is a frame drawn. The desktop repeats layout and filling before it draws, so new rows are not a frame late.
+
+## ADR 014 · Markdown is a crate of its own and trusts nothing
+
+Markdown is made of public controls only, so the core stays small and programs without it contain no parser. Blocks are compared with the ones on screen, and only those that differ change. Code is colored by words, strings, numbers and comments instead of grammars, which would add megabytes. Text can come from strangers: nothing is loaded, nesting is limited, and addresses are checked where they are opened.

@@ -3,7 +3,6 @@ resolver = "3"
 members = ["crates/*", "tools/bench", "templates/*"]
 # Building the libraries does not build benchmarks and templates.
 default-members = ["crates/*"]
-exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0-dev.1"
@@ -18,11 +17,6 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 nativyra-render = { path = "crates/render" }
 nativyra-core = { path = "crates/core" }
-
-# zbus 5.19.0 with the fix for RUSTSEC-2026-0724, which only 6.9.0 has. Remove it
-# once accesskit accepts that version. See third_party/README.md.
-[patch.crates-io]
-zbus = { path = "third_party/zbus" }
 
 [profile.dev]
 debug = 1

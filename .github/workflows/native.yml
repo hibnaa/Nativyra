@@ -43,7 +43,14 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet run --project tests/dotnet -c Release
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --workspace --all-targets --all-features
+      - shell: bash
+        # Annotations are readable without signing in, unlike the log.
+        run: |
+          cargo test --locked --workspace --all-targets --all-features 2>&1 | tee test.log || {
+            sed 's/\x1b\[[0-9;]*m//g' test.log > plain.log
+            { grep -A4 "panicked at" plain.log | head -30 || true; tail -12 plain.log; } | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error::/'
+            exit 1
+          }
       - run: cargo test --locked -p nativyra-render --no-default-features
       # A program can leave out graphics APIs that it does not need.
       - if: runner.os == 'Windows'

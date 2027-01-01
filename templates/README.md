@@ -15,6 +15,7 @@ python tools/new_app.py data-grid ../my-app
 | `big-data` | Ten million lines without a control for each |
 | `themed` | Own colors in a file that is reloaded while you edit it |
 | `custom-widget` | A control that draws itself, with keyboard and accessibility |
+| `chat` | Conversation of any length with Markdown that arrives bit by bit |
 | `background` | Long work with progress and a way to stop |
 
 `cargo run` starts one, `cargo run --features inspector` adds the inspector

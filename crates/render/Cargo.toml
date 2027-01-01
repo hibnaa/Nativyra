@@ -14,6 +14,8 @@ nativyra-core.workspace = true
 foldhash = "0.2"
 cosmic-text = { version = "0.19", optional = true }
 
+# Picture files, without the formats and threads that come with the default.
+image = { version = "0.25.10", default-features = false, features = ["png","jpeg","gif","webp"], optional = true }
 wgpu = { version = "27", default-features = false, features = ["std","wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
 bytemuck = { version = "1", optional = true }
@@ -30,4 +32,6 @@ gles = ["hardware","wgpu/gles"]
 # Set by the features above, useless alone.
 hardware = ["dep:wgpu","dep:pollster","dep:bytemuck"]
 default = ["text"]
+# Read PNG, JPEG, GIF and WebP files and write PNG.
+images = ["dep:image"]
 text = ["dep:cosmic-text"]

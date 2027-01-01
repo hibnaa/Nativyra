@@ -269,6 +269,47 @@ impl Tree {
             self.set_parent(slot, parent);
         }
     }
+    /// Put everything below `top` directly behind it in the shared order, so
+    /// that it is painted and focused there whenever it was created. Direct
+    /// children come as listed, others after them. Returns false when they are
+    /// in place already.
+    pub fn gather(&mut self, top: Slot, first: &[Slot]) -> bool {
+        let listed: HashSet<Slot> = first.iter().copied().collect();
+        let others = self.children(top).into_iter();
+        let others = others.filter(|s| !listed.contains(s));
+        let mut wanted = Vec::new();
+        for child in first.iter().copied().chain(others) {
+            let start = wanted.len();
+            wanted.push(child);
+            self.walk(child, (), |s, _, ()| {
+                wanted.push(s);
+                Some(())
+            });
+            wanted[start..].sort_unstable_by_key(|&s| self.node(s).key);
+        }
+        let Key(number, _) = self.node(top).key;
+        let key = |i: usize| Key(number, i as u64 + 1);
+        let mut at = top;
+        let mut placed = |(i, &s): (usize, &Slot)| {
+            at = self.node(at).after;
+            at == s && self.node(s).key == key(i)
+        };
+        if wanted.iter().enumerate().all(&mut placed) {
+            return false;
+        }
+        for (i, &slot) in wanted.iter().enumerate() {
+            self.node_mut(slot).key = key(i);
+        }
+        let mut before = top;
+        for slot in wanted {
+            self.leave_order(slot);
+            self.enter_order(slot, before);
+            let parent = self.node(slot).parent;
+            self.set_parent(slot, parent);
+            before = slot;
+        }
+        true
+    }
     pub fn set_parent(&mut self, slot: Slot, parent: Slot) {
         self.detach(slot);
         self.attach(slot, parent);

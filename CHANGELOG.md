@@ -10,6 +10,16 @@
 - A wheel turned with Shift scrolls horizontally. Table rows are announced as rows instead of list items.
 - Building needs Rust 1.98 or newer.
 
+### Conversations and documents
+
+- Added `Feed`, a list whose rows have any height. Only rows near the visible part exist as controls. The visible rows stay in place while others change, and it can follow its end.
+- Added the crate `nativyra-markdown`: text, lists, tasks, quotes, tables and code with colors as native controls. Text that arrives bit by bit replaces only the last block. Formulas appear in their source form.
+- `Span` gained `link` and `background`. Links in rich text are followed by pointer, or by Tab and Enter, and report `Event::Followed`. **Breaking** for code that lists every field of `Span`.
+- Text areas can grow with their text (`Ui::set_lines`) and submit with Enter (`Ui::set_submits`).
+- Added the feature `images` with `Image::decode` for PNG, JPEG, GIF and WebP and `Image::to_png`. Pasting a picture or files into a text field reports `Event::PastedImage` and `Event::PastedFiles`.
+- Added `Window::open_address` for web and mail addresses. Others are refused.
+- Added the template `chat`.
+
 ### Tables, tools and idle cost
 
 - Tables select several rows, scroll sideways, resize and pin columns, edit cells in place, copy, and have rows of their own height. Rows are known by keys, so a selection survives sorting and filtering. `Table::show` fills only what changed. `Table::draw` keeps working.
@@ -38,7 +48,7 @@
 - Added several windows per application, message boxes, file dialogs, a notification area icon, animation frames, timers and transitions.
 - Applications can answer requests to close a window and to end the session, and save state after a panic.
 - Report system contrast, text size and motion preferences. Support touch, pens and the wheel settings of the system.
-- Linux: another program on D-Bus can no longer end the accessibility connection with an unknown header field (RUSTSEC-2026-0724).
+- Linux: another program on D-Bus can no longer end the accessibility connection with an unknown header field (RUSTSEC-2026-0724), and messages can no longer use up memory (RUSTSEC-2026-0741). zbus is 5.19.3 or newer, without a patched copy.
 - Report clipboard failures and missing Linux libraries instead of ignoring them or panicking.
 - `WindowOptions::renderer` chooses between GPU and CPU drawing.
 

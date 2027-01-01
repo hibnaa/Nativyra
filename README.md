@@ -20,7 +20,7 @@ Use the numeric keys, decimal point or comma, arithmetic operators and Enter. Ba
 python tools/new_app.py data-grid ../my-app
 ```
 
-[Eight templates](templates/README.md) are complete programs to begin with. `cargo run --features inspector` adds an inspector that opens with Ctrl+Shift+I. `python tools/bench/run.py` measures performance and compares it with an earlier result.
+[Nine templates](templates/README.md) are complete programs to begin with. `cargo run --features inspector` adds an inspector that opens with Ctrl+Shift+I. `python tools/bench/run.py` measures performance and compares it with an earlier result.
 
 ## Browse a UTF-8 text file
 

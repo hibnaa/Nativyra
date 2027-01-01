@@ -3,6 +3,10 @@ use nativyra_core::Rect;
 use std::{borrow::Borrow, sync::Arc};
 
 mod cache;
+#[cfg(feature = "images")]
+mod codec;
+#[cfg(feature = "images")]
+pub use codec::PictureError;
 mod paint;
 mod polygon;
 #[cfg(feature = "text")]
@@ -81,7 +85,7 @@ impl Image {
         (self.pixels.width, self.pixels.height)
     }
     /// Colors as drawn.
-    #[cfg(all(test, feature = "text"))]
+    #[cfg(any(feature = "images", all(test, feature = "text")))]
     fn rgba(&self) -> Vec<Rgba> {
         let [r, g, b, a] = self.tint;
         let dim = |v: u8| ((v as u32 * a as u32 + 127) / 255) as u8;

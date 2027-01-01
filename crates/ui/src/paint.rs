@@ -381,7 +381,9 @@ impl Ui {
         let Some(c) = self.hover.map(|id| self.control(id)) else {
             return Cursor::Default;
         };
-        if c.editor.is_some() {
+        if self.hover.is_some_and(|id| self.over_link(id)) {
+            Cursor::Hand
+        } else if c.editor.is_some() {
             Cursor::Text
         } else if matches!(c.kind, Some(Kind::Row { .. } | Kind::ScrollBar(_)))
             || matches!(c.widget.as_deref(), Some(widget::Widget::Rows { .. }))

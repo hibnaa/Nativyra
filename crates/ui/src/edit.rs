@@ -859,6 +859,9 @@ impl Ui {
     /// Place the caret for a press or drag at a logical window position.
     /// Extending after a double click goes on by words.
     pub fn caret_at(&mut self, text: &mut Text, v: Viewport, x: f32, extend: bool) {
+        if extend && self.editing().is_some_and(|id| self.holds_link(id)) {
+            return;
+        }
         self.click_at(text, v, x, 1, extend);
     }
     /// Like [`caret_at`](Self::caret_at) with the number of clicks in quick

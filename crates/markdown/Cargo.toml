@@ -1,0 +1,14 @@
+[package]
+name = "nativyra-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+nativyra-ui = { path = "../ui" }
+pulldown-cmark = { version = "0.13.6", default-features = false }

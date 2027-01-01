@@ -87,6 +87,14 @@ Run `cargo run --release --example lines -- README.md` and use the wheel, arrows
 
 VirtualList::show clips fixed-height buttons inside a group. It clamps the logical offset and calls the formatter for newly materialized indices. Use refresh after changing data at existing indices. The list owns row identities and bounds. Keep selection in your model. Remove its group to dispose of all rows. Row height must be at least one logical pixel. Overscan is capped at 1024 per side and the materialized range at 16384. The host routes vertical wheel events to Application::scroll.
 
+## Rows of any height
+
+Feed shows rows of any height, such as messages. Give it the keys of all rows with set_rows, call update to fill the ones near the visible part, and call update again on Event::Scrolled of its area. Changing a row needs no call: change its controls, or refresh to build it anew. set_follow keeps the end in view until the user scrolls away. Lists, tables and other feeds do not work inside its rows. The template chat is a complete example.
+
+## Markdown
+
+The crate nativyra-markdown turns Markdown into controls inside a group. Call Markdown::set with the whole text each time more of it arrives, and pass events to Markdown::control, which reports chosen links and copied code. It never loads or opens anything. Pictures appear as links, HTML and formulas as they were written. Call set_style after changing the theme.
+
 ## Single-line input
 
 Use ui.text_input(initial) and give the field bounds and an accessible name. Ui::set_placeholder adds a hint for the empty field. Bind it with bind_text to publish committed changes. Input is limited to 512 UTF-8 bytes with no control characters or line separators. Ui::set_max_len changes the limit up to 4096. Pasted text is cleaned, and Event::Truncated of the desktop host tells how much did not fit. Ui::set_masked hides a password, Ui::set_read_only allows only selection and copying. Batches containing invalid field values are rejected. Selection and cursor movement use logical grapheme boundaries. The desktop host forwards preedit separately from committed text and handles pointer placement, drag selection, Shift, Home, End, Backspace, Delete, word steps with Ctrl, Ctrl+A/C/X/V and Ctrl+Z/Y (Command on macOS). A double click selects a word, a triple click everything. Clipboard failures preserve the selection. The host uses arboard text support. Linux currently needs X11 or XWayland for clipboard access.
@@ -98,6 +106,8 @@ In Lines, Tab to the search field, type a substring and press Enter for the firs
 Ui::text_area is a field with several lines, wrapping and a scroll bar. It holds up to one MiB. Ui::rich_text shows wrapped text with Span styles that can be selected and copied. Spans do not follow edits of a text area, so set them again after Event::Edited. Assistive technology gets the positions of characters. For texts of more than 1500 lines it sees only the lines around the caret.
 
 Ui::set_text_scale enlarges the text of all controls together with the sizes that come from it, but not sizes given in pixels. Pass it SystemPreferences::text_scale.
+
+A Span with a link reports Event::Followed when it is clicked, or chosen with Tab and Enter. Assistive technology reads links as part of the text and does not list them. Ui::set_lines lets a text area in a layout grow with its text. Ui::set_submits makes Enter report Event::Submitted, while Shift+Enter breaks the line.
 
 ## Wrapping
 
@@ -112,6 +122,10 @@ Create a Worker in Application::connected using dispatcher.worker(target, closur
 Application::attached receives a Window handle. Window::open adds a window with its own Ui and Application, open_modal one that blocks its parent. Event::Closed reports when it is gone. All windows share one graphics device and one font cache.
 
 Window::message and Window::pick show message boxes and file dialogs without blocking the application, and answer with Event::Answered and Event::Picked. Window::tray adds an icon to the notification area. These services exist on Windows. Elsewhere they return ServiceError, so offer another way.
+
+Window::open_address opens http, https and mailto addresses in the program of the user and refuses all others.
+
+With the feature images, Image::decode reads PNG, JPEG, GIF and WebP files and scales them down to a given size. Call it on another thread. When the clipboard holds no text, pasting into a text field sends Event::PastedFiles, or Event::PastedImage with that feature.
 
 Window::after and every start timers. Window::request_frame calls Application::frame before the next frame, in step with the display and only while the window is visible. Transition computes eased values from it. Pass durations through SystemPreferences::motion to respect users who switched animations off. Event::Preferences also brings high contrast and the text size of the system.
 

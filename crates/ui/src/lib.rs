@@ -6,6 +6,7 @@ mod damage;
 mod draw;
 mod edit;
 mod event;
+mod feed;
 #[cfg(feature = "inspect")]
 mod inspect;
 mod list;
@@ -28,6 +29,7 @@ pub use area::Span;
 pub use arrange::Direction;
 pub use build::{Added, Builder};
 pub use event::{Check, Event};
+pub use feed::Feed;
 #[cfg(feature = "inspect")]
 pub use inspect::Inspection;
 pub use list::VirtualList;
@@ -456,6 +458,9 @@ impl Ui {
         if let Some(slot) = self.slot(id) {
             self.touch(slot, Stale::Own);
         }
+        if (self.area(id)).is_some_and(|a| a.stale && a.lines.is_some()) {
+            self.resized(id);
+        }
     }
     fn below(&self, id: Option<Id>, ancestor: Slot) -> bool {
         id.and_then(|id| self.slot(id))
@@ -768,6 +773,9 @@ impl Ui {
                 }
                 if matches!(input, Input::Down) {
                     self.pressed = self.hover;
+                    if let Some(id) = self.pressed {
+                        self.arm_link(id);
+                    }
                 } else {
                     secondary = self.hover;
                 }
@@ -775,6 +783,9 @@ impl Ui {
             Input::Up => {
                 if self.pressed == self.hover {
                     activated = self.pressed
+                }
+                if let Some(id) = self.pressed {
+                    self.release_link(id, activated.is_some());
                 }
                 self.pressed = None;
             }
@@ -785,7 +796,13 @@ impl Ui {
             Input::Tab { reverse } => {
                 self.close_popups();
                 self.keyboard = true;
-                self.focus = self.next_focus(reverse);
+                let here = self.focus;
+                if !here.is_some_and(|id| self.step_link(id, reverse, false)) {
+                    self.focus = self.next_focus(reverse);
+                    if let Some(id) = self.focus.filter(|_| self.focus != here) {
+                        self.step_link(id, reverse, true);
+                    }
+                }
             }
             Input::Activate => {
                 self.clicks = 1;

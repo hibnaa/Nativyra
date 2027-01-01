@@ -43,11 +43,38 @@ pub(super) struct Scroller {
     end: f32,
     /// Place, content and offset that the bar shows.
     shown: Option<(Rect, f32, f32)>,
+    steady: Option<Steady>,
+}
+/// What keeps a [`Feed`] still while the heights of rows above change.
+#[derive(Default)]
+pub(super) struct Steady {
+    /// Stay at the end when rows are added there.
+    pub follow: bool,
+    /// The end was in view at the last layout.
+    pub at_end: bool,
+    /// Offset at the last layout.
+    pub offset: f64,
+    /// Offset that the user wants, before shorter content limits it.
+    wanted: f64,
+    /// Rows in order, with the top and bottom that they had below the top of
+    /// the area. None when that is not known yet.
+    pub rows: Vec<(Id, Option<(f32, f32)>)>,
+    /// Offset and heights of the area and its content that were reported.
+    told: Option<(f64, f32, f32)>,
 }
 /// Width of a scroll bar, which is always kept free.
 const BAR: f32 = 12.;
 /// Space that [`Ui::reveal`] leaves around a control.
 const MARGIN: f32 = 4.;
+
+impl Steady {
+    pub fn new() -> Self {
+        Self {
+            at_end: true,
+            ..Default::default()
+        }
+    }
+}
 
 impl Arrange {
     pub fn forget(&mut self, node: &mut Entry) {
@@ -223,7 +250,17 @@ impl Ui {
             self.close_popups();
         }
         self.answer_measures(text, v);
+        for (area, _) in self.arrange.areas.clone() {
+            let id = self.id(area);
+            let offset = self.scroll_offset(id).unwrap_or(0.);
+            if let Some(Some(steady)) = self.steady_mut(id) {
+                steady.wanted = offset;
+            }
+        }
         let mut moved = self.arrange_once(text, v);
+        if self.hold_places() {
+            moved |= self.arrange_once(text, v);
+        }
         if self.place_tip() {
             moved |= self.arrange_once(text, v);
         }
@@ -237,6 +274,7 @@ impl Ui {
             moved |= self.arrange_once(text, v);
         }
         self.enter_dialog();
+        self.note_places();
         self.settle_text(text, v);
         if !moved {
             return false;
@@ -334,6 +372,86 @@ impl Ui {
         });
         self.arrange.roots = loose;
     }
+    pub(super) fn steady_mut(&mut self, area: Id) -> Option<&mut Option<Steady>> {
+        let scroller = self.control_mut(area)?.scroller.as_deref_mut()?;
+        Some(&mut scroller.steady)
+    }
+    fn steady(&self, area: Member) -> Option<&Steady> {
+        let scroller = self.controls.content(area.0).scroller.as_deref();
+        scroller?.steady.as_ref().filter(|_| self.current(area))
+    }
+    /// Scroll so that rows stay where they were on screen, apart from what the
+    /// user scrolled. Returns whether that needs another layout.
+    fn hold_places(&mut self) -> bool {
+        let mut moved = false;
+        for member in self.arrange.areas.clone() {
+            let Some(steady) = self.steady(member) else {
+                continue;
+            };
+            let node = self.controls.node(member.0);
+            let (id, area) = (node.id, node.rect);
+            let offset = self.scroll_offset(id).unwrap_or(0.);
+            let by = steady.wanted - steady.offset;
+            if steady.follow && steady.at_end && by > -0.5 {
+                moved |= self.scroll_to(id, f64::from(f32::MAX));
+                continue;
+            }
+            let known = steady.rows.iter().filter_map(|&(row, place)| {
+                let slot = self.slot(row)?;
+                Some((self.controls.node(slot).rect, place?))
+            });
+            // The first one that is still in view, or the last one above it.
+            let mut best = None;
+            for (rect, (top, bottom)) in known {
+                best = Some((rect, top));
+                if f64::from(bottom) > by {
+                    break;
+                }
+            }
+            let Some((rect, top)) = best.filter(|b| b.0.valid()) else {
+                continue;
+            };
+            let off = f64::from(rect.y - area.y) - (f64::from(top) - by);
+            if off.abs() > 0.5 {
+                moved |= self.scroll_to(id, offset + off);
+            }
+        }
+        moved
+    }
+    /// Remember where rows are, and report when another part is in view.
+    fn note_places(&mut self) {
+        for member in self.arrange.areas.clone() {
+            let Some(steady) = self.steady(member) else {
+                continue;
+            };
+            let rows: Vec<Id> = steady.rows.iter().map(|r| r.0).collect();
+            let node = self.controls.node(member.0);
+            let (id, area) = (node.id, node.rect);
+            let place = |row: Id| {
+                let r = self.bounds(row).filter(|r| r.valid())?;
+                Some((r.y - area.y, r.y + r.h - area.y))
+            };
+            let rows = rows.into_iter().map(|row| (row, place(row))).collect();
+            let offset = self.scroll_offset(id).unwrap_or(0.);
+            let at_end = offset >= self.scroll_limit(member.0) - 1.;
+            let content = self.arrange.tree.content_height(member.1).unwrap_or(0.);
+            let told = Some((offset, area.h, content));
+            let Some(Some(steady)) = self.steady_mut(id) else {
+                continue;
+            };
+            (steady.rows, steady.offset) = (rows, offset);
+            steady.at_end = at_end;
+            if std::mem::replace(&mut steady.told, told) != told {
+                self.events.push(Event::Scrolled(id));
+            }
+        }
+    }
+    /// The shape of a group changed without adding or removing a control.
+    pub(super) fn reordered(&mut self, slot: Slot) {
+        let member = self.member(slot);
+        self.arrange.stale.extend(member);
+        self.touch(slot, Stale::Own);
+    }
     /// New bounds from the layout. Unlike [`Ui::set_bounds`] this keeps
     /// pointer capture, so that a control can be dragged by layout.
     fn move_to(&mut self, slot: Slot, rect: Rect) {
@@ -430,6 +548,7 @@ impl Ui {
             bar,
             end,
             shown: None,
+            steady: None,
         }));
         self.controls.node_mut(slot).scroll = true;
         self.touch(slot, Stale::Tree);
@@ -505,6 +624,9 @@ impl Ui {
         if moved {
             // Also when nothing inside moves by a whole pixel.
             self.touch(slot, Stale::Own);
+            if matches!(self.steady_mut(id), Some(Some(_))) {
+                self.events.push(Event::Scrolled(id));
+            }
         }
         moved
     }

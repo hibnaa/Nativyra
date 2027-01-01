@@ -30,6 +30,8 @@ dx12 = ["hardware","nativyra-render/dx12"]
 vulkan = ["hardware","nativyra-render/vulkan"]
 metal = ["hardware","nativyra-render/metal"]
 gles = ["hardware","nativyra-render/gles"]
+# Read picture files and paste pictures from the clipboard.
+images = ["nativyra-render/images","arboard/image-data"]
 # Set by the features above, useless alone.
 hardware = ["nativyra-render/hardware"]
 
@@ -45,6 +47,6 @@ harness = false
 [target.'cfg(target_os = "macos")'.dependencies]
 rightkit-power = "0.2"
 
-# Checks the patched version in third_party.
+# The first version without known security problems. tests/dbus.rs checks it.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "p2p"] }
+zbus = { version = "5.19.3", default-features = false, features = ["async-io", "p2p"] }
