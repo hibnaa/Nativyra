@@ -1,5 +1,5 @@
-//! Messages that ended the D-Bus connection of unpatched zbus 5
-//! (RUSTSEC-2026-0724). See third_party/README.md.
+//! Messages that ended the D-Bus connection of zbus before 5.19.1
+//! (RUSTSEC-2026-0724).
 #![cfg(target_os = "linux")]
 use std::{
     io::{Read, Write},

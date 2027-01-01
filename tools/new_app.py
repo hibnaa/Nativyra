@@ -25,9 +25,6 @@ def main():
     text = text.replace(f"nativyra-template-{source.name}", name)
     text = text.replace("../../crates/", f"{(ROOT / 'crates').as_posix()}/")
     text = text.replace('license = "Apache-2.0"\n', "")
-    # The patch that the workspace applies does not reach other workspaces.
-    patch = (ROOT / "third_party/zbus").as_posix()
-    text += f'\n# As in the workspace of Nativyra, for a fixed security problem.\n[patch.crates-io]\nzbus = {{ path = "{patch}" }}\n'
     manifest.write_text(text, encoding="utf8", newline="\n")
     print(f"Created {target}\nStart it there with: cargo run")
 

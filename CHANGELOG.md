@@ -48,7 +48,7 @@
 - Added several windows per application, message boxes, file dialogs, a notification area icon, animation frames, timers and transitions.
 - Applications can answer requests to close a window and to end the session, and save state after a panic.
 - Report system contrast, text size and motion preferences. Support touch, pens and the wheel settings of the system.
-- Linux: another program on D-Bus can no longer end the accessibility connection with an unknown header field (RUSTSEC-2026-0724).
+- Linux: another program on D-Bus can no longer end the accessibility connection with an unknown header field (RUSTSEC-2026-0724), and messages can no longer use up memory (RUSTSEC-2026-0741). zbus is 5.19.3 or newer, without a patched copy.
 - Report clipboard failures and missing Linux libraries instead of ignoring them or panicking.
 - `WindowOptions::renderer` chooses between GPU and CPU drawing.
 

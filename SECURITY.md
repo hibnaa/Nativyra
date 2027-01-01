@@ -10,7 +10,7 @@ System fonts are discovered on the local host. Only pass trusted text and images
 
 ## Patched dependency
 
-Linux builds reach screen readers through zbus 5.19.0. RUSTSEC-2026-0724 let another program on the local D-Bus end an application's connection to the bus. This workspace builds a copy with the fix carried back, see [third_party](third_party/README.md). Applications that use Nativyra from another Cargo workspace need the same patch entry.
+Linux builds reach screen readers through zbus 5. Versions before 5.19.3 let another program on the local D-Bus end or block the connection of an application (RUSTSEC-2026-0724, RUSTSEC-2026-0741 and others). This workspace uses 5.19.3 or newer. An application with a Cargo.lock of its own should run `cargo update -p zbus`.
 
 ## Before distribution
 
